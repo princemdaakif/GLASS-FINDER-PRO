@@ -292,7 +292,7 @@ object MiganModelManager {
             try {
                 val request = Request.Builder()
                     .url(MODEL_URL)
-                    .header("User-Agent", "A2ZFinderPro/3.2 (Android)")
+                    .header("User-Agent", "GlassFinder/${BuildConfig.VERSION_NAME} (Android)")
                     .build()
 
                 val call = httpClient.newCall(request)
@@ -841,7 +841,7 @@ object PhotoExtenderStorageHelper {
         val file = File(dir, "capture_${System.currentTimeMillis()}.jpg")
         return FileProvider.getUriForFile(
             context,
-            "${context.packageName}.fileprovider",
+            "${context.packageName}.provider",
             file
         )
     }
@@ -943,7 +943,7 @@ object PhotoExtenderStorageHelper {
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
             val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            val fileName = "A2Z_Extended_${timestamp}.${format.extension}"
+            val fileName = "GlassFinder_Extended_${timestamp}.${format.extension}"
             val compressFormat = when (format) {
                 ExtenderOutputFormat.PNG -> Bitmap.CompressFormat.PNG
                 ExtenderOutputFormat.JPG -> Bitmap.CompressFormat.JPEG
@@ -954,7 +954,7 @@ object PhotoExtenderStorageHelper {
                 put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
                 put(MediaStore.Images.Media.MIME_TYPE, format.mimeType)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/A2Z GlassFinder Pro")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Glass Finder")
                     put(MediaStore.Images.Media.IS_PENDING, 1)
                 }
             }
@@ -992,7 +992,7 @@ object PhotoExtenderStorageHelper {
         try {
             val dir = File(context.cacheDir, "extender_shares").apply { mkdirs() }
             val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            val shareFile = File(dir, "A2Z_Extended_${timestamp}.${format.extension}")
+            val shareFile = File(dir, "GlassFinder_Extended_${timestamp}.${format.extension}")
             val compressFormat = when (format) {
                 ExtenderOutputFormat.PNG -> Bitmap.CompressFormat.PNG
                 ExtenderOutputFormat.JPG -> Bitmap.CompressFormat.JPEG
@@ -1005,7 +1005,7 @@ object PhotoExtenderStorageHelper {
 
             val uri = FileProvider.getUriForFile(
                 context,
-                "${context.packageName}.fileprovider",
+                "${context.packageName}.provider",
                 shareFile
             )
 

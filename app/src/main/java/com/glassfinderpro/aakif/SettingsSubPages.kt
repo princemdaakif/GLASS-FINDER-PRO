@@ -1052,7 +1052,7 @@ fun PrivacyAndSecuritySettingsPage(
             NeoDivider()
             Spacer(modifier = Modifier.height(12.dp))
             Text(
-                text = "A2Z GlassFinder Pro queries independent third-party servers (Meibo, NE-Minute, Phonecheck IMEI lookup, and optional Google Lens search) solely to retrieve tempered glass compatibility and phone model details. This app is not affiliated with or endorsed by those services, and does not transmit or store personal identity information on external servers.",
+                text = "Glass Finder queries independent third-party servers (Meibo, NE-Minute, Phonecheck IMEI lookup, and optional Google Lens search) solely to retrieve tempered glass compatibility and phone model details. This app is not affiliated with or endorsed by those services, and does not transmit or store personal identity information on external servers.",
                 style = NeoTextStyles.Body,
                 color = colors.textSecondary
             )
@@ -1118,7 +1118,7 @@ fun PrivacyAndSecuritySettingsPage(
     if (showPrivacyDialog) {
         SettingsInfoDialog(
             title = "Privacy Policy",
-            content = "1. Data Collection: A2Z GlassFinder Pro operates strictly offline and local-first. We do not sell or collect personal identity data.\n\n2. Camera Usage: Camera access is used exclusively in real-time to scan IMEI barcodes and device labels. No camera photos are stored on cloud servers.\n\n3. Local Storage: Preferences and search history remain on your device and can be cleared at any time.",
+            content = "1. Data Collection: Glass Finder operates strictly offline and local-first. We do not sell or collect personal identity data.\n\n2. Camera Usage: Camera access is used exclusively in real-time to scan IMEI barcodes and device labels. No camera photos are stored on cloud servers.\n\n3. Local Storage: Preferences and search history remain on your device and can be cleared at any time.",
             onDismiss = { showPrivacyDialog = false }
         )
     }
@@ -1126,7 +1126,7 @@ fun PrivacyAndSecuritySettingsPage(
     if (showTermsDialog) {
         SettingsInfoDialog(
             title = "Terms of Service",
-            content = "1. Acceptance: By using A2Z GlassFinder Pro, you agree to these terms.\n\n2. Compatibility Accuracy: Compatibility data is provided for workshop technician assistance. Please verify physical dimensions before installation.\n\n3. Catalog Rights: All brand trademarks (Meibo, NE-Minute) belong to their respective owners.\n\n4. Updates: The application updates catalogs periodically for accuracy.",
+            content = "1. Acceptance: By using Glass Finder, you agree to these terms.\n\n2. Compatibility Accuracy: Compatibility data is provided for workshop technician assistance. Please verify physical dimensions before installation.\n\n3. Catalog Rights: All brand trademarks (Meibo, NE-Minute) belong to their respective owners.\n\n4. Updates: The application updates catalogs periodically for accuracy.",
             onDismiss = { showTermsDialog = false }
         )
     }
@@ -1168,7 +1168,7 @@ fun BackupSettingsPage(
                         val sendIntent = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
                             putExtra(Intent.EXTRA_TEXT, json)
-                            putExtra(Intent.EXTRA_TITLE, "A2Z GlassFinder Pro Settings Backup")
+                            putExtra(Intent.EXTRA_TITLE, "Glass Finder Settings Backup")
                         }
                         context.startActivity(Intent.createChooser(sendIntent, "Export Settings Backup"))
                     }
@@ -1347,7 +1347,7 @@ fun HelpAndSupportSettingsPage(
                             color = colors.textPrimary
                         )
                         Text(
-                            text = "A2Z Developer Zone · Updates & announcements",
+                            text = "AAKIF Developer Zone · Updates & announcements",
                             style = NeoTextStyles.Subtitle,
                             color = colors.textSecondary
                         )
@@ -1412,7 +1412,7 @@ fun HelpAndSupportSettingsPage(
             onAction = {
                 try {
                     val intent = Intent(Intent.ACTION_SENDTO).apply {
-                        data = Uri.parse("mailto:bugs@a2zfinderpro.com?subject=Model%20Compatibility%20Issue")
+                        data = Uri.parse("mailto:bugs@glassfinder.aakif.dev?subject=Glass%20Finder%20Compatibility%20Issue")
                     }
                     context.startActivity(intent)
                 } catch (_: Exception) {
@@ -1475,7 +1475,7 @@ fun AboutSettingsPage(
             ) {
                 Column {
                     Text(
-                        text = "A2Z GlassFinder Pro",
+                        text = "Glass Finder",
                         style = NeoTextStyles.CardTitle,
                         color = colors.textPrimary
                     )
@@ -1626,11 +1626,11 @@ fun AboutSettingsPage(
 
             ModernSettingsLinkRow(
                 title = "Share App",
-                subtitle = "Send A2Z GlassFinder Pro with all features via WhatsApp",
+                subtitle = "Send Glass Finder with all features via WhatsApp",
                 icon = Icons.Default.Share,
                 onClick = {
                     val shareText = """
-🚀 *A2Z GlassFinder Pro (v${BuildConfig.VERSION_NAME}) — Ultimate Tempered Glass Compatibility Finder* 🔥
+🚀 *Glass Finder (v${BuildConfig.VERSION_NAME}) by AAKIF — Tempered Glass Compatibility Finder* 🔥
 
 📱 *Find 100% compatible tempered glasses for any phone model in seconds!*
 

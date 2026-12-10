@@ -15,23 +15,36 @@ class GlassFinderApp : Application(), ImageLoaderFactory {
     }
 
     override fun newImageLoader(): ImageLoader {
-        return ImageLoader.Builder(this)
+        val builder = ImageLoader.Builder(this)
             .memoryCache {
                 MemoryCache.Builder(this)
                     .maxSizePercent(0.25)
                     .build()
             }
-            .diskCache {
+            .crossfade(150)
+            .respectCacheHeaders(false)
+
+        try {
+            val imageCacheDir = File(cacheDir, "image_cache")
+            if (!imageCacheDir.exists()) imageCacheDir.mkdirs()
+            builder.diskCache {
                 DiskCache.Builder()
-                    .directory(File(cacheDir, "image_cache"))
+                    .directory(imageCacheDir)
                     .maxSizeBytes(50L * 1024L * 1024L)
                     .build()
             }
-            .okHttpClient {
+        } catch (_: Throwable) {
+            // Safely continue without disk cache if storage is unavailable
+        }
+
+        try {
+            builder.okHttpClient {
                 NetworkHelper.sharedImageClient(this)
             }
-            .crossfade(150)
-            .respectCacheHeaders(false)
-            .build()
+        } catch (_: Throwable) {
+            // Fallback to default Coil OkHttpClient if needed
+        }
+
+        return builder.build()
     }
 }

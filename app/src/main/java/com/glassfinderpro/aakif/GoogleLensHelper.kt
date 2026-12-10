@@ -25,7 +25,7 @@ object GoogleLensHelper {
         val file = File(imagesFolder, "lens_capture_${System.currentTimeMillis()}.jpg")
         return FileProvider.getUriForFile(
             context,
-            "${context.packageName}.fileprovider",
+            "${context.packageName}.provider",
             file
         )
     }

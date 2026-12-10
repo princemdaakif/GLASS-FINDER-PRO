@@ -331,7 +331,7 @@ object OnDeviceAiModelManager {
         return try {
             val request = Request.Builder()
                 .url(url)
-                .header("User-Agent", "A2ZFinderPro/3.2 (Android)")
+                .header("User-Agent", "GlassFinder/${BuildConfig.VERSION_NAME} (Android)")
                 .build()
 
             httpClient.newCall(request).execute().use { response ->

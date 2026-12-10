@@ -1,27 +1,28 @@
-# R8 / ProGuard rules for A2Z GlassFinder Pro
+# R8 / ProGuard rules for Glass Finder by AAKIF
 
 # Preserve line numbers & annotations for readable crash diagnostics
 -keepattributes SourceFile,LineNumberTable,*Annotation*,Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations,RuntimeVisibleParameterAnnotations
 
+# Keep all Glass Finder app classes, models, ViewModels, and Compose screens intact
+-keep class com.glassfinderpro.aakif.** { *; }
+
+# ViewModel & Lifecycle reflection constructors
+-keepclassmembers class * extends androidx.lifecycle.ViewModel {
+    <init>(...);
+}
+-keepclassmembers class * extends androidx.lifecycle.AndroidViewModel {
+    <init>(...);
+}
+-keep class * extends androidx.lifecycle.ViewModelProvider$Factory { *; }
+
+# Jetpack Compose & Kotlin Metadata
+-keep class kotlin.Metadata { *; }
+-keepclassmembers class androidx.compose.** { *; }
+-dontwarn androidx.compose.**
+
 # ONNX Runtime JNI bindings and native classes
 -keep class ai.onnxruntime.** { *; }
 -dontwarn ai.onnxruntime.**
-
-# App data models, SmartQueryEngine DTOs, Updater models, Room entities, and backup records
--keep class com.glassfinderpro.aakif.CategoryItem { *; }
--keep class com.glassfinderpro.aakif.ProductItem { *; }
--keep class com.glassfinderpro.aakif.DeviceGroup { *; }
--keep class com.glassfinderpro.aakif.NEMinuteItem { *; }
--keep class com.glassfinderpro.aakif.RecentSearch { *; }
--keep class com.glassfinderpro.aakif.PhonecheckResult { *; }
--keep class com.glassfinderpro.aakif.ScanHistoryRecord { *; }
--keep class com.glassfinderpro.aakif.SearchResolutionInfo { *; }
--keep class com.glassfinderpro.aakif.SearchResolutionResult { *; }
--keep class com.glassfinderpro.aakif.QueryCandidate { *; }
--keep class com.glassfinderpro.aakif.FallbackStepType { *; }
--keep class com.glassfinderpro.aakif.AppReleaseInfo { *; }
--keep class com.glassfinderpro.aakif.AppDatabase* { *; }
--keep interface com.glassfinderpro.aakif.SearchDao { *; }
 
 # Retrofit / OkHttp / Moshi / Jsoup
 -keep class com.squareup.moshi.** { *; }
@@ -55,5 +56,7 @@
 -keep class androidx.camera.** { *; }
 
 # Kotlin Coroutines
+-keepnames class kotlinx.coroutines.internal.MainDispatcherFactory
+-keepnames class kotlinx.coroutines.CoroutineExceptionHandler
 -keepclassmembers class kotlinx.coroutines.** { volatile <fields>; }
 -dontwarn kotlinx.coroutines.**

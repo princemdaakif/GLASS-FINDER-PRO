@@ -51,11 +51,18 @@ object NetworkHelper {
         if (diskCache != null) return
         synchronized(this) {
             if (diskCache == null) {
-                val cacheDir = File(context.applicationContext.cacheDir, "http_cache")
-                if (!cacheDir.exists()) cacheDir.mkdirs()
-                diskCache = Cache(cacheDir, HTTP_CACHE_SIZE_BYTES)
-                // Rebuild singleton so future calls pick up the disk cache
-                cachedResilientClient = null
+                try {
+                    val baseCacheDir = context.applicationContext.cacheDir ?: return
+                    val cacheDir = File(baseCacheDir, "http_cache")
+                    if (!cacheDir.exists()) cacheDir.mkdirs()
+                    if (cacheDir.canWrite()) {
+                        diskCache = Cache(cacheDir, HTTP_CACHE_SIZE_BYTES)
+                        // Rebuild singleton so future calls pick up the disk cache
+                        cachedResilientClient = null
+                    }
+                } catch (_: Throwable) {
+                    diskCache = null
+                }
             }
         }
     }

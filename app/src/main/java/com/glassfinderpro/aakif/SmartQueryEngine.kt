@@ -625,7 +625,7 @@ object SmartQueryEngine {
             val request = Request.Builder()
                 .url(PUBLIC_ALIAS_URL)
                 .header("Accept", "application/json")
-                .header("User-Agent", "GlassFinderPro-Android")
+                .header("User-Agent", "GlassFinder-Android")
                 .build()
             client.newCall(request).execute().use { resp ->
                 if (resp.isSuccessful) {

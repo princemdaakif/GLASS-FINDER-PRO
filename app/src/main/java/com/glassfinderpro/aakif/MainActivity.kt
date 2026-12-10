@@ -60,19 +60,21 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         // Enable high refresh rate support on supported displays
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
-            val display = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                display
-            } else {
-                @Suppress("DEPRECATION")
-                windowManager.defaultDisplay
-            }
-            display?.supportedModes?.maxByOrNull { it.refreshRate }?.let { mode ->
-                window.attributes = window.attributes.apply {
-                    preferredDisplayModeId = mode.modeId
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                val display = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                    display
+                } else {
+                    @Suppress("DEPRECATION")
+                    windowManager.defaultDisplay
+                }
+                display?.supportedModes?.maxByOrNull { it.refreshRate }?.let { mode ->
+                    window.attributes = window.attributes.apply {
+                        preferredDisplayModeId = mode.modeId
+                    }
                 }
             }
-        }
+        } catch (_: Throwable) {}
 
         val themePreferences = ThemePreferences(applicationContext)
         val database = AppDatabase.getDatabase(applicationContext)
@@ -148,27 +150,36 @@ class MainActivity : ComponentActivity() {
                 // Defer all non-critical startup I/O off the main thread after first Compose frame
                 LaunchedEffect(Unit) {
                     val appCtx = applicationContext
-                    launch(kotlinx.coroutines.Dispatchers.IO) {
-                        OnDeviceAiModelManager.initStatusOnceAsync(appCtx)
+                    val startupExceptionHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> }
+                    launch(kotlinx.coroutines.Dispatchers.IO + startupExceptionHandler) {
+                        try {
+                            OnDeviceAiModelManager.initStatusOnceAsync(appCtx)
+                        } catch (_: Throwable) {}
                     }
-                    launch(kotlinx.coroutines.Dispatchers.IO) {
-                        AppUpdateManager.cleanupOldApksAsync(appCtx)
+                    launch(kotlinx.coroutines.Dispatchers.IO + startupExceptionHandler) {
+                        try {
+                            AppUpdateManager.cleanupOldApksAsync(appCtx)
+                        } catch (_: Throwable) {}
                     }
-                    launch(kotlinx.coroutines.Dispatchers.IO) {
-                        SmartQueryEngine.warmPublicAliasesInBackground(appCtx)
+                    launch(kotlinx.coroutines.Dispatchers.IO + startupExceptionHandler) {
+                        try {
+                            SmartQueryEngine.warmPublicAliasesInBackground(appCtx)
+                        } catch (_: Throwable) {}
                     }
-                    launch(kotlinx.coroutines.Dispatchers.IO) {
-                        when (val res = AppUpdateManager.checkForUpdate(
-                            context = appCtx,
-                            themePreferences = themePreferences,
-                            force = false,
-                            respectWifiOnly = true
-                        )) {
-                            is UpdateCheckResult.UpdateAvailable -> {
-                                pendingUpdateRelease = res.release
+                    launch(kotlinx.coroutines.Dispatchers.IO + startupExceptionHandler) {
+                        try {
+                            when (val res = AppUpdateManager.checkForUpdate(
+                                context = appCtx,
+                                themePreferences = themePreferences,
+                                force = false,
+                                respectWifiOnly = true
+                            )) {
+                                is UpdateCheckResult.UpdateAvailable -> {
+                                    pendingUpdateRelease = res.release
+                                }
+                                else -> Unit
                             }
-                            else -> Unit
-                        }
+                        } catch (_: Throwable) {}
                     }
                 }
 
@@ -845,7 +856,7 @@ fun NeoSnackbar(message: String) {
 /**
  * Simplified Neo-Brutalist Home Header (identical on both Meibo and NE-Minute tabs):
  * - Top-left: 3-dot Tools button
- * - Center/left: 42dp bordered app icon square + "A2Z FINDER" heavy title + "GLASS CATALOG" mono subtitle
+ * - Center/left: 42dp bordered app icon square + "Glass Finder" heavy title + "GLASS CATALOG" mono subtitle
  * - Right: Refresh button
  */
 @Composable
@@ -913,7 +924,7 @@ fun OptInTopBar(
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.app_logo),
-                        contentDescription = "A2Z GlassFinder Pro icon",
+                        contentDescription = "Glass Finder icon",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
@@ -921,7 +932,7 @@ fun OptInTopBar(
 
                 Column(verticalArrangement = Arrangement.Center) {
                     Text(
-                        text = "A2Z GlassFinder Pro",
+                        text = "Glass Finder",
                         style = NeoTextStyles.ScreenTitle.copy(
                             fontSize = 15.5.sp,
                             fontWeight = FontWeight.Black,
@@ -1147,7 +1158,7 @@ fun AppLockScreen(
                 Spacer(modifier = Modifier.height(16.dp))
 
                 Text(
-                    text = "A2Z GlassFinder Pro",
+                    text = "Glass Finder",
                     style = NeoTextStyles.ScreenTitle,
                     color = colors.textPrimary,
                     textAlign = TextAlign.Center

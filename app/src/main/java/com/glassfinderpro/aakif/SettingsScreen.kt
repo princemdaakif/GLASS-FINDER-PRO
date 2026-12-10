@@ -322,7 +322,7 @@ private fun SettingsHomePage(
         // 8. About
         SettingsHomeCard(
             title = "About",
-            subtitle = "A2Z GlassFinder Pro v${BuildConfig.VERSION_NAME} · Mohammed Aakif",
+            subtitle = "Glass Finder v${BuildConfig.VERSION_NAME} · AAKIF",
             icon = Icons.Default.Info,
             iconBgColor = AccentOrange,
             iconTintColor = NeoInkDark,

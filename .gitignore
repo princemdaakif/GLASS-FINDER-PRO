@@ -1,18 +1,51 @@
-*.iml
-.gradle
-.kotlin
-/local.properties
-/.idea/caches
-/.idea/libraries
-/.idea/modules.xml
-/.idea/workspace.xml
-/.idea/navEditor.xml
-/.idea/assetWizardSettings.xml
-.DS_Store
-/build
-/captures
-.externalNativeBuild
-.cxx
-local.properties
-.env
+# =====================================================================
+# Glass Finder (by AAKIF) — Android / Gradle / IDE .gitignore
+# =====================================================================
+
+# Android APK, Bundle & Signature Artifacts
+*.apk
+*.aab
+*.ap_
+*.idsig
+release_dist/
+
+# Signing Keys & Secrets
+*.keystore
+*.jks
+!debug.keystore.base64
 debug.keystore
+.env
+local.properties
+*.properties
+!gradle.properties
+!gradle/wrapper/gradle-wrapper.properties
+
+# Gradle & Build Outputs
+.gradle/
+.kotlin/
+build/
+app/build/
+*/build/
+.build-outputs/
+captures/
+build_out.txt
+app/output.txt
+
+# Native / C++ Build Artifacts
+.externalNativeBuild/
+.cxx/
+
+# IntelliJ / Android Studio IDE Files
+*.iml
+.idea/
+*.iws
+*.ipr
+out/
+
+# OS & Editor Temp Files
+.DS_Store
+Thumbs.db
+*~
+*.swp
+*.swo
+*.log

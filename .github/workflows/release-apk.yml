@@ -145,9 +145,9 @@ jobs:
           fi
 
           mkdir -p release_dist
-          FINAL_APK="release_dist/A2Z-GlassFinder-Pro-v${VERSION_NAME}.apk"
+          FINAL_APK="release_dist/Glass-Finder-v${VERSION_NAME}.apk"
           cp "$APK_SOURCE" "$FINAL_APK"
-          (cd release_dist && sha256sum "A2Z-GlassFinder-Pro-v${VERSION_NAME}.apk" > checksums.txt)
+          (cd release_dist && sha256sum "Glass-Finder-v${VERSION_NAME}.apk" > checksums.txt)
 
           echo "apk_path=$FINAL_APK" >> "$GITHUB_OUTPUT"
           echo "checksum_path=release_dist/checksums.txt" >> "$GITHUB_OUTPUT"
@@ -164,7 +164,7 @@ jobs:
           NOTES_FILE="release_dist/RELEASE_NOTES.md"
 
           {
-            echo "## A2Z GlassFinder Pro v${VERSION_NAME} (Build ${VERSION_CODE})"
+            echo "## Glass Finder v${VERSION_NAME} (Build ${VERSION_CODE})"
             echo ""
             if [ -n "$CUSTOM_NOTES" ]; then
               echo "$CUSTOM_NOTES"
@@ -190,7 +190,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag_name }}
-          name: A2Z GlassFinder Pro v${{ steps.version.outputs.version_name }}
+          name: Glass Finder v${{ steps.version.outputs.version_name }}
           body_path: release_dist/RELEASE_NOTES.md
           draft: false
           prerelease: false

@@ -59,18 +59,22 @@ import com.glassfinderpro.aakif.ui.theme.*
 
 private object GrainTileCache {
     @Volatile
-    private var darkBrush: ShaderBrush? = null
+    private var darkBrush: androidx.compose.ui.graphics.Brush? = null
     @Volatile
-    private var lightBrush: ShaderBrush? = null
+    private var lightBrush: androidx.compose.ui.graphics.Brush? = null
 
-    fun getBrush(isDark: Boolean): ShaderBrush {
+    fun getBrush(isDark: Boolean): androidx.compose.ui.graphics.Brush {
         val existing = if (isDark) darkBrush else lightBrush
         if (existing != null) return existing
         synchronized(this) {
             val recheck = if (isDark) darkBrush else lightBrush
             if (recheck != null) return recheck
-            val tile = generateGrainTileBitmap(isDark = isDark)
-            val brush = ShaderBrush(ImageShader(tile, TileMode.Repeated, TileMode.Repeated))
+            val brush: androidx.compose.ui.graphics.Brush = try {
+                val tile = generateGrainTileBitmap(isDark = isDark)
+                ShaderBrush(ImageShader(tile, TileMode.Repeated, TileMode.Repeated))
+            } catch (_: Throwable) {
+                SolidColor(Color.Transparent)
+            }
             if (isDark) darkBrush = brush else lightBrush = brush
             return brush
         }
@@ -81,8 +85,9 @@ private object GrainTileCache {
  * Generates a deterministic paper/grain noise tile in code (no external image).
  */
 private fun generateGrainTileBitmap(isDark: Boolean, sizePx: Int = 128): ImageBitmap {
-    val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-    val pixels = IntArray(sizePx * sizePx)
+    val safeSize = sizePx.coerceAtLeast(1)
+    val bmp = Bitmap.createBitmap(safeSize, safeSize, Bitmap.Config.ARGB_8888)
+    val pixels = IntArray(safeSize * safeSize)
     var seed = if (isDark) 0x5EED1234L else 0x5EED4321L
     val darkDot = if (isDark) Color(0xFF000000).copy(alpha = 0.16f).toArgb() else Color(0xFF1A1A1A).copy(alpha = 0.065f).toArgb()
     val lightDot = if (isDark) Color(0xFFF2EBDD).copy(alpha = 0.045f).toArgb() else Color(0xFFFFFFFF).copy(alpha = 0.11f).toArgb()
@@ -98,7 +103,7 @@ private fun generateGrainTileBitmap(isDark: Boolean, sizePx: Int = 128): ImageBi
             else -> 0x00000000
         }
     }
-    bmp.setPixels(pixels, 0, sizePx, 0, 0, sizePx, sizePx)
+    bmp.setPixels(pixels, 0, safeSize, 0, 0, safeSize, safeSize)
     return bmp.asImageBitmap()
 }
 
@@ -120,6 +125,7 @@ fun NeoGrainBackground(
             .background(backgroundColor)
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
+            if (size.width <= 0f || size.height <= 0f) return@Canvas
             drawRect(brush = grainBrush)
         }
         content()
@@ -136,7 +142,7 @@ fun Modifier.neoHardShadow(
     offsetY: Dp = NeoDimens.ShadowOffsetY,
     visible: Boolean = true
 ): Modifier = this.drawBehind {
-    if (!visible) return@drawBehind
+    if (!visible || size.width <= 0f || size.height <= 0f) return@drawBehind
     val cr = cornerRadius.toPx()
     drawRoundRect(
         color = shadowColor,

@@ -950,7 +950,7 @@ fun ImeiCameraScanner(
                                 )
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
-                                    text = "A2Z GlassFinder Pro needs camera access to scan phone IMEI barcodes. You can grant access or enter the IMEI manually.",
+                                    text = "Glass Finder needs camera access to scan phone IMEI barcodes. You can grant access or enter the IMEI manually.",
                                     style = NeoTextStyles.Body,
                                     color = colors.textSecondary,
                                     textAlign = TextAlign.Center

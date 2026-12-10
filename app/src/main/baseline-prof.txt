@@ -1,4 +1,4 @@
-# Baseline Profile for A2Z GlassFinder Pro cold start, home catalog, and Tools bottom sheet
+# Baseline Profile for Glass Finder (by AAKIF) cold start, home catalog, and Tools bottom sheet
 # Packaged automatically by AGP into assets/dexopt/baseline.prof and installed via ProfileInstaller
 
 # Cold start activity & Compose root

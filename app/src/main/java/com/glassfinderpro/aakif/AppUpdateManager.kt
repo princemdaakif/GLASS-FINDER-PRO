@@ -80,7 +80,7 @@ object AppUpdateManager {
         - **Cancellable Bounded Search**: Instant stale-while-revalidate caching with automatic keystroke job cancellation.
 
         ### Automated Releases & In-App Self-Updater
-        - **GitHub Actions CI/CD**: Automatic signed APK builds (`A2Z-GlassFinder-Pro-vX.Y.apk`) with SHA-256 verification.
+        - **GitHub Actions CI/CD**: Automatic signed APK builds (`Glass-Finder-vX.Y.apk`) with SHA-256 verification.
         - **In-App Updater & Changelog Viewer**: Live segmented progress bar, Markdown changelog logs, skip-version support, and Android 8+ install flow.
     """.trimIndent()
 
@@ -151,7 +151,7 @@ object AppUpdateManager {
             val request = Request.Builder()
                 .url(LATEST_RELEASE_API_URL)
                 .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "GlassFinderPro-Android")
+                .header("User-Agent", "GlassFinder-Android")
                 .build()
 
             NetworkHelper.sharedClient(appCtx).newCall(request).execute().use { response ->
@@ -255,8 +255,8 @@ object AppUpdateManager {
         if (!updatesDir.exists()) {
             updatesDir.mkdirs()
         }
-        val finalFile = File(updatesDir, "A2Z-GlassFinder-Pro-v${release.versionName}.apk")
-        val partFile = File(updatesDir, "A2Z-GlassFinder-Pro-v${release.versionName}.apk.part")
+        val finalFile = File(updatesDir, "Glass-Finder-v${release.versionName}.apk")
+        val partFile = File(updatesDir, "Glass-Finder-v${release.versionName}.apk.part")
 
         try {
             if (finalFile.exists() && release.apkSizeBytes > 0L && finalFile.length() == release.apkSizeBytes) {
@@ -269,7 +269,7 @@ object AppUpdateManager {
             val request = Request.Builder()
                 .url(release.downloadUrl)
                 .header("Accept", "application/octet-stream")
-                .header("User-Agent", "GlassFinderPro-Android")
+                .header("User-Agent", "GlassFinder-Android")
                 .build()
 
             NetworkHelper.sharedClient(context).newCall(request).execute().use { response ->
@@ -354,7 +354,7 @@ object AppUpdateManager {
         return try {
             val uri = FileProvider.getUriForFile(
                 context,
-                "${context.packageName}.fileprovider",
+                "${context.packageName}.provider",
                 apkFile
             )
             val intent = Intent(Intent.ACTION_VIEW).apply {
@@ -375,9 +375,10 @@ object AppUpdateManager {
             dir.listFiles()?.forEach { file ->
                 if (file.isFile && (file.name.endsWith(".apk", true) || file.name.endsWith(".apk.part", true))) {
                     // Remove any old APKs older than 12 hours or matching current/older versions
-                    val currentApkName = "A2Z-GlassFinder-Pro-v${BuildConfig.VERSION_NAME}.apk"
+                    val currentApkName = "Glass-Finder-v${BuildConfig.VERSION_NAME}.apk"
+                    val legacyApkName = "A2Z-GlassFinder-Pro-v${BuildConfig.VERSION_NAME}.apk"
                     val ageMs = System.currentTimeMillis() - file.lastModified()
-                    if (file.name == currentApkName || file.name.endsWith(".part") || ageMs > TimeUnit.HOURS.toMillis(12)) {
+                    if (file.name == currentApkName || file.name == legacyApkName || file.name.endsWith(".part") || ageMs > TimeUnit.HOURS.toMillis(12)) {
                         file.delete()
                     }
                 }

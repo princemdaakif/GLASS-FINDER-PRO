@@ -1,6 +1,6 @@
 {
-  "name": "Glass Finder Pro",
-  "description": "Spare parts (screen guard \u0026 UV glass) finder by phone model for MA Mobile Shop.",
+  "name": "Glass Finder",
+  "description": "Tempered glass & screen guard compatibility finder by phone model, built by AAKIF.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
