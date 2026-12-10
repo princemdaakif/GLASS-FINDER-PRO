@@ -818,7 +818,11 @@ fun PillSearchBar(
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(didYouMeanSuggestions) { suggestion ->
+                    items(
+                        items = didYouMeanSuggestions,
+                        key = { it },
+                        contentType = { "did_you_mean_chip" }
+                    ) { suggestion ->
                         NeoChip(
                             label = suggestion,
                             selected = false,
@@ -839,7 +843,11 @@ fun PillSearchBar(
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(filteredSuggestions) { suggestion ->
+                items(
+                    items = filteredSuggestions,
+                    key = { it },
+                    contentType = { "popular_suggestion_chip" }
+                ) { suggestion ->
                     NeoChip(
                         label = suggestion,
                         selected = false,
@@ -1574,7 +1582,11 @@ fun RecentSearchesRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             contentPadding = PaddingValues(vertical = 2.dp)
         ) {
-            items(searches, key = { it.query }) { search ->
+            items(
+                items = searches,
+                key = { it.query },
+                contentType = { "recent_search_chip" }
+            ) { search ->
                 NeoChip(
                     label = search.query,
                     selected = false,
@@ -1680,10 +1692,10 @@ fun DeviceChips(
     val sortedDevices = remember(devices, searchHighlight) {
         if (searchHighlight.isBlank()) devices
         else {
-            val q = searchHighlight.trim().lowercase().filter { it.isLetterOrDigit() }
+            val q = SmartQueryEngine.normalizeAlphanumeric(searchHighlight)
             if (q.isEmpty()) devices
             else devices.sortedByDescending { dev ->
-                val devClean = dev.lowercase().filter { it.isLetterOrDigit() }
+                val devClean = SmartQueryEngine.normalizeAlphanumeric(dev)
                 when {
                     devClean == q -> 3
                     devClean.startsWith(q) -> 2
@@ -1754,8 +1766,8 @@ fun DeviceChipItem(
     val isHighlighted = remember(device, searchHighlight) {
         if (searchHighlight.isBlank()) false
         else {
-            val q = searchHighlight.trim().lowercase().filter { it.isLetterOrDigit() }
-            val d = device.trim().lowercase().filter { it.isLetterOrDigit() }
+            val q = SmartQueryEngine.normalizeAlphanumeric(searchHighlight)
+            val d = SmartQueryEngine.normalizeAlphanumeric(device)
             q.isNotEmpty() && d.contains(q)
         }
     }
@@ -2185,3 +2197,129 @@ fun FirstTimeTipsDialog(
         }
     }
 }
+
+/**
+ * Compact Neo-Brutalist banner shown at the top of search results whenever SmartQueryEngine
+ * matched via a fallback query or offers identical-screen twin phone aliases.
+ */
+@Composable
+fun NeoFallbackMatchBanner(
+    resolution: SearchResolutionInfo,
+    onQueryChipClick: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val showFallback = !resolution.fallbackReason.isNullOrBlank()
+    val altQueries = remember(resolution) {
+        val currentMatchedLower = resolution.matchedQuery.trim().lowercase()
+        val origLower = resolution.originalQuery.trim().lowercase()
+        val seen = HashSet<String>()
+        val list = ArrayList<String>()
+        resolution.aliasSuggestions.forEach { alias ->
+            val key = alias.trim().lowercase()
+            if (key.isNotEmpty() && key != currentMatchedLower && key != origLower && seen.add(key)) {
+                list.add(alias)
+            }
+        }
+        resolution.triedQueries.forEach { tried ->
+            val key = tried.trim().lowercase()
+            if (key.isNotEmpty() && key != currentMatchedLower && key != origLower && seen.add(key) && list.size < 6) {
+                list.add(tried)
+            }
+        }
+        list
+    }
+
+    if (!showFallback && altQueries.isEmpty()) return
+
+    val colors = NeoTheme.colors
+    val haptic = LocalHapticFeedback.current
+    val badgeColor = if (resolution.isLastResortTrim) AccentAmber else colors.accent
+    val badgeTextColor = if (resolution.isLastResortTrim) NeoInkDark else colors.onAccent
+    val badgeLabel = if (resolution.isLastResortTrim) "VERIFY FIT" else "AUTO-MATCHED"
+
+    NeoCard(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("fallback_match_banner"),
+        cornerRadius = 18.dp,
+        backgroundColor = colors.secondaryCard,
+        contentPadding = PaddingValues(14.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            NeoStickerLabel(
+                text = badgeLabel,
+                rotationDegrees = -2f,
+                backgroundColor = badgeColor,
+                textColor = badgeTextColor,
+                icon = if (resolution.isLastResortTrim) Icons.Default.WarningAmber else Icons.Default.AutoAwesome
+            )
+
+            Column(modifier = Modifier.weight(1f)) {
+                if (showFallback) {
+                    Text(
+                        text = "AUTO-MATCHED: \"${resolution.matchedQuery}\"",
+                        style = NeoTextStyles.MonoSmall.copy(fontWeight = FontWeight.Bold, fontSize = 11.sp),
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "(${resolution.fallbackReason})",
+                        style = NeoTextStyles.Subtitle.copy(fontSize = 11.5.sp),
+                        color = colors.textSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                } else {
+                    Text(
+                        text = "TWIN SCREEN ALIASES AVAILABLE",
+                        style = NeoTextStyles.MonoSmall.copy(fontWeight = FontWeight.Bold, fontSize = 11.sp),
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = "Tap a twin model to cross-check more stock",
+                        style = NeoTextStyles.Subtitle.copy(fontSize = 11.5.sp),
+                        color = colors.textSecondary
+                    )
+                }
+            }
+        }
+
+        if (altQueries.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(10.dp))
+            NeoDivider()
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = if (resolution.aliasSuggestions.isNotEmpty()) "TWIN MODELS & TRIED QUERIES" else "ALTERNATIVE QUERIES",
+                style = NeoTextStyles.MonoSmall.copy(fontSize = 9.5.sp, letterSpacing = 1.sp),
+                color = colors.textSecondary
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(vertical = 2.dp)
+            ) {
+                items(
+                    items = altQueries,
+                    key = { it },
+                    contentType = { "fallback_alt_chip" }
+                ) { alt ->
+                    NeoDashedChip(
+                        label = alt,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onQueryChipClick(alt)
+                        },
+                        backgroundColor = colors.card,
+                        modifier = Modifier.testTag("fallback_chip_${alt.lowercase().replace(" ", "_")}")
+                    )
+                }
+            }
+        }
+    }
+}
+

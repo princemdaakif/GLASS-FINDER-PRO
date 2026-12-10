@@ -77,9 +77,6 @@ class MainActivity : ComponentActivity() {
         val themePreferences = ThemePreferences(applicationContext)
         val database = AppDatabase.getDatabase(applicationContext)
 
-        // Check AI model files ONCE on a background thread at startup (loads zero ONNX / AI engines)
-        OnDeviceAiModelManager.initStatusOnceAsync(applicationContext)
-
         setContent {
             val scope = rememberCoroutineScope()
             val haptic = LocalHapticFeedback.current
@@ -140,10 +137,38 @@ class MainActivity : ComponentActivity() {
                 // Observe first-time tips preference
                 val hasSeenTips by themePreferences.hasSeenTips.collectAsState(initial = true)
                 var showFirstTimeTipsDialog by remember { mutableStateOf(false) }
+                var pendingUpdateRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
 
                 LaunchedEffect(hasSeenTips) {
                     if (!hasSeenTips) {
                         showFirstTimeTipsDialog = true
+                    }
+                }
+
+                // Defer all non-critical startup I/O off the main thread after first Compose frame
+                LaunchedEffect(Unit) {
+                    val appCtx = applicationContext
+                    launch(kotlinx.coroutines.Dispatchers.IO) {
+                        OnDeviceAiModelManager.initStatusOnceAsync(appCtx)
+                    }
+                    launch(kotlinx.coroutines.Dispatchers.IO) {
+                        AppUpdateManager.cleanupOldApksAsync(appCtx)
+                    }
+                    launch(kotlinx.coroutines.Dispatchers.IO) {
+                        SmartQueryEngine.warmPublicAliasesInBackground(appCtx)
+                    }
+                    launch(kotlinx.coroutines.Dispatchers.IO) {
+                        when (val res = AppUpdateManager.checkForUpdate(
+                            context = appCtx,
+                            themePreferences = themePreferences,
+                            force = false,
+                            respectWifiOnly = true
+                        )) {
+                            is UpdateCheckResult.UpdateAvailable -> {
+                                pendingUpdateRelease = res.release
+                            }
+                            else -> Unit
+                        }
                     }
                 }
 
@@ -458,14 +483,14 @@ class MainActivity : ComponentActivity() {
                                                 if (currentTab == 0) {
                                                     val q = meiboSearchText.trim()
                                                     if (q.isNotEmpty()) {
-                                                        meiboViewModel.searchWithQuery(q)
+                                                        meiboViewModel.searchWithQuery(q, bypassCache = true)
                                                     } else {
                                                         meiboViewModel.refresh()
                                                     }
                                                 } else {
                                                     val q = neMinuteSearchText.trim()
                                                     if (q.isNotEmpty()) {
-                                                        neMinuteViewModel.searchWithQuery(q)
+                                                        neMinuteViewModel.searchWithQuery(q, bypassCache = true)
                                                     } else {
                                                         neMinuteViewModel.refresh()
                                                     }
@@ -538,6 +563,9 @@ class MainActivity : ComponentActivity() {
                                         themePreferences = themePreferences,
                                         showSnackbar = { msg ->
                                             scope.launch { snackbarHostState.showSnackbar(msg) }
+                                        },
+                                        onUpdateFound = { release ->
+                                            pendingUpdateRelease = release
                                         },
                                         onBackClick = {
                                             showSettings = false
@@ -762,6 +790,23 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                                 onDismiss = { showToolsMenu = false }
+                            )
+                        }
+
+                        pendingUpdateRelease?.let { release ->
+                            AppUpdateDialog(
+                                release = release,
+                                onDismiss = { pendingUpdateRelease = null },
+                                onSkipVersion = { ver ->
+                                    scope.launch { themePreferences.setSkippedVersion(ver) }
+                                    pendingUpdateRelease = null
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("Skipped update v$ver")
+                                    }
+                                },
+                                showSnackbar = { msg ->
+                                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                                }
                             )
                         }
                     }

@@ -11,10 +11,12 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import androidx.compose.runtime.Immutable
 import java.io.File
 
 val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "theme_prefs")
 
+@Immutable
 data class ScanHistoryRecord(
     val imei: String,
     val make: String?,
@@ -64,6 +66,12 @@ class ThemePreferences(private val context: Context) {
 
         // Voice Search
         val VOICE_SEARCH_ENABLED_KEY = booleanPreferencesKey("voice_search_enabled")
+
+        // Self-Update Checker
+        val LAST_UPDATE_CHECK_TIME_KEY = longPreferencesKey("last_update_check_time")
+        val SKIPPED_VERSION_KEY = stringPreferencesKey("skipped_version")
+        val CACHED_RELEASE_NOTES_KEY = stringPreferencesKey("cached_release_notes")
+        val CACHED_RELEASE_VERSION_KEY = stringPreferencesKey("cached_release_version")
     }
 
     // Appearance
@@ -203,7 +211,43 @@ class ThemePreferences(private val context: Context) {
         preferences[VOICE_SEARCH_ENABLED_KEY] ?: true
     }
 
+    // Self-Update Checker
+    val lastUpdateCheckTime: Flow<Long> = context.dataStore.data.map { preferences ->
+        preferences[LAST_UPDATE_CHECK_TIME_KEY] ?: 0L
+    }
+
+    val skippedVersion: Flow<String> = context.dataStore.data.map { preferences ->
+        preferences[SKIPPED_VERSION_KEY] ?: ""
+    }
+
+    val cachedReleaseNotes: Flow<String> = context.dataStore.data.map { preferences ->
+        preferences[CACHED_RELEASE_NOTES_KEY] ?: ""
+    }
+
+    val cachedReleaseVersion: Flow<String> = context.dataStore.data.map { preferences ->
+        preferences[CACHED_RELEASE_VERSION_KEY] ?: ""
+    }
+
     // Setters
+    suspend fun setLastUpdateCheckTime(timestamp: Long) {
+        context.dataStore.edit { preferences ->
+            preferences[LAST_UPDATE_CHECK_TIME_KEY] = timestamp
+        }
+    }
+
+    suspend fun setSkippedVersion(version: String) {
+        context.dataStore.edit { preferences ->
+            preferences[SKIPPED_VERSION_KEY] = version.trim()
+        }
+    }
+
+    suspend fun setCachedReleaseInfo(version: String, notes: String) {
+        context.dataStore.edit { preferences ->
+            preferences[CACHED_RELEASE_VERSION_KEY] = version.trim()
+            preferences[CACHED_RELEASE_NOTES_KEY] = notes
+        }
+    }
+
     suspend fun setVoiceSearchEnabled(enabled: Boolean) {
         context.dataStore.edit { preferences ->
             preferences[VOICE_SEARCH_ENABLED_KEY] = enabled

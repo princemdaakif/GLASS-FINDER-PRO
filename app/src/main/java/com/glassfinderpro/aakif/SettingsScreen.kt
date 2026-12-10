@@ -53,6 +53,7 @@ enum class SettingsPage {
 fun SettingsScreen(
     themePreferences: ThemePreferences,
     showSnackbar: (String) -> Unit,
+    onUpdateFound: ((AppReleaseInfo) -> Unit)? = null,
     onBackClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -205,6 +206,7 @@ fun SettingsScreen(
                     AboutSettingsPage(
                         themePreferences = themePreferences,
                         showSnackbar = showSnackbar,
+                        onUpdateFound = onUpdateFound,
                         onBackClick = { currentPage = SettingsPage.HOME }
                     )
                 }

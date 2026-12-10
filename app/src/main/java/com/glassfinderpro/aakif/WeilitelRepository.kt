@@ -3,14 +3,18 @@ package com.glassfinderpro.aakif
 import android.content.Context
 import android.util.Base64
 import android.util.Log
+import android.util.LruCache
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import okhttp3.FormBody
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.TimeUnit
 
 object WeilitelAuth {
     val clientId: String by lazy { UUID.randomUUID().toString().uppercase() }
@@ -29,15 +33,12 @@ class WeilitelRepository {
     companion object {
         private const val CATEGORIES_CACHE_FILE = "meibo_categories_cache_v1.json"
         private const val PRODUCTS_CACHE_FILE = "meibo_products_cache_v1.json"
+        private val WHITESPACE_REGEX = Regex("\\s+")
 
         @Volatile
         private var categoryCache: List<CategoryItem>? = null
-        private val productCache = java.util.concurrent.ConcurrentHashMap<String, List<ProductItem>>()
-        private val sharedConnectionPool = okhttp3.ConnectionPool(5, 5, TimeUnit.MINUTES)
-    }
 
-    private val client by lazy {
-        NetworkHelper.createResilientClient(sharedConnectionPool, timeoutSeconds = 18)
+        private val productCache = object : LruCache<String, List<ProductItem>>(64) {}
     }
 
     private val apiUrl = "https://saasgwghmtwoapi.doking.net/api/TDMall/Public/PublicApiDefine"
@@ -45,8 +46,12 @@ class WeilitelRepository {
     fun getCachedCategories(): List<CategoryItem>? = categoryCache
 
     fun getCachedProducts(categoryId: String, keyword: String): List<ProductItem>? {
-        val key = "$categoryId|${keyword.trim().lowercase()}"
-        return productCache[key]
+        val key = "$categoryId|${keyword.trim().lowercase(Locale.ROOT)}"
+        return productCache.get(key)
+    }
+
+    fun clearProductCache() {
+        productCache.evictAll()
     }
 
     /**
@@ -144,14 +149,19 @@ class WeilitelRepository {
     }
 
     /**
-     * Persists a compact snapshot of recent products (up to 60 items) for instant cold start.
+     * Persists a compact snapshot of recent products (up to 120 items) for instant cold start & offline fuzzy fallback.
      * Call ONLY on Dispatchers.IO.
      */
     fun saveProductsSnapshotToDisk(context: Context, products: List<ProductItem>) {
         if (products.isEmpty()) return
         try {
+            val existing = loadProductsSnapshotFromDisk(context)
+            val merged = LinkedHashMap<String, ProductItem>(120)
+            products.forEach { merged[it.id] = it }
+            existing.forEach { if (merged.size < 120 && !merged.containsKey(it.id)) merged[it.id] = it }
+
             val arr = JSONArray()
-            products.take(60).forEach { p ->
+            merged.values.take(120).forEach { p ->
                 val mobArr = JSONArray()
                 p.mobiles.forEach { mobArr.put(it) }
                 arr.put(
@@ -175,7 +185,7 @@ class WeilitelRepository {
         }
     }
 
-    fun fetchCategories(forceRefresh: Boolean = false): List<CategoryItem> {
+    fun fetchCategories(forceRefresh: Boolean = false, context: Context? = null): List<CategoryItem> {
         if (!forceRefresh) {
             categoryCache?.let { if (it.isNotEmpty()) return it }
         }
@@ -196,12 +206,11 @@ class WeilitelRepository {
             .addHeader("Origin", "https://weilitel.meiboesd.com")
             .addHeader("Referer", "https://weilitel.meiboesd.com/")
             .addHeader("Accept", "*/*")
-            .addHeader("Accept", "/")
             .addHeader("Authorization", WeilitelAuth.authHeaderValue)
             .post(requestBody)
             .build()
 
-        client.newCall(request).execute().use { response ->
+        NetworkHelper.sharedClient(context).newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 throw IOException("Unexpected HTTP code: ${response.code}")
             }
@@ -246,7 +255,18 @@ class WeilitelRepository {
         }
     }
 
-    fun fetchProducts(categoryId: String, keyword: String, pageIndex: Int): List<ProductItem> {
+    fun fetchProducts(
+        categoryId: String,
+        keyword: String,
+        pageIndex: Int,
+        context: Context? = null,
+        bypassCache: Boolean = false
+    ): List<ProductItem> {
+        val cacheKey = "$categoryId|${keyword.trim().lowercase(Locale.ROOT)}"
+        if (!bypassCache) {
+            productCache.get(cacheKey)?.let { return it }
+        }
+
         val procin = JSONObject().apply {
             put("category_id", categoryId)
             put("keyword", keyword)
@@ -268,12 +288,11 @@ class WeilitelRepository {
             .addHeader("Origin", "https://weilitel.meiboesd.com")
             .addHeader("Referer", "https://weilitel.meiboesd.com/")
             .addHeader("Accept", "*/*")
-            .addHeader("Accept", "/")
             .addHeader("Authorization", WeilitelAuth.authHeaderValue)
             .post(requestBody)
             .build()
 
-        client.newCall(request).execute().use { response ->
+        NetworkHelper.sharedClient(context).newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 throw IOException("Unexpected HTTP code: ${response.code}")
             }
@@ -328,8 +347,121 @@ class WeilitelRepository {
                     )
                 }
             }
-            productCache["$categoryId|${keyword.trim().lowercase()}"] = parsedProducts
+            productCache.put(cacheKey, parsedProducts)
             return parsedProducts
         }
+    }
+
+    /**
+     * Multi-way progressive fallback search for Meibo using SmartQueryEngine.
+     */
+    suspend fun searchProductsSmart(
+        context: Context,
+        categoryId: String,
+        keyword: String,
+        bypassCache: Boolean = false
+    ): SearchResolutionResult<ProductItem> {
+        val trimmed = keyword.trim()
+        if (trimmed.isEmpty()) {
+            val items = fetchProducts(categoryId, "", 1, context = context, bypassCache = bypassCache)
+            return SearchResolutionResult(
+                items = items,
+                originalQuery = "",
+                matchedQuery = "",
+                fallbackReason = null,
+                triedQueries = emptyList(),
+                aliasSuggestions = emptyList()
+            )
+        }
+
+        return SmartQueryEngine.resolveSearch(
+            scopeTag = "meibo_$categoryId",
+            originalQuery = trimmed,
+            bypassCache = bypassCache,
+            fetcher = { candidate ->
+                currentCoroutineContext().ensureActive()
+                val rawProducts = fetchProducts(
+                    categoryId = categoryId,
+                    keyword = candidate,
+                    pageIndex = 1,
+                    context = context,
+                    bypassCache = bypassCache
+                )
+                filterAndRankProducts(rawProducts, candidate)
+            },
+            offlineFuzzyFallback = { cleanedQuery ->
+                try {
+                    val snapshot = loadProductsSnapshotFromDisk(context)
+                    fuzzyMatchCachedProducts(snapshot, cleanedQuery)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            }
+        )
+    }
+
+    fun filterAndRankProducts(products: List<ProductItem>, query: String): List<ProductItem> {
+        val q = query.trim()
+        if (q.isEmpty()) return products
+
+        val qLower = q.lowercase(Locale.ROOT)
+        val qClean = SmartQueryEngine.normalizeAlphanumeric(qLower)
+        val terms = qLower.split(WHITESPACE_REGEX).filter { it.length >= 2 }
+
+        val matching = products.filter { product ->
+            val titleLower = product.title.lowercase(Locale.ROOT)
+            val titleClean = SmartQueryEngine.normalizeAlphanumeric(titleLower)
+            val titleMatches = titleLower.contains(qLower) || (qClean.isNotEmpty() && titleClean.contains(qClean))
+
+            val mobileMatches = product.mobiles.any { mob ->
+                val mobLower = mob.lowercase(Locale.ROOT)
+                val mobClean = SmartQueryEngine.normalizeAlphanumeric(mobLower)
+                mobLower.contains(qLower) || (qClean.isNotEmpty() && mobClean.contains(qClean)) ||
+                        (terms.isNotEmpty() && terms.all { mobLower.contains(it) })
+            }
+
+            val termsMatch = terms.isNotEmpty() && terms.all { term ->
+                titleLower.contains(term) || product.mobiles.any { it.lowercase(Locale.ROOT).contains(term) }
+            }
+
+            titleMatches || mobileMatches || termsMatch
+        }
+
+        return matching.sortedByDescending { product ->
+            var score = 0
+            val titleLower = product.title.lowercase(Locale.ROOT)
+            val titleClean = SmartQueryEngine.normalizeAlphanumeric(titleLower)
+
+            if (titleLower == qLower || (qClean.isNotEmpty() && titleClean == qClean)) score += 100
+            else if (titleLower.contains(qLower) || (qClean.isNotEmpty() && titleClean.contains(qClean))) score += 50
+
+            val exactMobileMatch = product.mobiles.any {
+                it.lowercase(Locale.ROOT) == qLower || (qClean.isNotEmpty() && SmartQueryEngine.normalizeAlphanumeric(it) == qClean)
+            }
+            if (exactMobileMatch) score += 80
+            else if (product.mobiles.any { it.lowercase(Locale.ROOT).contains(qLower) }) score += 40
+
+            terms.forEach { term ->
+                if (titleLower.contains(term)) score += 5
+                if (product.mobiles.any { it.lowercase(Locale.ROOT).contains(term) }) score += 5
+            }
+            score
+        }
+    }
+
+    private fun fuzzyMatchCachedProducts(snapshot: List<ProductItem>, query: String): List<ProductItem> {
+        if (snapshot.isEmpty() || query.isBlank()) return emptyList()
+        val exactish = filterAndRankProducts(snapshot, query)
+        if (exactish.isNotEmpty()) return exactish
+
+        val scored = snapshot.mapNotNull { product ->
+            val bestMobScore = product.mobiles.maxOfOrNull { SmartQueryEngine.fuzzyScore(query, it) } ?: 0.0
+            val titleScore = SmartQueryEngine.fuzzyScore(query, product.title)
+            val best = maxOf(bestMobScore, titleScore)
+            if (best >= 0.68) product to best else null
+        }
+        return scored.sortedByDescending { it.second }.map { it.first }.take(20)
     }
 }

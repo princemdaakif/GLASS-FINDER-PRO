@@ -41,6 +41,7 @@ fun MeiboScreen(
 ) {
     val categories by viewModel.categories.collectAsStateWithLifecycle()
     val products by viewModel.products.collectAsStateWithLifecycle()
+    val searchResolution by viewModel.searchResolution.collectAsStateWithLifecycle()
     val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
     val selectedId by viewModel.selectedCategoryId.collectAsStateWithLifecycle()
@@ -145,12 +146,28 @@ fun MeiboScreen(
                         }
                     }
                 } else if (products.isNotEmpty()) {
+                    val activeHighlight = remember(searchQuery, searchResolution) {
+                        searchResolution?.matchedQuery?.takeIf { it.isNotBlank() } ?: searchQuery
+                    }
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
                         verticalArrangement = Arrangement.spacedBy(if (design.isCompact) 12.dp else NeoDimens.CardSpacing),
                         contentPadding = PaddingValues(top = 4.dp, bottom = 84.dp)
                     ) {
+                        searchResolution?.let { res ->
+                            if (!res.fallbackReason.isNullOrBlank() || res.aliasSuggestions.isNotEmpty()) {
+                                item(key = "meibo_fallback_banner", contentType = "fallback_banner") {
+                                    NeoFallbackMatchBanner(
+                                        resolution = res,
+                                        onQueryChipClick = { altQuery ->
+                                            onSearchQuery(altQuery)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
                         item(key = "meibo_results_summary_bar", contentType = "summary_bar") {
                             NeoResultsSummaryBar(
                                 resultCount = products.size,
@@ -181,7 +198,7 @@ fun MeiboScreen(
                         ) { product ->
                             ProductCard(
                                 product = product,
-                                searchHighlight = searchQuery,
+                                searchHighlight = activeHighlight,
                                 includeDetails = includeDetailsShare,
                                 shareMethod = shareMethod,
                                 onCopyClick = onCopyClick,

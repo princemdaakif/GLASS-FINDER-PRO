@@ -1431,13 +1431,30 @@ fun HelpAndSupportSettingsPage(
 fun AboutSettingsPage(
     themePreferences: ThemePreferences,
     showSnackbar: (String) -> Unit,
+    onUpdateFound: ((AppReleaseInfo) -> Unit)? = null,
     onBackClick: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val colors = NeoTheme.colors
     val shareMethod by themePreferences.shareMethod.collectAsState(initial = "whatsapp")
+    val cachedReleaseNotes by themePreferences.cachedReleaseNotes.collectAsState(initial = "")
+    val cachedReleaseVersion by themePreferences.cachedReleaseVersion.collectAsState(initial = "")
 
     var showWhatsNewDialog by remember { mutableStateOf(false) }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var localUpdateRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
+
+    val displayChangelog = remember(cachedReleaseNotes, cachedReleaseVersion) {
+        if (cachedReleaseNotes.isNotBlank() &&
+            AppUpdateManager.normalizeVersionLabel(cachedReleaseVersion) ==
+            AppUpdateManager.normalizeVersionLabel(BuildConfig.VERSION_NAME)
+        ) {
+            cachedReleaseNotes
+        } else {
+            AppUpdateManager.BUNDLED_V3_6_RELEASE_NOTES
+        }
+    }
 
     SettingsPageScaffold(
         title = "About",
@@ -1540,11 +1557,43 @@ fun AboutSettingsPage(
             icon = Icons.Default.SystemUpdate
         ) {
             ModernSettingsLinkRow(
-                title = "Check for Updates",
-                subtitle = "Verify you have the latest compatibility catalog",
+                title = if (isCheckingUpdate) "Checking for Updates..." else "Check for Updates",
+                subtitle = if (isCheckingUpdate) {
+                    "Contacting GitHub Releases..."
+                } else {
+                    "Current v${BuildConfig.VERSION_NAME} • Tap to check GitHub Releases"
+                },
                 icon = Icons.Default.SystemUpdate,
                 onClick = {
-                    showSnackbar("You are on the latest version v${BuildConfig.VERSION_NAME} ✓")
+                    if (!isCheckingUpdate) {
+                        isCheckingUpdate = true
+                        scope.launch {
+                            when (val result = AppUpdateManager.checkForUpdate(
+                                context = context,
+                                themePreferences = themePreferences,
+                                force = true,
+                                respectWifiOnly = false
+                            )) {
+                                is UpdateCheckResult.UpdateAvailable -> {
+                                    if (onUpdateFound != null) {
+                                        onUpdateFound(result.release)
+                                    } else {
+                                        localUpdateRelease = result.release
+                                    }
+                                }
+                                is UpdateCheckResult.UpToDate -> {
+                                    showSnackbar("You're on the latest version (v${result.currentVersion}) ✓")
+                                }
+                                is UpdateCheckResult.Error -> {
+                                    showSnackbar("Update check failed: ${result.message}")
+                                }
+                                UpdateCheckResult.Skipped -> {
+                                    showSnackbar("You're on the latest version (v${BuildConfig.VERSION_NAME}) ✓")
+                                }
+                            }
+                            isCheckingUpdate = false
+                        }
+                    }
                 }
             )
 
@@ -1568,7 +1617,7 @@ fun AboutSettingsPage(
 
             ModernSettingsLinkRow(
                 title = "What's New in v${BuildConfig.VERSION_NAME}",
-                subtitle = "Neo-Brutalism design, settings hub & custom icon",
+                subtitle = "Smart fallback search, speed boosts & self-updater",
                 icon = Icons.Default.NewReleases,
                 onClick = { showWhatsNewDialog = true }
             )
@@ -1586,15 +1635,14 @@ fun AboutSettingsPage(
 📱 *Find 100% compatible tempered glasses for any phone model in seconds!*
 
 ✨ *Key Features:*
-⚡ *Resilient Dual-Server Sync*: Custom SSL/TLS engine solves CertPath errors and auto-retries requests with connection pooling.
-✈️ *Airplane Mode Reset Assistant*: One-tap smart alert to toggle Airplane Mode and refresh cellular IP when carrier throttles connections.
+⚡ *Smart Multi-Fallback & Twin Aliases*: Finds matches even with extra suffixes ("5G", "India") and cross-matches twin screens (Vivo/iQOO, Redmi/POCO, Narzo/Realme).
+🚀 *Turbo Cached Performance*: Instant stale-while-revalidate caching & offline compatibility search.
 🎨 *Neo-Brutalism Paper UI*: Tactile high-contrast Light & Dark themes with 10 live accent colors.
 📷 *Smart Barcode & IMEI Scanner*: Point camera at phone box or dial *#06# to auto-detect phone models with Phonecheck.
 🔍 *Integrated Google Lens*: 1-tap photo scan redirects to Google Lens and automatically extracts phone model info.
 🎙️ *Voice Search*: Hands-free search with instant spoken model recognition.
 💬 *WhatsApp 1-Tap Sharing*: Send compatible models directly to customers or colleagues with clean formatting.
-📶 *Offline Caching*: Works completely offline with automatic database sync when back online.
-🔒 *App Lock & Custom Themes*: Protect with PIN lock, customize Light/Dark/System themes, and configure share separators.
+🔄 *In-App Self-Updater*: Automatic GitHub release checks with live changelog and 1-tap APK install.
 """.trimIndent()
                     executeAppShare(context, shareText, shareMethod)
                 }
@@ -1615,10 +1663,23 @@ fun AboutSettingsPage(
     }
 
     if (showWhatsNewDialog) {
-        SettingsInfoDialog(
-            title = "What's New in v${BuildConfig.VERSION_NAME}",
-            content = "• Neo-Brutalism Paper UI: Tactile Light & Dark themes with procedural paper grain, thick 2.5dp borders, hard offset shadows, and 10 live accent colors.\n• Structured Settings Hub: Clean 8-card Settings home screen with dedicated sub-pages.\n• Resilient Network & SSL Engine: Solved CertPathValidatorException with custom TLS trust manager and 3x auto-retry.\n• Smart Airplane Mode Alert: One-tap alert to cycle Airplane Mode and refresh cellular IP when carrier blocks requests.\n• Dual-Server Glass Search: Unified instant search across Meibo and NE-Minute.",
+        WhatsNewChangelogDialog(
+            versionName = BuildConfig.VERSION_NAME,
+            markdownNotes = displayChangelog,
             onDismiss = { showWhatsNewDialog = false }
+        )
+    }
+
+    localUpdateRelease?.let { release ->
+        AppUpdateDialog(
+            release = release,
+            onDismiss = { localUpdateRelease = null },
+            onSkipVersion = { ver ->
+                scope.launch { themePreferences.setSkippedVersion(ver) }
+                localUpdateRelease = null
+                showSnackbar("Skipped v$ver")
+            },
+            showSnackbar = showSnackbar
         )
     }
 }

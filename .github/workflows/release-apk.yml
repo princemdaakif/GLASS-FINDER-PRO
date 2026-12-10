@@ -1,0 +1,204 @@
+name: Build and Release Signed APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'Version Name (e.g. 3.6). Leave empty to use app/build.gradle.kts default'
+        required: false
+        default: ''
+        type: string
+      version_code:
+        description: 'Version Code (integer, e.g. 18). Leave empty to auto-resolve'
+        required: false
+        default: ''
+        type: string
+      release_notes:
+        description: 'Custom Markdown release notes (optional; defaults to commit changelog)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Assemble Signed Release APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle & cache dependencies
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+
+      - name: Verify Android signing secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          missing=0
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::Missing GitHub Secret: KEYSTORE_BASE64 (base64-encoded .jks keystore)"
+            missing=1
+          fi
+          if [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::error::Missing GitHub Secret: KEYSTORE_PASSWORD"
+            missing=1
+          fi
+          if [ -z "$KEY_ALIAS" ]; then
+            echo "::error::Missing GitHub Secret: KEY_ALIAS (must match your keystore alias, e.g. 'upload')"
+            missing=1
+          fi
+          if [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Missing GitHub Secret: KEY_PASSWORD"
+            missing=1
+          fi
+          if [ "$missing" -ne 0 ]; then
+            echo "Configure Repository Settings -> Secrets and variables -> Actions with KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD."
+            exit 1
+          fi
+
+      - name: Decode release keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 --decode > "${{ github.workspace }}/my-upload-key.jks"
+          if [ ! -s "${{ github.workspace }}/my-upload-key.jks" ]; then
+            echo "::error::Decoded keystore is empty. Verify KEYSTORE_BASE64 is valid base64."
+            exit 1
+          fi
+
+      - name: Resolve version name & version code
+        id: version
+        run: |
+          GRADLE_VC=$(grep -E "versionCode\s*=" app/build.gradle.kts | grep -oE '[0-9]+' | tail -n1 || echo "18")
+          GRADLE_VN=$(grep -E "versionName\s*=" app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/' | tail -n1 || echo "3.6")
+
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            VERSION_NAME="${TAG#v}"
+            TAG_NAME="${GITHUB_REF_NAME}"
+          else
+            INPUT_VN="${{ github.event.inputs.version_name }}"
+            if [ -n "$INPUT_VN" ]; then
+              VERSION_NAME="${INPUT_VN#v}"
+            else
+              VERSION_NAME="$GRADLE_VN"
+            fi
+            TAG_NAME="v${VERSION_NAME}"
+          fi
+
+          INPUT_VC="${{ github.event.inputs.version_code }}"
+          if [ -n "$INPUT_VC" ]; then
+            VERSION_CODE="$INPUT_VC"
+          else
+            VERSION_CODE="$GRADLE_VC"
+          fi
+
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "tag_name=$TAG_NAME" >> "$GITHUB_OUTPUT"
+          echo "Resolved release version: v${VERSION_NAME} (versionCode=${VERSION_CODE})"
+
+      - name: Build signed Release APK
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          chmod +x ./gradlew
+          ./gradlew assembleRelease \
+            -PversionName="${{ steps.version.outputs.version_name }}" \
+            -PversionCode="${{ steps.version.outputs.version_code }}" \
+            --no-daemon
+
+      - name: Rename APK & compute SHA-256 checksum
+        id: artifact
+        run: |
+          VERSION_NAME="${{ steps.version.outputs.version_name }}"
+          APK_SOURCE="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_SOURCE" ]; then
+            APK_SOURCE=$(find app/build/outputs/apk/release -name "*.apk" | head -n1)
+          fi
+          if [ -z "$APK_SOURCE" ] || [ ! -f "$APK_SOURCE" ]; then
+            echo "::error::Release APK was not generated!"
+            exit 1
+          fi
+
+          mkdir -p release_dist
+          FINAL_APK="release_dist/A2Z-GlassFinder-Pro-v${VERSION_NAME}.apk"
+          cp "$APK_SOURCE" "$FINAL_APK"
+          (cd release_dist && sha256sum "A2Z-GlassFinder-Pro-v${VERSION_NAME}.apk" > checksums.txt)
+
+          echo "apk_path=$FINAL_APK" >> "$GITHUB_OUTPUT"
+          echo "checksum_path=release_dist/checksums.txt" >> "$GITHUB_OUTPUT"
+          ls -lh release_dist/
+          cat release_dist/checksums.txt
+
+      - name: Generate changelog Markdown
+        id: changelog
+        run: |
+          CUSTOM_NOTES="${{ github.event.inputs.release_notes }}"
+          CURRENT_TAG="${{ steps.version.outputs.tag_name }}"
+          VERSION_NAME="${{ steps.version.outputs.version_name }}"
+          VERSION_CODE="${{ steps.version.outputs.version_code }}"
+          NOTES_FILE="release_dist/RELEASE_NOTES.md"
+
+          {
+            echo "## A2Z GlassFinder Pro v${VERSION_NAME} (Build ${VERSION_CODE})"
+            echo ""
+            if [ -n "$CUSTOM_NOTES" ]; then
+              echo "$CUSTOM_NOTES"
+            else
+              PREV_TAG=$(git tag --sort=-creatordate | grep -v "^${CURRENT_TAG}$" | head -n1 || true)
+              echo "### What's New"
+              if [ -n "$PREV_TAG" ]; then
+                git log "${PREV_TAG}..HEAD" --pretty=format:"- %s" --no-merges || true
+              else
+                git log -n 20 --pretty=format:"- %s" --no-merges || true
+              fi
+              echo ""
+            fi
+            echo ""
+            echo "### Verification (SHA-256)"
+            echo "\`\`\`"
+            cat release_dist/checksums.txt
+            echo "\`\`\`"
+          } > "$NOTES_FILE"
+          cat "$NOTES_FILE"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag_name }}
+          name: A2Z GlassFinder Pro v${{ steps.version.outputs.version_name }}
+          body_path: release_dist/RELEASE_NOTES.md
+          draft: false
+          prerelease: false
+          files: |
+            ${{ steps.artifact.outputs.apk_path }}
+            ${{ steps.artifact.outputs.checksum_path }}
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: |
+          rm -f "${{ github.workspace }}/my-upload-key.jks"

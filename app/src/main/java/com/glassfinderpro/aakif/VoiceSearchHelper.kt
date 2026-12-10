@@ -23,6 +23,11 @@ sealed class VoiceMatchResult {
 
 object VoiceSearchHelper {
 
+    private val WHITESPACE_REGEX = Regex("""\s+""")
+    private val SINGLE_LETTER_NUM_REGEX = Regex("""(?i)\b([a-z])\s+(\d+)\b""")
+    private val PRO_PLUS_REGEX = Regex("""(?i)\bpro\s+plus\b""")
+    private val NON_ALPHANUM_REGEX = Regex("""[^a-zA-Z0-9]""")
+
     private val wordToNumber = mapOf(
         "zero" to 0, "one" to 1, "two" to 2, "three" to 3, "four" to 4,
         "five" to 5, "six" to 6, "seven" to 7, "eight" to 8, "nine" to 9,
@@ -49,11 +54,8 @@ object VoiceSearchHelper {
         "screen", "guard", "please", "mobile", "phone", "give", "me"
     )
 
-    /**
-     * Converts spoken word numbers into digit strings, e.g. "seventy" -> "70", "twenty five" -> "25".
-     */
     private fun convertWordsToNumbers(text: String): String {
-        val words = text.lowercase(Locale.ROOT).split(Regex("""\s+""")).filter { it.isNotBlank() }
+        val words = text.lowercase(Locale.ROOT).split(WHITESPACE_REGEX).filter { it.isNotBlank() }
         val outputWords = mutableListOf<String>()
 
         var i = 0
@@ -62,7 +64,6 @@ object VoiceSearchHelper {
             val num = wordToNumber[w]
 
             if (num != null) {
-                // Check if next word is also a single digit to make composite (e.g. "twenty" "five" -> 25)
                 if (num in 20..90 && num % 10 == 0 && i + 1 < words.size) {
                     val nextNum = wordToNumber[words[i + 1].lowercase(Locale.ROOT)]
                     if (nextNum != null && nextNum in 1..9) {
@@ -82,35 +83,29 @@ object VoiceSearchHelper {
     }
 
     /**
-     * Clean speech text according to requirements:
-     * - Spoken numbers to digits ("v seventy" -> "V70", "reno fifteen pro" -> "reno 15 pro", "s two fe" -> "S2 FE")
-     * - Brand mishearings
-     * - Remove filler words
-     * - Trim spaces
+     * Clean speech text:
+     * - Fix brand mishearings
+     * - Convert spoken numbers to digits ("v seventy" -> "V70")
+     * - Strip filler words & network suffixes when needed
      */
     fun cleanQuery(rawText: String): String {
         if (rawText.isBlank()) return ""
 
         var text = rawText.trim()
 
-        // 1. Fix common brand mishearings
         for ((pattern, replacement) in brandMishearings) {
             text = pattern.replace(text, replacement)
         }
 
-        // 2. Convert spoken numbers to digits
         text = convertWordsToNumbers(text)
 
-        // 3. Compact single letter series followed by number: "v 70" -> "V70", "s 2" -> "S2", "s 24" -> "S24"
-        text = Regex("""(?i)\b([a-z])\s+(\d+)\b""").replace(text) { match ->
+        text = SINGLE_LETTER_NUM_REGEX.replace(text) { match ->
             "${match.groupValues[1].uppercase(Locale.ROOT)}${match.groupValues[2]}"
         }
 
-        // 4. Handle "pro plus" -> "pro+"
-        text = Regex("""(?i)\bpro\s+plus\b""").replace(text, "Pro+")
+        text = PRO_PLUS_REGEX.replace(text, "Pro+")
 
-        // 5. Remove filler words
-        val tokens = text.split(Regex("""\s+""")).filter { token ->
+        val tokens = text.split(WHITESPACE_REGEX).filter { token ->
             val cleanToken = token.lowercase(Locale.ROOT).trim()
             cleanToken.isNotEmpty() && !fillerWords.contains(cleanToken)
         }
@@ -120,7 +115,7 @@ object VoiceSearchHelper {
     }
 
     /**
-     * Fuzzy compares the cleaned query against available model strings.
+     * Fuzzy compares the cleaned query against available model strings (and strips 5G/4G suffixes if helpful).
      */
     fun fuzzyMatchModel(query: String, availableModels: Collection<String>): VoiceMatchResult {
         val cleanQuery = cleanQuery(query)
@@ -128,7 +123,10 @@ object VoiceSearchHelper {
             return VoiceMatchResult.NoMatch(cleanQuery)
         }
 
-        val normalizedQuery = cleanQuery.replace(Regex("""[^a-zA-Z0-9]"""), "").lowercase(Locale.ROOT)
+        val normalizedQuery = NON_ALPHANUM_REGEX.replace(cleanQuery, "").lowercase(Locale.ROOT)
+        val strippedQuery = SmartQueryEngine.normalizeAlphanumeric(
+            SmartQueryEngine.stripNetworkAndEditionSuffixes(cleanQuery)
+        )
         if (normalizedQuery.isBlank()) {
             return VoiceMatchResult.NoMatch(cleanQuery)
         }
@@ -136,10 +134,16 @@ object VoiceSearchHelper {
         val scoredModels = mutableListOf<Pair<String, Double>>()
 
         for (model in availableModels) {
-            val normalizedModel = model.replace(Regex("""[^a-zA-Z0-9]"""), "").lowercase(Locale.ROOT)
+            val normalizedModel = NON_ALPHANUM_REGEX.replace(model, "").lowercase(Locale.ROOT)
             if (normalizedModel.isBlank()) continue
 
-            val score = calculateSimilarity(normalizedQuery, normalizedModel, cleanQuery, model)
+            val s1 = calculateSimilarity(normalizedQuery, normalizedModel, cleanQuery, model)
+            val s2 = if (strippedQuery.isNotEmpty() && strippedQuery != normalizedQuery) {
+                calculateSimilarity(strippedQuery, normalizedModel, cleanQuery, model)
+            } else {
+                0.0
+            }
+            val score = maxOf(s1, s2)
             if (score > 0.35) {
                 scoredModels.add(model to score)
             }
@@ -149,17 +153,13 @@ object VoiceSearchHelper {
             return VoiceMatchResult.NoMatch(cleanQuery)
         }
 
-        // Sort descending by score
         scoredModels.sortByDescending { it.second }
-
         val best = scoredModels.first()
 
-        // Strong match if similarity >= 0.82 or exact normalized match
         if (best.second >= 0.82 || best.first.equals(cleanQuery, ignoreCase = true)) {
             return VoiceMatchResult.StrongMatch(best.first)
         }
 
-        // Multiple close matches: take top 3 distinct
         val topMatches = scoredModels.take(3).map { it.first }.distinct()
         return VoiceMatchResult.CloseMatches(
             bestModel = best.first,
@@ -176,7 +176,6 @@ object VoiceSearchHelper {
         if (normQuery == normModel) return 1.0
         if (rawQuery.equals(rawModel, ignoreCase = true)) return 1.0
 
-        // Substring checks
         if (normModel.startsWith(normQuery) || normQuery.startsWith(normModel)) {
             return 0.88 * (minOf(normQuery.length, normModel.length).toDouble() / maxOf(normQuery.length, normModel.length))
         }
@@ -184,7 +183,6 @@ object VoiceSearchHelper {
             return 0.82 * (minOf(normQuery.length, normModel.length).toDouble() / maxOf(normQuery.length, normModel.length))
         }
 
-        // Levenshtein distance
         val dist = levenshteinDistance(normQuery, normModel)
         val maxLen = maxOf(normQuery.length, normModel.length)
         if (maxLen == 0) return 1.0
@@ -200,9 +198,9 @@ object VoiceSearchHelper {
             for (j in 1..s2.length) {
                 val cost = if (s1[i - 1] == s2[j - 1]) 0 else 1
                 dp[i][j] = minOf(
-                    dp[i - 1][j] + 1,      // deletion
-                    dp[i][j - 1] + 1,      // insertion
-                    dp[i - 1][j - 1] + cost // substitution
+                    dp[i - 1][j] + 1,
+                    dp[i][j - 1] + 1,
+                    dp[i - 1][j - 1] + cost
                 )
             }
         }
@@ -322,7 +320,6 @@ class VoiceSearchState(
 
     private fun resetSilenceTimer(scope: kotlinx.coroutines.CoroutineScope) {
         silenceTimeoutJob?.cancel()
-        // Auto-stop listening after 8 seconds of silence
         silenceTimeoutJob = scope.launch {
             delay(8000)
             if (isListening) {

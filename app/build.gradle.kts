@@ -14,8 +14,10 @@ android {
     applicationId = "com.glassfinderpro.pllpvj"
     minSdk = 24
     targetSdk = 35
-    versionCode = 17
-    versionName = "3.5"
+    val propVersionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull()
+    val propVersionName = (project.findProperty("versionName") as? String)?.takeIf { it.isNotBlank() }
+    versionCode = propVersionCode ?: 18
+    versionName = propVersionName ?: "3.6"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

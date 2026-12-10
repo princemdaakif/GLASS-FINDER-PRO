@@ -34,7 +34,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageShader
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
@@ -53,7 +56,26 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.glassfinderpro.aakif.ui.theme.*
-import kotlin.math.ceil
+
+private object GrainTileCache {
+    @Volatile
+    private var darkBrush: ShaderBrush? = null
+    @Volatile
+    private var lightBrush: ShaderBrush? = null
+
+    fun getBrush(isDark: Boolean): ShaderBrush {
+        val existing = if (isDark) darkBrush else lightBrush
+        if (existing != null) return existing
+        synchronized(this) {
+            val recheck = if (isDark) darkBrush else lightBrush
+            if (recheck != null) return recheck
+            val tile = generateGrainTileBitmap(isDark = isDark)
+            val brush = ShaderBrush(ImageShader(tile, TileMode.Repeated, TileMode.Repeated))
+            if (isDark) darkBrush = brush else lightBrush = brush
+            return brush
+        }
+    }
+}
 
 /**
  * Generates a deterministic paper/grain noise tile in code (no external image).
@@ -81,7 +103,7 @@ private fun generateGrainTileBitmap(isDark: Boolean, sizePx: Int = 128): ImageBi
 }
 
 /**
- * Full-screen Neo-Brutalist paper background with procedurally generated noise/grain overlay.
+ * Full-screen Neo-Brutalist paper background with cached ShaderBrush noise/grain overlay (single drawRect).
  */
 @Composable
 fun NeoGrainBackground(
@@ -90,7 +112,7 @@ fun NeoGrainBackground(
     content: @Composable BoxScope.() -> Unit
 ) {
     val isDark = NeoTheme.colors.isDark
-    val grainTile = remember(isDark) { generateGrainTileBitmap(isDark = isDark) }
+    val grainBrush = remember(isDark) { GrainTileCache.getBrush(isDark = isDark) }
 
     Box(
         modifier = modifier
@@ -98,20 +120,7 @@ fun NeoGrainBackground(
             .background(backgroundColor)
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val tileW = grainTile.width
-            val tileH = grainTile.height
-            if (tileW > 0 && tileH > 0) {
-                val cols = ceil(size.width / tileW).toInt()
-                val rows = ceil(size.height / tileH).toInt()
-                for (r in 0..rows) {
-                    for (c in 0..cols) {
-                        drawImage(
-                            image = grainTile,
-                            dstOffset = IntOffset(c * tileW, r * tileH)
-                        )
-                    }
-                }
-            }
+            drawRect(brush = grainBrush)
         }
         content()
     }
