@@ -1,0 +1,8 @@
+{
+  "name": "Glass Finder Pro",
+  "description": "Spare parts (screen guard \u0026 UV glass) finder by phone model for MA Mobile Shop.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

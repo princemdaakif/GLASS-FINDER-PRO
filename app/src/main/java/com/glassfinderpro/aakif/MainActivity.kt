@@ -1,0 +1,1173 @@
+package com.glassfinderpro.aakif
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.animation.*
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import com.glassfinderpro.aakif.ui.*
+import com.glassfinderpro.aakif.ui.theme.*
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+
+    private val meiboViewModel: MeiboViewModel by viewModels()
+    private val neMinuteViewModel: NEMinuteViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        // Enable high refresh rate support on supported displays
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+            val display = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            }
+            display?.supportedModes?.maxByOrNull { it.refreshRate }?.let { mode ->
+                window.attributes = window.attributes.apply {
+                    preferredDisplayModeId = mode.modeId
+                }
+            }
+        }
+
+        val themePreferences = ThemePreferences(applicationContext)
+        val database = AppDatabase.getDatabase(applicationContext)
+
+        // Check AI model files ONCE on a background thread at startup (loads zero ONNX / AI engines)
+        OnDeviceAiModelManager.initStatusOnceAsync(applicationContext)
+
+        setContent {
+            val scope = rememberCoroutineScope()
+            val haptic = LocalHapticFeedback.current
+
+            // Observe persisted design, appearance & performance preferences
+            val themeMode by themePreferences.themeMode.collectAsState(initial = "system")
+            val accentColor by themePreferences.accentColor.collectAsState(initial = "coral")
+            val cardStyle by themePreferences.cardStyle.collectAsState(initial = "neo")
+            val cornerRadius by themePreferences.cornerRadius.collectAsState(initial = 24)
+            val fontSize by themePreferences.fontSize.collectAsState(initial = "medium")
+            val isCompact by themePreferences.isCompact.collectAsState(initial = false)
+            val fastMode by themePreferences.fastMode.collectAsState(initial = true)
+            val smoothAnimations by themePreferences.smoothAnimations.collectAsState(initial = true)
+            val reduceAnimations by themePreferences.reduceAnimations.collectAsState(initial = false)
+            val noSearchHistory by themePreferences.noSearchHistory.collectAsState(initial = false)
+
+            // Copy & Share preferences
+            val includeDetailsShare by themePreferences.includeDetailsShare.collectAsState(initial = false)
+            val shareMethod by themePreferences.shareMethod.collectAsState(initial = "whatsapp")
+            val shareAllSeparator by themePreferences.shareAllSeparator.collectAsState(initial = "blank")
+
+            // Scanner preferences
+            val autoSearchAfterScan by themePreferences.autoSearchAfterScan.collectAsState(initial = false)
+            val scannerFlashlight by themePreferences.scannerFlashlight.collectAsState(initial = false)
+            val scannerFeedback by themePreferences.scannerFeedback.collectAsState(initial = true)
+            val saveScanHistory by themePreferences.saveScanHistory.collectAsState(initial = true)
+
+            // Offline & App lock preferences
+            val showOfflineIndicator by themePreferences.showOfflineIndicator.collectAsState(initial = true)
+            val appLockEnabled by themePreferences.appLockEnabled.collectAsState(initial = false)
+            val appLockPin by themePreferences.appLockPin.collectAsState(initial = "")
+            val voiceSearchEnabled by themePreferences.voiceSearchEnabled.collectAsState(initial = true)
+
+            val recentSearches by database.searchDao().getRecentSearches().collectAsState(initial = emptyList())
+
+            val designConfig = remember(cardStyle, cornerRadius, fontSize, isCompact, reduceAnimations, smoothAnimations) {
+                AppDesignConfig(
+                    cardStyle = cardStyle,
+                    cornerRadiusDp = cornerRadius,
+                    fontSize = fontSize,
+                    isCompact = isCompact,
+                    reduceAnimations = reduceAnimations,
+                    smoothAnimations = smoothAnimations
+                )
+            }
+
+            MyApplicationTheme(
+                themeMode = themeMode,
+                accentColor = accentColor,
+                designConfig = designConfig
+            ) {
+                val isOnline by checkConnectionState()
+                var wasOffline by remember { mutableStateOf(false) }
+
+                // App Lock State: locked until user enters correct PIN
+                var isAppUnlocked by remember(appLockEnabled) { mutableStateOf(!appLockEnabled) }
+
+                // Observe first-time tips preference
+                val hasSeenTips by themePreferences.hasSeenTips.collectAsState(initial = true)
+                var showFirstTimeTipsDialog by remember { mutableStateOf(false) }
+
+                LaunchedEffect(hasSeenTips) {
+                    if (!hasSeenTips) {
+                        showFirstTimeTipsDialog = true
+                    }
+                }
+
+                // Auto-refresh data when connection returns
+                LaunchedEffect(isOnline) {
+                    if (wasOffline && isOnline) {
+                        meiboViewModel.refresh()
+                        neMinuteViewModel.refresh()
+                    }
+                    wasOffline = !isOnline
+                }
+
+                val snackbarHostState = remember { SnackbarHostState() }
+                var currentTab by remember { mutableStateOf(0) }
+                var showSettings by remember { mutableStateOf(false) }
+                var showToolsMenu by remember { mutableStateOf(false) }
+                var activeTool by remember { mutableStateOf<AppToolId?>(null) }
+                var meiboSearchText by remember { mutableStateOf("") }
+                var neMinuteSearchText by remember { mutableStateOf("") }
+                var debounceJob by remember { mutableStateOf<Job?>(null) }
+
+                // Google Lens Scanner States
+                var waitingForScan by remember { mutableStateOf(false) }
+                var waitingForScanTab by remember { mutableStateOf(0) }
+                var lastClipboardText by remember { mutableStateOf("") }
+                var currentLensPhotoUri by remember { mutableStateOf<Uri?>(null) }
+                var lastDetectedOcrText by remember { mutableStateOf("") }
+
+                // Camera Scanner States
+                var showCameraScanner by remember { mutableStateOf(false) }
+                var showManualImeiDialog by remember { mutableStateOf(false) }
+                var isImeiLoading by remember { mutableStateOf(false) }
+                var loadingImeiNumber by remember { mutableStateOf("") }
+                var phonecheckResult by remember { mutableStateOf<PhonecheckResult?>(null) }
+
+                // Synchronized search across both Meibo and NE-Minute tabs
+                fun executeMeiboSearch(query: String) {
+                    val q = query.trim()
+                    if (q.isNotEmpty()) {
+                        meiboSearchText = q
+                        neMinuteSearchText = q
+                        meiboViewModel.searchWithQuery(q)
+                        neMinuteViewModel.searchWithQuery(q)
+
+                        if (!noSearchHistory) {
+                            scope.launch {
+                                try {
+                                    database.searchDao().recordSearch(q)
+                                } catch (_: Exception) {}
+                            }
+                        }
+                    }
+                }
+
+                fun executeNEMinuteSearch(query: String) {
+                    val q = query.trim()
+                    if (q.isNotEmpty()) {
+                        meiboSearchText = q
+                        neMinuteSearchText = q
+                        meiboViewModel.searchWithQuery(q)
+                        neMinuteViewModel.searchWithQuery(q)
+
+                        if (!noSearchHistory) {
+                            scope.launch {
+                                try {
+                                    database.searchDao().recordSearch(q)
+                                } catch (_: Exception) {}
+                            }
+                        }
+                    }
+                }
+
+                fun executeSearchForCurrentTab(query: String) {
+                    if (currentTab == 0) {
+                        executeMeiboSearch(query)
+                    } else {
+                        executeNEMinuteSearch(query)
+                    }
+                }
+
+                // Handle valid IMEI scan or manual entry
+                fun handleValidImei(imei: String) {
+                    showCameraScanner = false
+                    showManualImeiDialog = false
+                    isImeiLoading = true
+                    loadingImeiNumber = imei
+
+                    scope.launch {
+                        val result = fetchPhonecheckReport(imei)
+                        isImeiLoading = false
+
+                        if (saveScanHistory) {
+                            themePreferences.addScanHistoryRecord(
+                                ScanHistoryRecord(
+                                    imei = imei,
+                                    make = result.make,
+                                    model = result.model,
+                                    timestamp = System.currentTimeMillis()
+                                )
+                            )
+                        }
+
+                        if (autoSearchAfterScan && !result.model.isNullOrBlank()) {
+                            executeSearchForCurrentTab(result.model)
+                        } else {
+                            phonecheckResult = result
+                        }
+                    }
+                }
+
+                val context = LocalContext.current
+                var didYouMeanSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
+
+                val voiceSearchState = remember {
+                    VoiceSearchState(
+                        context = context,
+                        onFinalText = { spoken ->
+                            val currentCatalog: Collection<String> = if (currentTab == 0) {
+                                (meiboViewModel.indexedModels + meiboViewModel.products.value.flatMap { it.mobiles } + listOf("V70Elite", "X300 Pro", "V40 Pro", "Reno 12", "GT 6", "S24 Ultra", "Note 13", "Y200", "F27 Pro")).toSet()
+                            } else {
+                                (neMinuteViewModel.indexedDevices + neMinuteViewModel.items.value.flatMap { it.deviceGroups.flatMap { g -> g.devices } } + listOf("V70Elite", "X300 Pro", "V40 Pro", "Reno 12", "GT 6", "S24 Ultra", "Note 13", "Y200", "F27 Pro")).toSet()
+                            }
+
+                            when (val matchResult = VoiceSearchHelper.fuzzyMatchModel(spoken, currentCatalog)) {
+                                is VoiceMatchResult.StrongMatch -> {
+                                    didYouMeanSuggestions = emptyList()
+                                    executeSearchForCurrentTab(matchResult.matchedModel)
+                                }
+                                is VoiceMatchResult.CloseMatches -> {
+                                    didYouMeanSuggestions = matchResult.suggestions
+                                    executeSearchForCurrentTab(matchResult.bestModel)
+                                }
+                                is VoiceMatchResult.NoMatch -> {
+                                    didYouMeanSuggestions = emptyList()
+                                    executeSearchForCurrentTab(matchResult.cleanedQuery)
+                                }
+                            }
+                        },
+                        onError = { errMessage ->
+                            scope.launch {
+                                snackbarHostState.showSnackbar(errMessage)
+                            }
+                        }
+                    )
+                }
+
+                DisposableEffect(Unit) {
+                    onDispose {
+                        voiceSearchState.destroy()
+                    }
+                }
+
+                // Camera launcher to capture photo and redirect it to Google Lens
+                val takeLensPhotoLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.TakePicture()
+                ) { isSuccess ->
+                    if (isSuccess && currentLensPhotoUri != null) {
+                        val photoUri = currentLensPhotoUri!!
+                        GoogleLensHelper.extractTextFromPhoto(context, photoUri) { detectedText ->
+                            if (detectedText.isNotBlank()) {
+                                val cleaned = GoogleLensHelper.cleanLensText(detectedText)
+                                if (cleaned.isNotBlank()) {
+                                    lastDetectedOcrText = cleaned
+                                }
+                            }
+                        }
+
+                        GoogleLensHelper.redirectPhotoWithGoogleLens(
+                            context = context,
+                            imageUri = photoUri,
+                            onFailure = { errorMsg ->
+                                scope.launch {
+                                    snackbarHostState.showSnackbar(errorMsg)
+                                }
+                                Toast.makeText(context, errorMsg, Toast.LENGTH_SHORT).show()
+                            }
+                        )
+                    } else {
+                        waitingForScan = false
+                    }
+                }
+
+                fun launchCameraForLens() {
+                    val currentClip = GoogleLensHelper.getClipboardText(context)
+                    lastClipboardText = currentClip
+                    lastDetectedOcrText = ""
+                    waitingForScan = true
+                    waitingForScanTab = currentTab
+
+                    try {
+                        val photoUri = GoogleLensHelper.createCaptureImageUri(context)
+                        currentLensPhotoUri = photoUri
+                        Toast.makeText(context, "Take a photo to scan with Google Lens", Toast.LENGTH_SHORT).show()
+                        takeLensPhotoLauncher.launch(photoUri)
+                    } catch (e: Exception) {
+                        waitingForScan = false
+                        GoogleLensHelper.openGoogleLensDirectly(context) { errMsg ->
+                            scope.launch { snackbarHostState.showSnackbar(errMsg) }
+                            Toast.makeText(context, errMsg, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+
+                val lensCameraPermissionLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestPermission()
+                ) { isGranted ->
+                    if (isGranted) {
+                        launchCameraForLens()
+                    } else {
+                        val currentClip = GoogleLensHelper.getClipboardText(context)
+                        lastClipboardText = currentClip
+                        lastDetectedOcrText = ""
+                        waitingForScan = true
+                        waitingForScanTab = currentTab
+                        GoogleLensHelper.openGoogleLensDirectly(context) { errMsg ->
+                            waitingForScan = false
+                            scope.launch { snackbarHostState.showSnackbar(errMsg) }
+                            Toast.makeText(context, errMsg, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+
+                // Google Lens resume lifecycle observer with clean disposal
+                val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+                DisposableEffect(lifecycleOwner) {
+                    val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                        if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                            if (waitingForScan) {
+                                waitingForScan = false
+                                val newClipboard = GoogleLensHelper.getClipboardText(context)
+                                if (newClipboard.isNotBlank() && newClipboard != lastClipboardText) {
+                                    val cleaned = GoogleLensHelper.cleanLensText(newClipboard)
+                                    if (cleaned.isNotBlank()) {
+                                        if (waitingForScanTab == 0) {
+                                            executeMeiboSearch(cleaned)
+                                        } else {
+                                            executeNEMinuteSearch(cleaned)
+                                        }
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("Scanned: $cleaned")
+                                        }
+                                    }
+                                } else if (lastDetectedOcrText.isNotBlank()) {
+                                    val cleaned = lastDetectedOcrText
+                                    if (waitingForScanTab == 0) {
+                                        executeMeiboSearch(cleaned)
+                                    } else {
+                                        executeNEMinuteSearch(cleaned)
+                                    }
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("Detected model: $cleaned")
+                                    }
+                                } else {
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("Tap 'Copy text' in Google Lens, then come back")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose {
+                        lifecycleOwner.lifecycle.removeObserver(observer)
+                    }
+                }
+
+                val audioPermissionLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestPermission()
+                ) { isGranted ->
+                    if (isGranted) {
+                        voiceSearchState.startListening(scope)
+                    } else {
+                        scope.launch {
+                            snackbarHostState.showSnackbar("Microphone permission is required for voice search.")
+                        }
+                    }
+                }
+
+                NeoGrainBackground {
+                    if (appLockEnabled && !isAppUnlocked && appLockPin.isNotEmpty()) {
+                        AppLockScreen(
+                            correctPin = appLockPin,
+                            onUnlocked = { isAppUnlocked = true }
+                        )
+                    } else {
+                        Scaffold(
+                            modifier = Modifier.fillMaxSize(),
+                            containerColor = Color.Transparent,
+                            topBar = {
+                                Column {
+                                    if (showOfflineIndicator && activeTool == null) {
+                                        OfflineBanner(visible = !isOnline)
+                                    }
+
+                                    if (!showSettings && activeTool == null && (currentTab == 0 || currentTab == 1)) {
+                                        OptInTopBar(
+                                            currentTab = currentTab,
+                                            onToolsClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                showToolsMenu = true
+                                            },
+                                            onTitleClick = {
+                                                meiboSearchText = ""
+                                                neMinuteSearchText = ""
+                                                meiboViewModel.resetState()
+                                                neMinuteViewModel.resetState()
+                                                scope.launch {
+                                                    snackbarHostState.showSnackbar("Search reset.")
+                                                }
+                                            },
+                                            onRefreshClick = {
+                                                if (currentTab == 0) {
+                                                    val q = meiboSearchText.trim()
+                                                    if (q.isNotEmpty()) {
+                                                        meiboViewModel.searchWithQuery(q)
+                                                    } else {
+                                                        meiboViewModel.refresh()
+                                                    }
+                                                } else {
+                                                    val q = neMinuteSearchText.trim()
+                                                    if (q.isNotEmpty()) {
+                                                        neMinuteViewModel.searchWithQuery(q)
+                                                    } else {
+                                                        neMinuteViewModel.refresh()
+                                                    }
+                                                }
+                                                scope.launch {
+                                                    snackbarHostState.showSnackbar("Refreshing compatibility data...")
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                            },
+                            bottomBar = {
+                                if (!showSettings && activeTool == null) {
+                                    NeoBottomNavigationBar(
+                                        currentTab = currentTab,
+                                        onTabSelected = { target ->
+                                            if (currentTab != target) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                currentTab = target
+                                            }
+                                        }
+                                    )
+                                }
+                            },
+                            snackbarHost = {
+                                SnackbarHost(hostState = snackbarHostState) { data ->
+                                    NeoSnackbar(message = data.visuals.message)
+                                }
+                            }
+                        ) { innerPadding ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .then(if (activeTool == null) Modifier.padding(innerPadding) else Modifier)
+                            ) {
+                                if (activeTool != null) {
+                                    when (activeTool) {
+                                        AppToolId.AI_PHOTO_EXTENDER -> {
+                                            AiPhotoExtenderScreen(
+                                                showSnackbar = { msg ->
+                                                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                                                },
+                                                onBackClick = { activeTool = null }
+                                            )
+                                        }
+                                        AppToolId.BLUR_BACKGROUND -> {
+                                            BlurBackgroundScreen(
+                                                showSnackbar = { msg ->
+                                                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                                                },
+                                                onBackClick = { activeTool = null }
+                                            )
+                                        }
+                                        AppToolId.IMAGE_UPSCALER -> {
+                                            ImageUpscalerScreen(
+                                                showSnackbar = { msg ->
+                                                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                                                },
+                                                onBackClick = { activeTool = null }
+                                            )
+                                        }
+                                        null -> Unit
+                                    }
+                                } else if (showSettings) {
+                                    androidx.activity.compose.BackHandler {
+                                        showSettings = false
+                                    }
+                                    SettingsScreen(
+                                        themePreferences = themePreferences,
+                                        showSnackbar = { msg ->
+                                            scope.launch { snackbarHostState.showSnackbar(msg) }
+                                        },
+                                        onBackClick = {
+                                            showSettings = false
+                                        }
+                                    )
+                                } else {
+                                    Column(modifier = Modifier.fillMaxSize()) {
+                                        val currentSearchText = if (currentTab == 0) meiboSearchText else neMinuteSearchText
+                                        PillSearchBar(
+                                            query = currentSearchText,
+                                            onQueryChange = { newText ->
+                                                meiboSearchText = newText
+                                                neMinuteSearchText = newText
+                                                didYouMeanSuggestions = emptyList()
+                                                debounceJob?.cancel()
+                                                if (newText.trim().isEmpty()) {
+                                                    meiboViewModel.updateInputText("")
+                                                    neMinuteViewModel.updateInputText("")
+                                                } else {
+                                                    debounceJob = scope.launch {
+                                                        delay(300)
+                                                        meiboViewModel.updateInputText(newText)
+                                                        neMinuteViewModel.updateInputText(newText)
+                                                    }
+                                                }
+                                            },
+                                            onSearch = {
+                                                didYouMeanSuggestions = emptyList()
+                                                val q = if (currentTab == 0) meiboSearchText else neMinuteSearchText
+                                                executeSearchForCurrentTab(q)
+                                            },
+                                            placeholderText = "Search model, e.g. V70Elite",
+                                            recentSearches = recentSearches,
+                                            onRecentSearchClick = { query ->
+                                                didYouMeanSuggestions = emptyList()
+                                                executeSearchForCurrentTab(query)
+                                            },
+                                            onDeleteRecentSearch = { query ->
+                                                scope.launch {
+                                                    try {
+                                                        database.searchDao().deleteSearchCaseInsensitive(query)
+                                                    } catch (_: Exception) {}
+                                                }
+                                            },
+                                            voiceSearchEnabled = voiceSearchEnabled,
+                                            isListening = voiceSearchState.isListening,
+                                            partialVoiceText = voiceSearchState.partialText,
+                                            onVoiceClick = {
+                                                if (voiceSearchState.isListening) {
+                                                    voiceSearchState.stopListening()
+                                                } else {
+                                                    val hasPerm = ContextCompat.checkSelfPermission(
+                                                        context,
+                                                        Manifest.permission.RECORD_AUDIO
+                                                    ) == PackageManager.PERMISSION_GRANTED
+                                                    if (hasPerm) {
+                                                        voiceSearchState.startListening(scope)
+                                                    } else {
+                                                        audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                                    }
+                                                }
+                                            },
+                                            didYouMeanSuggestions = didYouMeanSuggestions,
+                                            onSuggestionClick = { suggestion ->
+                                                didYouMeanSuggestions = emptyList()
+                                                executeSearchForCurrentTab(suggestion)
+                                            },
+                                            onDismissSuggestions = {
+                                                didYouMeanSuggestions = emptyList()
+                                            },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = NeoDimens.ScreenPadding, vertical = 8.dp)
+                                        )
+
+                                        val transitionTweenDuration = if (reduceAnimations) 40 else 180
+                                        AnimatedContent(
+                                            targetState = currentTab,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .weight(1f),
+                                            transitionSpec = {
+                                                if (reduceAnimations) {
+                                                    fadeIn(tween(40)).togetherWith(fadeOut(tween(40)))
+                                                } else if (targetState > initialState) {
+                                                    (slideInHorizontally(
+                                                        animationSpec = tween(transitionTweenDuration, easing = FastOutSlowInEasing),
+                                                        initialOffsetX = { fullWidth -> (fullWidth * 0.12f).toInt() }
+                                                    ) + fadeIn(tween(transitionTweenDuration, easing = LinearOutSlowInEasing)))
+                                                        .togetherWith(
+                                                            slideOutHorizontally(
+                                                                animationSpec = tween(transitionTweenDuration, easing = FastOutSlowInEasing),
+                                                                targetOffsetX = { fullWidth -> (-fullWidth * 0.12f).toInt() }
+                                                            ) + fadeOut(tween(transitionTweenDuration - 20, easing = FastOutLinearInEasing))
+                                                        )
+                                                } else {
+                                                    (slideInHorizontally(
+                                                        animationSpec = tween(transitionTweenDuration, easing = FastOutSlowInEasing),
+                                                        initialOffsetX = { fullWidth -> (-fullWidth * 0.12f).toInt() }
+                                                    ) + fadeIn(tween(transitionTweenDuration, easing = LinearOutSlowInEasing)))
+                                                        .togetherWith(
+                                                            slideOutHorizontally(
+                                                                animationSpec = tween(transitionTweenDuration, easing = FastOutSlowInEasing),
+                                                                targetOffsetX = { fullWidth -> (fullWidth * 0.12f).toInt() }
+                                                            ) + fadeOut(tween(transitionTweenDuration - 20, easing = FastOutLinearInEasing))
+                                                        )
+                                                }
+                                            },
+                                            label = "ServerTabTransition"
+                                        ) { targetTab ->
+                                            when (targetTab) {
+                                                0 -> MeiboScreen(
+                                                    showSnackbar = { msg ->
+                                                        scope.launch { snackbarHostState.showSnackbar(msg) }
+                                                    },
+                                                    onSearchQuery = { query ->
+                                                        executeMeiboSearch(query)
+                                                    },
+                                                    includeDetailsShare = includeDetailsShare,
+                                                    shareMethod = shareMethod,
+                                                    shareAllSeparator = shareAllSeparator,
+                                                    viewModel = meiboViewModel
+                                                )
+                                                1 -> NEMinuteScreen(
+                                                    showSnackbar = { msg ->
+                                                        scope.launch { snackbarHostState.showSnackbar(msg) }
+                                                    },
+                                                    onSearchQuery = { query ->
+                                                        executeNEMinuteSearch(query)
+                                                    },
+                                                    includeDetailsShare = includeDetailsShare,
+                                                    shareMethod = shareMethod,
+                                                    shareAllSeparator = shareAllSeparator,
+                                                    viewModel = neMinuteViewModel
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Dialogs & Modals
+                        if (showCameraScanner) {
+                            ImeiCameraScanner(
+                                initialTorchOn = scannerFlashlight,
+                                vibrateOnScan = scannerFeedback,
+                                onValidImeiScanned = { validImei ->
+                                    handleValidImei(validImei)
+                                },
+                                onDismiss = { showCameraScanner = false },
+                                onOpenManualEntry = {
+                                    showCameraScanner = false
+                                    showManualImeiDialog = true
+                                },
+                                onGoogleScanClick = {
+                                    showCameraScanner = false
+                                    val hasCam = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.CAMERA
+                                    ) == PackageManager.PERMISSION_GRANTED
+
+                                    if (hasCam) {
+                                        launchCameraForLens()
+                                    } else {
+                                        lensCameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                    }
+                                }
+                            )
+                        }
+
+                        if (showManualImeiDialog) {
+                            ManualImeiInputDialog(
+                                onDismiss = { showManualImeiDialog = false },
+                                onSubmitImei = { manualImei ->
+                                    handleValidImei(manualImei)
+                                }
+                            )
+                        }
+
+                        if (isImeiLoading) {
+                            ImeiLoadingDialog(imei = loadingImeiNumber)
+                        }
+
+                        phonecheckResult?.let { result ->
+                            ImeiResultPopupSheet(
+                                result = result,
+                                onSearchModel = { chosenModel ->
+                                    phonecheckResult = null
+                                    executeSearchForCurrentTab(chosenModel)
+                                },
+                                onDismiss = {
+                                    phonecheckResult = null
+                                }
+                            )
+                        }
+
+                        if (showFirstTimeTipsDialog) {
+                            FirstTimeTipsDialog(
+                                onDismiss = {
+                                    showFirstTimeTipsDialog = false
+                                    scope.launch { themePreferences.setHasSeenTips(true) }
+                                }
+                            )
+                        }
+
+                        if (showToolsMenu) {
+                            ToolsMenuDialog(
+                                onActionSelected = { action ->
+                                    showToolsMenu = false
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    when (action) {
+                                        ToolAction.OpenScanner -> {
+                                            showCameraScanner = true
+                                        }
+                                        ToolAction.OpenSettings -> {
+                                            showSettings = true
+                                        }
+                                        is ToolAction.OpenToolScreen -> {
+                                            activeTool = action.toolId
+                                        }
+                                    }
+                                },
+                                onDismiss = { showToolsMenu = false }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Neo-Brutalist Snackbar toast with thick border and hard shadow.
+ */
+@Composable
+fun NeoSnackbar(message: String) {
+    val colors = NeoTheme.colors
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = NeoDimens.ScreenPadding, vertical = 10.dp)
+    ) {
+        NeoCard(
+            modifier = Modifier.fillMaxWidth(),
+            cornerRadius = 16.dp,
+            backgroundColor = colors.selectedChipBg,
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
+        ) {
+            Text(
+                text = message.uppercase(),
+                style = NeoTextStyles.MonoSmall.copy(fontSize = 11.5.sp),
+                color = colors.selectedChipText
+            )
+        }
+    }
+}
+
+/**
+ * Simplified Neo-Brutalist Home Header (identical on both Meibo and NE-Minute tabs):
+ * - Top-left: 3-dot Tools button
+ * - Center/left: 42dp bordered app icon square + "A2Z FINDER" heavy title + "GLASS CATALOG" mono subtitle
+ * - Right: Refresh button
+ */
+@Composable
+fun OptInTopBar(
+    currentTab: Int,
+    onToolsClick: () -> Unit,
+    onTitleClick: () -> Unit,
+    onRefreshClick: () -> Unit
+) {
+    val colors = NeoTheme.colors
+    val iconShape = RoundedCornerShape(12.dp)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(horizontal = NeoDimens.ScreenPadding, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Top-left 3-dot Tools menu button
+            NeoIconButton(
+                icon = Icons.Default.MoreVert,
+                contentDescription = "Open Tools menu",
+                onClick = onToolsClick,
+                size = 42.dp,
+                iconSize = 20.dp,
+                modifier = Modifier.testTag("tools_menu_button")
+            )
+
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onTitleClick
+                    )
+                    .testTag("top_bar_title"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // 42dp bordered square with app icon
+                Box(
+                    modifier = Modifier
+                        .padding(end = 2.5.dp, bottom = 3.dp)
+                        .size(42.dp)
+                        .neoHardShadow(
+                            cornerRadius = 12.dp,
+                            shadowColor = colors.shadow,
+                            offsetX = 2.5.dp,
+                            offsetY = 3.dp
+                        )
+                        .clip(iconShape)
+                        .background(Color(0xFF161C28))
+                        .border(NeoDimens.BorderWidth, colors.border, iconShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.app_logo),
+                        contentDescription = "A2Z GlassFinder Pro icon",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.Center) {
+                    Text(
+                        text = "A2Z GlassFinder Pro",
+                        style = NeoTextStyles.ScreenTitle.copy(
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 0.2.sp,
+                            lineHeight = 18.sp
+                        ),
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "GLASS CATALOG",
+                        style = NeoTextStyles.MonoSmall.copy(
+                            fontSize = 9.5.sp,
+                            letterSpacing = 1.4.sp
+                        ),
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        NeoIconButton(
+            icon = Icons.Default.Refresh,
+            contentDescription = "Refresh search results",
+            onClick = onRefreshClick,
+            size = 42.dp,
+            iconSize = 19.dp,
+            modifier = Modifier.testTag("refresh_action_button")
+        )
+    }
+}
+
+/**
+ * Neo-Brutalist Bottom Tab Bar with 2.5dp top border and two big buttons:
+ * MEIBO (badge MB) and NE-MINUTE (badge NM).
+ * Selected tab is cream-filled in dark theme / near-black in light theme with an accent badge.
+ */
+@Composable
+fun NeoBottomNavigationBar(
+    currentTab: Int,
+    onTabSelected: (Int) -> Unit
+) {
+    val colors = NeoTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.card)
+            .testTag("bottom_navigation")
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(NeoDimens.BorderWidth)
+                .background(colors.border)
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.navigationBars)
+                .padding(horizontal = NeoDimens.ScreenPadding, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            NeoBottomNavTab(
+                label = "MEIBO",
+                badge = "MB",
+                selected = currentTab == 0,
+                onClick = { onTabSelected(0) },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("tab_meibo")
+            )
+            NeoBottomNavTab(
+                label = "NE-MINUTE",
+                badge = "NM",
+                selected = currentTab == 1,
+                onClick = { onTabSelected(1) },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("tab_ne_minute")
+            )
+        }
+    }
+}
+
+@Composable
+private fun NeoBottomNavTab(
+    label: String,
+    badge: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = NeoTheme.colors
+    val shape = RoundedCornerShape(16.dp)
+    val badgeShape = RoundedCornerShape(8.dp)
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val showShadow = !selected && !isPressed
+
+    val bg = if (selected) colors.selectedChipBg else colors.card
+    val fg = if (selected) colors.selectedChipText else colors.textPrimary
+    val badgeBg = if (selected) colors.accent else colors.secondaryCard
+    val badgeFg = if (selected) colors.onAccent else colors.textPrimary
+    val badgeBorder = if (selected) colors.selectedChipText.copy(alpha = 0.85f) else colors.border
+
+    Box(
+        modifier = modifier
+            .defaultMinSize(minHeight = 52.dp)
+            .padding(end = NeoDimens.ShadowOffsetX, bottom = NeoDimens.ShadowOffsetY)
+            .neoHardShadow(
+                cornerRadius = 16.dp,
+                shadowColor = colors.shadow,
+                visible = showShadow
+            )
+            .graphicsLayer {
+                if (isPressed) {
+                    translationX = NeoDimens.ShadowOffsetX.toPx()
+                    translationY = NeoDimens.ShadowOffsetY.toPx()
+                }
+            }
+            .clip(shape)
+            .background(bg)
+            .border(NeoDimens.BorderWidth, colors.border, shape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(badgeShape)
+                    .background(badgeBg)
+                    .border(2.dp, badgeBorder, badgeShape)
+                    .padding(horizontal = 7.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = badge,
+                    style = NeoTextStyles.MonoSmall.copy(
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.6.sp
+                    ),
+                    color = badgeFg
+                )
+            }
+            Text(
+                text = label,
+                style = NeoTextStyles.Button.copy(fontSize = 13.sp, letterSpacing = 0.8.sp),
+                color = fg,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+/**
+ * Neo-Brutalist App Lock Screen with segmented PIN indicator and chunky tactile keypad.
+ */
+@Composable
+fun AppLockScreen(
+    correctPin: String,
+    onUnlocked: () -> Unit
+) {
+    var enteredPin by remember { mutableStateOf("") }
+    var isError by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+    val colors = NeoTheme.colors
+
+    LaunchedEffect(enteredPin) {
+        if (enteredPin.length == 4) {
+            if (enteredPin == correctPin) {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onUnlocked()
+            } else {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                isError = true
+                delay(600)
+                enteredPin = ""
+                isError = false
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(NeoDimens.ScreenPadding),
+        contentAlignment = Alignment.Center
+    ) {
+        NeoCard(
+            modifier = Modifier.fillMaxWidth(),
+            cornerRadius = NeoDimens.CardRadius,
+            backgroundColor = colors.card,
+            contentPadding = PaddingValues(24.dp)
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                NeoStickerLabel(
+                    text = if (isError) "WRONG PIN" else "LOCKED",
+                    rotationDegrees = -2f,
+                    backgroundColor = if (isError) colors.error else colors.accent,
+                    textColor = colors.onAccent,
+                    icon = Icons.Default.Lock
+                )
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                Text(
+                    text = "A2Z GlassFinder Pro",
+                    style = NeoTextStyles.ScreenTitle,
+                    color = colors.textPrimary,
+                    textAlign = TextAlign.Center
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Text(
+                    text = if (isError) "INCORRECT PIN — TRY AGAIN" else "ENTER 4-DIGIT PIN TO UNLOCK",
+                    style = NeoTextStyles.MonoSmall,
+                    color = if (isError) colors.error else colors.textSecondary,
+                    textAlign = TextAlign.Center
+                )
+
+                Spacer(modifier = Modifier.height(20.dp))
+
+                NeoProgressSegments(
+                    totalSegments = 4,
+                    filledSegments = enteredPin.length,
+                    segmentHeight = 14.dp,
+                    spacing = 10.dp,
+                    modifier = Modifier.fillMaxWidth(0.75f)
+                )
+
+                Spacer(modifier = Modifier.height(24.dp))
+                NeoDivider()
+                Spacer(modifier = Modifier.height(20.dp))
+
+                val keys = listOf(
+                    listOf("1", "2", "3"),
+                    listOf("4", "5", "6"),
+                    listOf("7", "8", "9"),
+                    listOf("C", "0", "⌫")
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    keys.forEach { row ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            row.forEach { key ->
+                                val isAction = key == "C" || key == "⌫"
+                                NeoSecondaryButton(
+                                    text = key,
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        when (key) {
+                                            "C" -> enteredPin = ""
+                                            "⌫" -> if (enteredPin.isNotEmpty()) enteredPin = enteredPin.dropLast(1)
+                                            else -> if (enteredPin.length < 4) enteredPin += key
+                                        }
+                                    },
+                                    backgroundColor = if (isAction) colors.secondaryCard else colors.card,
+                                    cornerRadius = 16.dp,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(58.dp),
+                                    contentPadding = PaddingValues(0.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

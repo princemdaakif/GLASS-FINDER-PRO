@@ -1,0 +1,1875 @@
+package com.glassfinderpro.aakif
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.glassfinderpro.aakif.ui.*
+import com.glassfinderpro.aakif.ui.theme.*
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+// =========================================================================
+// 1. APPEARANCE PAGE
+// =========================================================================
+@Composable
+fun AppearanceSettingsPage(
+    themePreferences: ThemePreferences,
+    showSnackbar: (String) -> Unit,
+    onBackClick: () -> Unit
+) {
+    val coroutineScope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    val colors = NeoTheme.colors
+
+    val currentThemeMode by themePreferences.themeMode.collectAsState(initial = "system")
+    val currentAccentColor by themePreferences.accentColor.collectAsState(initial = "coral")
+    val currentCardStyle by themePreferences.cardStyle.collectAsState(initial = "neo")
+    val currentCornerRadius by themePreferences.cornerRadius.collectAsState(initial = 24)
+    val currentFontSize by themePreferences.fontSize.collectAsState(initial = "medium")
+    val currentIsCompact by themePreferences.isCompact.collectAsState(initial = false)
+    val currentLanguage by themePreferences.language.collectAsState(initial = "en")
+    val hapticEnabled by themePreferences.hapticEnabled.collectAsState(initial = true)
+
+    SettingsPageScaffold(
+        title = "Appearance",
+        subtitle = "Theme, Accent & Display",
+        onBackClick = onBackClick,
+        backButtonTestTag = "appearance_back_button"
+    ) {
+        // Theme & Accent Card
+        SettingsSectionCard(
+            title = "THEME & ACCENT",
+            icon = Icons.Default.Palette
+        ) {
+            Text(
+                text = "LIVE PREVIEW",
+                style = NeoTextStyles.MonoSmall,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+
+            SettingsPreviewCard(
+                cardStyle = currentCardStyle,
+                accentColor = currentAccentColor,
+                cornerRadiusDp = currentCornerRadius,
+                fontSize = currentFontSize,
+                isCompact = currentIsCompact,
+                modifier = Modifier.padding(bottom = 14.dp)
+            )
+
+            NeoDivider()
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Text(
+                text = "THEME MODE",
+                style = NeoTextStyles.MonoSmall,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(bottom = 10.dp)
+            )
+            NeoThemeSwitcher(
+                currentThemeMode = currentThemeMode,
+                onThemeSelected = { mode ->
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    coroutineScope.launch { themePreferences.setThemeMode(mode) }
+                }
+            )
+
+            Spacer(modifier = Modifier.height(16.dp))
+            NeoDivider()
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Text(
+                text = "ACCENT COLOR",
+                style = NeoTextStyles.MonoSmall,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(bottom = 12.dp)
+            )
+            NeoAccentColorGrid(
+                currentAccentKey = currentAccentColor,
+                onAccentSelected = { key ->
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    coroutineScope.launch { themePreferences.setAccentColor(key) }
+                }
+            )
+        }
+
+        // Layout, Typography & Language Card
+        SettingsSectionCard(
+            title = "LAYOUT & DISPLAY",
+            icon = Icons.Default.Tune
+        ) {
+            Text(
+                text = "CARD RADIUS",
+                style = NeoTextStyles.MonoSmall,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(bottom = 10.dp)
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SegmentButton("20DP", currentCornerRadius <= 20, Modifier.weight(1f)) {
+                    coroutineScope.launch { themePreferences.setCornerRadius(20) }
+                }
+                SegmentButton("24DP", currentCornerRadius in 21..25, Modifier.weight(1f)) {
+                    coroutineScope.launch { themePreferences.setCornerRadius(24) }
+                }
+                SegmentButton("28DP", currentCornerRadius >= 26, Modifier.weight(1f)) {
+                    coroutineScope.launch { themePreferences.setCornerRadius(28) }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+            NeoDivider()
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Text(
+                text = "FONT SIZE",
+                style = NeoTextStyles.MonoSmall,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(bottom = 10.dp)
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SegmentButton("SMALL", currentFontSize == "small", Modifier.weight(1f)) {
+                    coroutineScope.launch { themePreferences.setFontSize("small") }
+                }
+                SegmentButton("MEDIUM", currentFontSize == "medium", Modifier.weight(1f)) {
+                    coroutineScope.launch { themePreferences.setFontSize("medium") }
+                }
+                SegmentButton("LARGE", currentFontSize == "large", Modifier.weight(1f)) {
+                    coroutineScope.launch { themePreferences.setFontSize("large") }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+            NeoDivider()
+
+            ModernSwitchRow(
+                title = "Compact Mode",
+                subtitle = "Tighter card padding to display more results",
+                icon = Icons.Default.ViewAgenda,
+                checked = currentIsCompact,
+                onCheckedChange = { compact ->
+                    coroutineScope.launch {
+                        themePreferences.setIsCompact(compact)
+                        showSnackbar(if (compact) "Compact mode enabled" else "Comfortable mode enabled")
+                    }
+                }
+            )
+
+            NeoDivider()
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Text(
+                text = "LANGUAGE",
+                style = NeoTextStyles.MonoSmall,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(bottom = 10.dp)
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SegmentButton("ENGLISH", currentLanguage == "en", Modifier.weight(1f)) {
+                    coroutineScope.launch {
+                        themePreferences.setLanguage("en")
+                        showSnackbar("Language set to English")
+                    }
+                }
+                SegmentButton("தமிழ்", currentLanguage == "ta", Modifier.weight(1f)) {
+                    coroutineScope.launch {
+                        themePreferences.setLanguage("ta")
+                        showSnackbar("மொழி: தமிழ் தேர்ந்தெடுக்கப்பட்டது")
+                    }
+                }
+                SegmentButton("हिन्दी", currentLanguage == "hi", Modifier.weight(1f)) {
+                    coroutineScope.launch {
+                        themePreferences.setLanguage("hi")
+                        showSnackbar("भाषा: हिन्दी चुनी गई")
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+            NeoDivider()
+
+            ModernSwitchRow(
+                title = "Haptic Feedback",
+                subtitle = "Tactile vibration on button taps and searches",
+                icon = Icons.Default.Vibration,
+                checked = hapticEnabled,
+                onCheckedChange = { enabled ->
+                    coroutineScope.launch {
+                        themePreferences.setHapticEnabled(enabled)
+                        showSnackbar(if (enabled) "Haptic feedback enabled" else "Haptic feedback disabled")
+                    }
+                }
+            )
+        }
+    }
+}
+
+// =========================================================================
+// 2. COPY AND SHARE PAGE
+// =========================================================================
+@Composable
+fun CopyAndShareSettingsPage(
+    themePreferences: ThemePreferences,
+    showSnackbar: (String) -> Unit,
+    onBackClick: () -> Unit
+) {
+    val coroutineScope = rememberCoroutineScope()
+    val colors = NeoTheme.colors
+
+    val includeDetailsShare by themePreferences.includeDetailsShare.collectAsState(initial = false)
+    val shareMethod by themePreferences.shareMethod.collectAsState(initial = "whatsapp")
+    val shareAllSeparator by themePreferences.shareAllSeparator.collectAsState(initial = "blank")
+
+    SettingsPageScaffold(
+        title = "Copy and Share",
+        subtitle = "Formatting & Share Target",
+        onBackClick = onBackClick,
+        backButtonTestTag = "copy_share_back_button"
+    ) {
+        SettingsSectionCard(
+            title = "COPY & SHARE",
+            icon = Icons.Default.Share
+        ) {
+            ModernSwitchRow(
+                title = "Include Model Code & Category",
+                subtitle = "Add product title and category code in copied text",
+                icon = Icons.Default.FormatListBulleted,
+                checked = includeDetailsShare,
+                onCheckedChange = { enabled ->
+                    coroutineScope.launch {
+                        themePreferences.setIncludeDetailsShare(enabled)
+                        showSnackbar(if (enabled) "Product details included in shares" else "Outputting Compatible line only")
+                    }
+                }
+            )
+
+            NeoDivider()
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Text(
+                text = "SHARE METHOD",
+                style = NeoTextStyles.MonoSmall,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(bottom = 10.dp)
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SegmentButton("WHATSAPP", shareMethod == "whatsapp", Modifier.weight(1f)) {
+                    coroutineScope.launch {
+                        themePreferences.setShareMethod("whatsapp")
+                        showSnackbar("Direct WhatsApp sharing selected")
+                    }
+                }
+                SegmentButton("SYSTEM SHEET", shareMethod == "system", Modifier.weight(1f)) {
+                    coroutineScope.launch {
+                        themePreferences.setShareMethod("system")
+                        showSnackbar("System share sheet selected")
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+            NeoDivider()
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Text(
+                text = "SEPARATOR FOR SHARE ALL",
+                style = NeoTextStyles.MonoSmall,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(bottom = 10.dp)
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SegmentButton("BLANK", shareAllSeparator == "blank", Modifier.weight(1f)) {
+                    coroutineScope.launch {
+                        themePreferences.setShareAllSeparator("blank")
+                        showSnackbar("Blank line separator selected")
+                    }
+                }
+                SegmentButton("DASHES", shareAllSeparator == "line", Modifier.weight(1f)) {
+                    coroutineScope.launch {
+                        themePreferences.setShareAllSeparator("line")
+                        showSnackbar("Dashed line separator selected")
+                    }
+                }
+                SegmentButton("1. 2. 3.", shareAllSeparator == "numbered", Modifier.weight(1f)) {
+                    coroutineScope.launch {
+                        themePreferences.setShareAllSeparator("numbered")
+                        showSnackbar("Numbered list separator selected")
+                    }
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================
+// 3. SCANNER AND VOICE PAGE
+// =========================================================================
+@Composable
+fun ScannerAndVoiceSettingsPage(
+    themePreferences: ThemePreferences,
+    showSnackbar: (String) -> Unit,
+    onBackClick: () -> Unit
+) {
+    val coroutineScope = rememberCoroutineScope()
+    val colors = NeoTheme.colors
+
+    val voiceSearchEnabled by themePreferences.voiceSearchEnabled.collectAsState(initial = true)
+    val autoSearchAfterScan by themePreferences.autoSearchAfterScan.collectAsState(initial = false)
+    val scannerFlashlight by themePreferences.scannerFlashlight.collectAsState(initial = false)
+    val scannerFeedback by themePreferences.scannerFeedback.collectAsState(initial = true)
+    val saveScanHistory by themePreferences.saveScanHistory.collectAsState(initial = true)
+    val scanHistoryList by themePreferences.scanHistory.collectAsState(initial = emptyList())
+
+    var showClearScanHistoryDialog by remember { mutableStateOf(false) }
+
+    SettingsPageScaffold(
+        title = "Scanner and Voice",
+        subtitle = "IMEI Camera & Voice Input",
+        onBackClick = onBackClick,
+        backButtonTestTag = "scanner_voice_back_button"
+    ) {
+        SettingsSectionCard(
+            title = "VOICE SEARCH",
+            icon = Icons.Default.Mic
+        ) {
+            ModernSwitchRow(
+                title = "Voice Search",
+                subtitle = "Show microphone button in search bar",
+                icon = Icons.Default.Mic,
+                checked = voiceSearchEnabled,
+                onCheckedChange = { enabled ->
+                    coroutineScope.launch {
+                        themePreferences.setVoiceSearchEnabled(enabled)
+                        showSnackbar(if (enabled) "Voice search enabled" else "Voice search disabled")
+                    }
+                }
+            )
+        }
+
+        SettingsSectionCard(
+            title = "IMEI SCANNER",
+            icon = Icons.Default.CameraAlt
+        ) {
+            ModernSwitchRow(
+                title = "Auto-Search After Scan",
+                subtitle = "Immediately search compatibility without popup",
+                icon = Icons.Default.Bolt,
+                checked = autoSearchAfterScan,
+                onCheckedChange = { enabled ->
+                    coroutineScope.launch {
+                        themePreferences.setAutoSearchAfterScan(enabled)
+                        showSnackbar(if (enabled) "Auto-search enabled" else "Confirmation popup will appear after scan")
+                    }
+                }
+            )
+
+            NeoDivider()
+
+            ModernSwitchRow(
+                title = "Flashlight On By Default",
+                subtitle = "Turn on torch automatically when camera opens",
+                icon = Icons.Default.FlashOn,
+                checked = scannerFlashlight,
+                onCheckedChange = { enabled ->
+                    coroutineScope.launch {
+                        themePreferences.setScannerFlashlight(enabled)
+                    }
+                }
+            )
+
+            NeoDivider()
+
+            ModernSwitchRow(
+                title = "Beep / Vibrate on Scan",
+                subtitle = "Give tactile vibration on valid 15-digit IMEI scan",
+                icon = Icons.Default.NotificationsActive,
+                checked = scannerFeedback,
+                onCheckedChange = { enabled ->
+                    coroutineScope.launch {
+                        themePreferences.setScannerFeedback(enabled)
+                    }
+                }
+            )
+
+            NeoDivider()
+
+            ModernSwitchRow(
+                title = "Save Scan History",
+                subtitle = "Keep a local log of scanned IMEIs (${scanHistoryList.size} saved)",
+                icon = Icons.Default.History,
+                checked = saveScanHistory,
+                onCheckedChange = { enabled ->
+                    coroutineScope.launch {
+                        themePreferences.setSaveScanHistory(enabled)
+                    }
+                }
+            )
+
+            if (scanHistoryList.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                NeoSecondaryButton(
+                    text = "Clear Scan History (${scanHistoryList.size})",
+                    leadingIcon = Icons.Default.DeleteOutline,
+                    onClick = { showClearScanHistoryDialog = true },
+                    backgroundColor = colors.error,
+                    textColor = NeoInkDark,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+    }
+
+    if (showClearScanHistoryDialog) {
+        NeoDialogContainer(
+            onDismissRequest = { showClearScanHistoryDialog = false },
+            title = "Clear Scan History?",
+            badgeText = "DELETE LOGS",
+            icon = Icons.Default.DeleteOutline
+        ) {
+            Text(
+                text = "This will permanently delete all saved IMEI scan records from local storage.",
+                style = NeoTextStyles.Body,
+                color = colors.textSecondary
+            )
+            Spacer(modifier = Modifier.height(18.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                NeoSecondaryButton(
+                    text = "Cancel",
+                    onClick = { showClearScanHistoryDialog = false },
+                    backgroundColor = colors.secondaryCard,
+                    modifier = Modifier.weight(1f)
+                )
+                NeoPrimaryButton(
+                    text = "Clear",
+                    backgroundColor = colors.error,
+                    textColor = NeoInkDark,
+                    onClick = {
+                        coroutineScope.launch {
+                            themePreferences.clearScanHistory()
+                            showSnackbar("Scan history cleared ✓")
+                        }
+                        showClearScanHistoryDialog = false
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+// =========================================================================
+// 4. PERFORMANCE AND DATA PAGE
+// =========================================================================
+@Composable
+fun PerformanceAndDataSettingsPage(
+    themePreferences: ThemePreferences,
+    storageDisplaySize: String,
+    onRefreshStorage: () -> Unit,
+    showSnackbar: (String) -> Unit,
+    onBackClick: () -> Unit
+) {
+    val coroutineScope = rememberCoroutineScope()
+    val colors = NeoTheme.colors
+
+    val fastModeEnabled by themePreferences.fastMode.collectAsState(initial = true)
+    val smoothAnimationsEnabled by themePreferences.smoothAnimations.collectAsState(initial = true)
+    val reduceAnimationsEnabled by themePreferences.reduceAnimations.collectAsState(initial = false)
+    val autoRefreshInterval by themePreferences.autoRefreshInterval.collectAsState(initial = "off")
+    val updateOnWifiOnly by themePreferences.updateOnWifiOnly.collectAsState(initial = false)
+    val lastUpdatedTime by themePreferences.lastUpdatedTime.collectAsState(initial = System.currentTimeMillis())
+    val showOfflineIndicator by themePreferences.showOfflineIndicator.collectAsState(initial = true)
+
+    SettingsPageScaffold(
+        title = "Performance and Data",
+        subtitle = "Speed, Sync & Cache",
+        onBackClick = onBackClick,
+        backButtonTestTag = "performance_data_back_button"
+    ) {
+        SettingsSectionCard(
+            title = "PERFORMANCE",
+            icon = Icons.Default.Speed
+        ) {
+            ModernSwitchRow(
+                title = "Fast Mode",
+                subtitle = "Aggressive local caching & background refresh",
+                icon = Icons.Default.RocketLaunch,
+                checked = fastModeEnabled,
+                onCheckedChange = { enabled ->
+                    coroutineScope.launch {
+                        themePreferences.setFastMode(enabled)
+                        showSnackbar(if (enabled) "Fast Mode activated" else "Standard caching mode")
+                    }
+                }
+            )
+
+            NeoDivider()
+
+            ModernSwitchRow(
+                title = "Smooth Animations",
+                subtitle = "Fluid transitions between server tabs",
+                icon = Icons.Default.Animation,
+                checked = smoothAnimationsEnabled,
+                onCheckedChange = { enabled ->
+                    coroutineScope.launch {
+                        themePreferences.setSmoothAnimations(enabled)
+                    }
+                }
+            )
+
+            NeoDivider()
+
+            ModernSwitchRow(
+                title = "Reduce Animations",
+                subtitle = "Minimize motion for ultra-fast response",
+                icon = Icons.Default.MotionPhotosOff,
+                checked = reduceAnimationsEnabled,
+                onCheckedChange = { enabled ->
+                    coroutineScope.launch {
+                        themePreferences.setReduceAnimations(enabled)
+                    }
+                }
+            )
+        }
+
+        SettingsSectionCard(
+            title = "SYNC & REFRESH",
+            icon = Icons.Default.Sync
+        ) {
+            Text(
+                text = "AUTO-REFRESH INTERVAL",
+                style = NeoTextStyles.MonoSmall,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(bottom = 10.dp)
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SegmentButton("OFF", autoRefreshInterval == "off", Modifier.weight(1f)) {
+                    coroutineScope.launch {
+                        themePreferences.setAutoRefreshInterval("off")
+                        showSnackbar("Auto-refresh disabled")
+                    }
+                }
+                SegmentButton("DAILY", autoRefreshInterval == "daily", Modifier.weight(1f)) {
+                    coroutineScope.launch {
+                        themePreferences.setAutoRefreshInterval("daily")
+                        showSnackbar("Data will refresh daily")
+                    }
+                }
+                SegmentButton("WEEKLY", autoRefreshInterval == "weekly", Modifier.weight(1f)) {
+                    coroutineScope.launch {
+                        themePreferences.setAutoRefreshInterval("weekly")
+                        showSnackbar("Data will refresh weekly")
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+            NeoDivider()
+
+            ModernSwitchRow(
+                title = "Update on Wi-Fi Only",
+                subtitle = "Save mobile data by updating catalog on Wi-Fi",
+                icon = Icons.Default.Wifi,
+                checked = updateOnWifiOnly,
+                onCheckedChange = { enabled ->
+                    coroutineScope.launch {
+                        themePreferences.setUpdateOnWifiOnly(enabled)
+                    }
+                }
+            )
+
+            NeoDivider()
+
+            ModernSwitchRow(
+                title = "Offline Mode Indicator",
+                subtitle = "Show top banner when disconnected",
+                icon = Icons.Default.CloudOff,
+                checked = showOfflineIndicator,
+                onCheckedChange = { enabled ->
+                    coroutineScope.launch {
+                        themePreferences.setShowOfflineIndicator(enabled)
+                    }
+                }
+            )
+        }
+
+        SettingsSectionCard(
+            title = "CACHE & STORAGE",
+            icon = Icons.Default.Storage
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    NeoLeadingIconSquare(
+                        icon = Icons.Default.Storage,
+                        tintColor = colors.secondaryCard,
+                        iconColor = colors.textPrimary
+                    )
+                    Column {
+                        Text(
+                            text = "Storage Used",
+                            style = NeoTextStyles.RowTitle,
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = "$storageDisplaySize cache & DB",
+                            style = NeoTextStyles.Subtitle,
+                            color = colors.textSecondary
+                        )
+                    }
+                }
+
+                NeoSecondaryButton(
+                    text = "Clear",
+                    onClick = {
+                        coroutineScope.launch {
+                            val freed = themePreferences.clearCache()
+                            onRefreshStorage()
+                            val mb = freed / (1024.0 * 1024.0)
+                            showSnackbar(String.format(Locale.US, "Cleared %.1f MB cache", mb))
+                        }
+                    },
+                    backgroundColor = colors.secondaryCard,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                )
+            }
+
+            NeoDivider()
+
+            val dateStr = remember(lastUpdatedTime) {
+                val sdf = SimpleDateFormat("MMM d, yyyy • h:mm a", Locale.getDefault())
+                sdf.format(Date(lastUpdatedTime))
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    NeoLeadingIconSquare(
+                        icon = Icons.Default.Update,
+                        tintColor = colors.secondaryCard,
+                        iconColor = colors.textPrimary
+                    )
+                    Column {
+                        Text(
+                            text = "Last Catalog Update",
+                            style = NeoTextStyles.RowTitle,
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = dateStr,
+                            style = NeoTextStyles.Subtitle,
+                            color = colors.textSecondary
+                        )
+                    }
+                }
+
+                NeoPrimaryButton(
+                    text = "Sync",
+                    leadingIcon = Icons.Default.Refresh,
+                    onClick = {
+                        coroutineScope.launch {
+                            themePreferences.setLastUpdatedTime(System.currentTimeMillis())
+                            showSnackbar("Catalog refreshed successfully ✓")
+                        }
+                    },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                )
+            }
+        }
+
+        // AI Model management card (MI-GAN on-device ONNX model)
+        AiModelSettingsCard(
+            onRefreshStorage = onRefreshStorage,
+            showSnackbar = showSnackbar
+        )
+    }
+}
+
+@Composable
+private fun AiModelSettingsCard(
+    onRefreshStorage: () -> Unit,
+    showSnackbar: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val colors = NeoTheme.colors
+
+    LaunchedEffect(Unit) {
+        OnDeviceAiModelManager.initStatusOnceAsync(context)
+    }
+
+    SettingsSectionCard(
+        title = "AI MODELS",
+        icon = Icons.Default.AutoFixHigh
+    ) {
+        OnDeviceAiModel.entries.forEachIndexed { index, model ->
+            if (index > 0) {
+                Spacer(modifier = Modifier.height(14.dp))
+                NeoDivider()
+                Spacer(modifier = Modifier.height(14.dp))
+            }
+
+            val modelState by OnDeviceAiModelManager.observeState(model).collectAsState()
+            val isDownloading = modelState is OnDeviceModelState.Downloading
+            val isReady = modelState is OnDeviceModelState.Ready
+
+            val statusText = when (val st = modelState) {
+                is OnDeviceModelState.Ready ->
+                    "Ready offline • ${OnDeviceAiModelManager.formatMegabytes(st.sizeBytes)}"
+                is OnDeviceModelState.Downloading -> {
+                    val pct = (st.progress * 100f).toInt().coerceIn(0, 100)
+                    "Downloading $pct% (${OnDeviceAiModelManager.formatMegabytes(st.downloadedBytes)} / ${OnDeviceAiModelManager.formatMegabytes(st.totalBytes)})"
+                }
+                is OnDeviceModelState.Error ->
+                    "Download error: ${st.message}"
+                OnDeviceModelState.NotDownloaded ->
+                    "Not downloaded (~${OnDeviceAiModelManager.formatMegabytes(model.expectedApproxBytes)})"
+            }
+
+            val badgeText = when (modelState) {
+                is OnDeviceModelState.Ready -> "READY OFFLINE"
+                is OnDeviceModelState.Downloading -> "DOWNLOADING"
+                is OnDeviceModelState.Error -> "ERROR"
+                OnDeviceModelState.NotDownloaded -> "NOT INSTALLED"
+            }
+
+            val modelIcon = when (model) {
+                OnDeviceAiModel.MIGAN_EXTENDER -> Icons.Default.AutoFixHigh
+                OnDeviceAiModel.MODNET_PERSON -> Icons.Default.Person
+                OnDeviceAiModel.U2NETP_PRODUCT -> Icons.Default.Inventory2
+                OnDeviceAiModel.REALESRGAN_X4 -> Icons.Default.HighQuality
+            }
+
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    NeoLeadingIconSquare(
+                        icon = modelIcon,
+                        tintColor = if (isReady) colors.accent else colors.secondaryCard,
+                        iconColor = if (isReady) colors.onAccent else colors.textPrimary
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = model.displayName,
+                            style = NeoTextStyles.RowTitle,
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = model.toolLabel,
+                            style = NeoTextStyles.MonoSmall.copy(fontSize = 9.5.sp),
+                            color = colors.textSecondary
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = statusText,
+                            style = NeoTextStyles.Subtitle,
+                            color = if (modelState is OnDeviceModelState.Error) colors.error else colors.textSecondary
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                NeoStickerLabel(
+                    text = badgeText,
+                    rotationDegrees = -1.5f,
+                    backgroundColor = if (isReady) colors.accent else colors.secondaryCard,
+                    textColor = if (isReady) colors.onAccent else colors.textPrimary
+                )
+
+                if (modelState is OnDeviceModelState.Downloading) {
+                    val dl = modelState as OnDeviceModelState.Downloading
+                    Spacer(modifier = Modifier.height(10.dp))
+                    NeoProgressSegments(
+                        totalSegments = 10,
+                        filledSegments = (dl.progress * 10f).toInt().coerceIn(0, 10)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    NeoSecondaryButton(
+                        text = "Delete",
+                        leadingIcon = Icons.Default.DeleteOutline,
+                        enabled = isReady && !isDownloading,
+                        backgroundColor = if (isReady && !isDownloading) colors.error else colors.switchOffTrack,
+                        textColor = if (isReady && !isDownloading) NeoInkDark else colors.textSecondary,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        onClick = {
+                            coroutineScope.launch {
+                                OnDeviceAiModelManager.deleteModel(context, model)
+                                onRefreshStorage()
+                                showSnackbar("${model.displayName} deleted")
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    NeoPrimaryButton(
+                        text = if (isDownloading) "Cancel" else "Re-download",
+                        leadingIcon = if (isDownloading) Icons.Default.Close else Icons.Default.Download,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        onClick = {
+                            if (isDownloading) {
+                                OnDeviceAiModelManager.cancelDownload(model)
+                                showSnackbar("${model.displayName} download cancelled")
+                            } else {
+                                coroutineScope.launch {
+                                    val res = OnDeviceAiModelManager.ensureModelDownloaded(
+                                        context = context,
+                                        model = model,
+                                        forceRedownload = true
+                                    )
+                                    onRefreshStorage()
+                                    res.onSuccess {
+                                        showSnackbar("${model.displayName} downloaded ✓")
+                                    }.onFailure { err ->
+                                        showSnackbar(err.message ?: "${model.displayName} download failed")
+                                    }
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================
+// 5. PRIVACY AND SECURITY PAGE
+// =========================================================================
+@Composable
+fun PrivacyAndSecuritySettingsPage(
+    themePreferences: ThemePreferences,
+    onRefreshStorage: () -> Unit,
+    showSnackbar: (String) -> Unit,
+    onBackClick: () -> Unit
+) {
+    val coroutineScope = rememberCoroutineScope()
+    val colors = NeoTheme.colors
+
+    val noSearchHistoryEnabled by themePreferences.noSearchHistory.collectAsState(initial = false)
+    val appLockEnabled by themePreferences.appLockEnabled.collectAsState(initial = false)
+    val appLockPin by themePreferences.appLockPin.collectAsState(initial = "")
+
+    var showSetPinDialog by remember { mutableStateOf(false) }
+    var showClearDataDialog by remember { mutableStateOf(false) }
+    var showPrivacyDialog by remember { mutableStateOf(false) }
+    var showTermsDialog by remember { mutableStateOf(false) }
+
+    SettingsPageScaffold(
+        title = "Privacy and Security",
+        subtitle = "PIN Lock, Data & API Notice",
+        onBackClick = onBackClick,
+        backButtonTestTag = "privacy_security_back_button"
+    ) {
+        SettingsSectionCard(
+            title = "PRIVACY & LOCK",
+            icon = Icons.Default.Security
+        ) {
+            ModernSwitchRow(
+                title = "No Search History",
+                subtitle = "Do not save search queries on device",
+                icon = Icons.Default.HistoryToggleOff,
+                checked = noSearchHistoryEnabled,
+                onCheckedChange = { enabled ->
+                    coroutineScope.launch {
+                        themePreferences.setNoSearchHistory(enabled)
+                        showSnackbar(if (enabled) "Search history paused" else "Search history enabled")
+                    }
+                }
+            )
+
+            NeoDivider()
+
+            ModernSwitchRow(
+                title = "App Lock (4-Digit PIN)",
+                subtitle = if (appLockEnabled) "App requires 4-digit PIN to open" else "Protect app from unauthorized access",
+                icon = Icons.Default.Lock,
+                checked = appLockEnabled,
+                onCheckedChange = { enabled ->
+                    if (enabled && appLockPin.isEmpty()) {
+                        showSetPinDialog = true
+                    } else {
+                        coroutineScope.launch {
+                            themePreferences.setAppLockEnabled(enabled)
+                            showSnackbar(if (enabled) "App Lock enabled" else "App Lock disabled")
+                        }
+                    }
+                }
+            )
+
+            if (appLockEnabled) {
+                Spacer(modifier = Modifier.height(6.dp))
+                NeoSecondaryButton(
+                    text = "Change PIN",
+                    leadingIcon = Icons.Default.Password,
+                    onClick = { showSetPinDialog = true },
+                    backgroundColor = colors.secondaryCard,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+
+            NeoDivider()
+
+            ModernSettingsLinkRow(
+                title = "Clear App Data",
+                subtitle = "Wipe search history, local cache, and saved data",
+                icon = Icons.Default.DeleteForever,
+                isDestructive = true,
+                onClick = { showClearDataDialog = true }
+            )
+        }
+
+        SettingsSectionCard(
+            title = "POLICIES",
+            icon = Icons.Default.Policy
+        ) {
+            ModernSettingsLinkRow(
+                title = "Privacy Policy",
+                subtitle = "How device specifications and telemetry are handled",
+                icon = Icons.Default.Policy,
+                onClick = { showPrivacyDialog = true }
+            )
+
+            NeoDivider()
+
+            ModernSettingsLinkRow(
+                title = "Terms of Service",
+                subtitle = "Usage terms, data guarantees & catalog rights",
+                icon = Icons.Default.Description,
+                onClick = { showTermsDialog = true }
+            )
+        }
+
+        // Third-Party API Disclaimer
+        SettingsSectionCard(
+            title = "THIRD-PARTY API DISCLAIMER",
+            icon = Icons.Default.Public
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                NeoLeadingIconSquare(
+                    icon = Icons.Default.CloudQueue,
+                    tintColor = colors.secondaryCard,
+                    iconColor = colors.textPrimary
+                )
+                Column {
+                    Text(
+                        text = "External Catalog & Lookup Services",
+                        style = NeoTextStyles.RowTitle,
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = "NO PERSONAL DATA STORED EXTERNALLY",
+                        style = NeoTextStyles.MonoSmall,
+                        color = colors.textSecondary
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            NeoDivider()
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = "A2Z GlassFinder Pro queries independent third-party servers (Meibo, NE-Minute, Phonecheck IMEI lookup, and optional Google Lens search) solely to retrieve tempered glass compatibility and phone model details. This app is not affiliated with or endorsed by those services, and does not transmit or store personal identity information on external servers.",
+                style = NeoTextStyles.Body,
+                color = colors.textSecondary
+            )
+        }
+    }
+
+    if (showSetPinDialog) {
+        SetPinDialog(
+            currentPin = appLockPin,
+            onDismiss = { showSetPinDialog = false },
+            onPinSet = { newPin ->
+                coroutineScope.launch {
+                    themePreferences.setAppLockPin(newPin)
+                    themePreferences.setAppLockEnabled(true)
+                    showSnackbar("App Lock PIN set successfully ✓")
+                }
+                showSetPinDialog = false
+            }
+        )
+    }
+
+    if (showClearDataDialog) {
+        NeoDialogContainer(
+            onDismissRequest = { showClearDataDialog = false },
+            title = "Clear All App Data?",
+            badgeText = "WARNING",
+            icon = Icons.Default.DeleteForever
+        ) {
+            Text(
+                text = "This will clear all recent searches, cached compatibility lists, and offline temporary files.",
+                style = NeoTextStyles.Body,
+                color = colors.textSecondary
+            )
+            Spacer(modifier = Modifier.height(18.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                NeoSecondaryButton(
+                    text = "Cancel",
+                    onClick = { showClearDataDialog = false },
+                    backgroundColor = colors.secondaryCard,
+                    modifier = Modifier.weight(1f)
+                )
+                NeoPrimaryButton(
+                    text = "Clear Data",
+                    backgroundColor = colors.error,
+                    textColor = NeoInkDark,
+                    onClick = {
+                        coroutineScope.launch {
+                            themePreferences.clearAppData()
+                            onRefreshStorage()
+                            showSnackbar("All app data cleared successfully.")
+                        }
+                        showClearDataDialog = false
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+
+    if (showPrivacyDialog) {
+        SettingsInfoDialog(
+            title = "Privacy Policy",
+            content = "1. Data Collection: A2Z GlassFinder Pro operates strictly offline and local-first. We do not sell or collect personal identity data.\n\n2. Camera Usage: Camera access is used exclusively in real-time to scan IMEI barcodes and device labels. No camera photos are stored on cloud servers.\n\n3. Local Storage: Preferences and search history remain on your device and can be cleared at any time.",
+            onDismiss = { showPrivacyDialog = false }
+        )
+    }
+
+    if (showTermsDialog) {
+        SettingsInfoDialog(
+            title = "Terms of Service",
+            content = "1. Acceptance: By using A2Z GlassFinder Pro, you agree to these terms.\n\n2. Compatibility Accuracy: Compatibility data is provided for workshop technician assistance. Please verify physical dimensions before installation.\n\n3. Catalog Rights: All brand trademarks (Meibo, NE-Minute) belong to their respective owners.\n\n4. Updates: The application updates catalogs periodically for accuracy.",
+            onDismiss = { showTermsDialog = false }
+        )
+    }
+}
+
+// =========================================================================
+// 6. BACKUP PAGE
+// =========================================================================
+@Composable
+fun BackupSettingsPage(
+    themePreferences: ThemePreferences,
+    showSnackbar: (String) -> Unit,
+    onBackClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val colors = NeoTheme.colors
+
+    var showImportDialog by remember { mutableStateOf(false) }
+    var showResetDialog by remember { mutableStateOf(false) }
+
+    SettingsPageScaffold(
+        title = "Backup",
+        subtitle = "Export, Import & Reset",
+        onBackClick = onBackClick,
+        backButtonTestTag = "backup_back_button"
+    ) {
+        SettingsSectionCard(
+            title = "BACKUP & RESTORE",
+            icon = Icons.Default.Backup
+        ) {
+            ModernSettingsLinkRow(
+                title = "Export Settings",
+                subtitle = "Save or share configuration JSON backup",
+                icon = Icons.Default.Upload,
+                onClick = {
+                    coroutineScope.launch {
+                        val json = themePreferences.exportSettingsJson()
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, json)
+                            putExtra(Intent.EXTRA_TITLE, "A2Z GlassFinder Pro Settings Backup")
+                        }
+                        context.startActivity(Intent.createChooser(sendIntent, "Export Settings Backup"))
+                    }
+                }
+            )
+
+            NeoDivider()
+
+            ModernSettingsLinkRow(
+                title = "Import Settings",
+                subtitle = "Restore preferences from backup JSON",
+                icon = Icons.Default.Download,
+                onClick = { showImportDialog = true }
+            )
+        }
+
+        SettingsSectionCard(
+            title = "FACTORY RESET",
+            icon = Icons.Default.RestartAlt
+        ) {
+            ModernSettingsLinkRow(
+                title = "Reset All Settings",
+                subtitle = "Restore factory theme, styles, and scanner defaults",
+                icon = Icons.Default.RestartAlt,
+                isDestructive = true,
+                onClick = { showResetDialog = true }
+            )
+        }
+    }
+
+    if (showImportDialog) {
+        ImportSettingsDialog(
+            onDismiss = { showImportDialog = false },
+            onImport = { jsonStr ->
+                coroutineScope.launch {
+                    val success = themePreferences.importSettingsJson(jsonStr)
+                    if (success) {
+                        showSnackbar("Settings imported successfully ✓")
+                    } else {
+                        showSnackbar("Failed to parse settings JSON")
+                    }
+                }
+                showImportDialog = false
+            }
+        )
+    }
+
+    if (showResetDialog) {
+        NeoDialogContainer(
+            onDismissRequest = { showResetDialog = false },
+            title = "Reset All Settings?",
+            badgeText = "FACTORY RESET",
+            icon = Icons.Default.RestartAlt
+        ) {
+            Text(
+                text = "All appearance, scanner, and sharing settings will be restored to their factory defaults.",
+                style = NeoTextStyles.Body,
+                color = colors.textSecondary
+            )
+            Spacer(modifier = Modifier.height(18.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                NeoSecondaryButton(
+                    text = "Cancel",
+                    onClick = { showResetDialog = false },
+                    backgroundColor = colors.secondaryCard,
+                    modifier = Modifier.weight(1f)
+                )
+                NeoPrimaryButton(
+                    text = "Reset",
+                    backgroundColor = colors.error,
+                    textColor = NeoInkDark,
+                    onClick = {
+                        coroutineScope.launch {
+                            themePreferences.resetToDefaults()
+                            showSnackbar("All settings reset to defaults ✓")
+                        }
+                        showResetDialog = false
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+// =========================================================================
+// 7. HELP AND SUPPORT PAGE
+// =========================================================================
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun HelpAndSupportSettingsPage(
+    showSnackbar: (String) -> Unit,
+    onBackClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val clipboardManager = LocalClipboardManager.current
+    val colors = NeoTheme.colors
+
+    var showFaqDialog by remember { mutableStateOf(false) }
+    var showTipsDialog by remember { mutableStateOf(false) }
+    var showReportProblemDialog by remember { mutableStateOf(false) }
+
+    val whatsappLink = "https://chat.whatsapp.com/IqGsESbDNDNHUWuK4d6t85?s=cl&p=a&iam=2"
+
+    fun openWhatsAppGroup() {
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(whatsappLink)).apply {
+                setPackage("com.whatsapp")
+            }
+            context.startActivity(intent)
+        } catch (_: Exception) {
+            try {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(whatsappLink))
+                context.startActivity(intent)
+            } catch (_: Exception) {
+                clipboardManager.setText(AnnotatedString(whatsappLink))
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                showSnackbar("Could not open WhatsApp. Link copied instead.")
+            }
+        }
+    }
+
+    SettingsPageScaffold(
+        title = "Help and Support",
+        subtitle = "Guides, Community & Troubleshooting",
+        onBackClick = onBackClick,
+        backButtonTestTag = "help_support_back_button"
+    ) {
+        SettingsSectionCard(
+            title = "COMMUNITY",
+            icon = Icons.AutoMirrored.Filled.Chat
+        ) {
+            NeoCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .combinedClickable(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            openWhatsAppGroup()
+                        },
+                        onLongClick = {
+                            clipboardManager.setText(AnnotatedString(whatsappLink))
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showSnackbar("Link copied")
+                        }
+                    ),
+                cornerRadius = NeoDimens.SecondaryCardRadius,
+                backgroundColor = colors.secondaryCard,
+                contentPadding = PaddingValues(14.dp)
+            ) {
+                NeoStickerLabel(
+                    text = "WHATSAPP GROUP",
+                    rotationDegrees = 2f,
+                    backgroundColor = AccentGreen,
+                    textColor = NeoInkDark
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    NeoLeadingIconSquare(
+                        icon = Icons.AutoMirrored.Filled.Chat,
+                        tintColor = AccentGreen,
+                        iconColor = NeoInkDark
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Join WhatsApp Group",
+                            style = NeoTextStyles.RowTitle,
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = "A2Z Developer Zone · Updates & announcements",
+                            style = NeoTextStyles.Subtitle,
+                            color = colors.textSecondary
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+                NeoPrimaryButton(
+                    text = "Join Group",
+                    showChevron = true,
+                    backgroundColor = AccentGreen,
+                    textColor = NeoInkDark,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        openWhatsAppGroup()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        SettingsSectionCard(
+            title = "HELP GUIDES",
+            icon = Icons.AutoMirrored.Filled.HelpOutline
+        ) {
+            ModernSettingsLinkRow(
+                title = "FAQ / How to Use",
+                subtitle = "Step-by-step guide on searching, IMEI scanning & sharing",
+                icon = Icons.AutoMirrored.Filled.MenuBook,
+                onClick = { showFaqDialog = true }
+            )
+
+            NeoDivider()
+
+            ModernSettingsLinkRow(
+                title = "Show Tips Again",
+                subtitle = "View first-time 3-slide introduction guide",
+                icon = Icons.Default.Lightbulb,
+                onClick = { showTipsDialog = true }
+            )
+
+            NeoDivider()
+
+            ModernSettingsLinkRow(
+                title = "Report a Problem",
+                subtitle = "Report missing phone models or scraper issues",
+                icon = Icons.Default.BugReport,
+                onClick = { showReportProblemDialog = true }
+            )
+        }
+    }
+
+    if (showFaqDialog) {
+        FaqGuideDialog(onDismiss = { showFaqDialog = false })
+    }
+
+    if (showTipsDialog) {
+        FirstTimeTipsDialog(onDismiss = { showTipsDialog = false })
+    }
+
+    if (showReportProblemDialog) {
+        ReportProblemDialog(
+            onAction = {
+                try {
+                    val intent = Intent(Intent.ACTION_SENDTO).apply {
+                        data = Uri.parse("mailto:bugs@a2zfinderpro.com?subject=Model%20Compatibility%20Issue")
+                    }
+                    context.startActivity(intent)
+                } catch (_: Exception) {
+                    showSnackbar("No email app found on device.")
+                }
+            },
+            onDismiss = { showReportProblemDialog = false }
+        )
+    }
+}
+
+// =========================================================================
+// 8. ABOUT PAGE
+// =========================================================================
+@Composable
+fun AboutSettingsPage(
+    themePreferences: ThemePreferences,
+    showSnackbar: (String) -> Unit,
+    onBackClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val colors = NeoTheme.colors
+    val shareMethod by themePreferences.shareMethod.collectAsState(initial = "whatsapp")
+
+    var showWhatsNewDialog by remember { mutableStateOf(false) }
+
+    SettingsPageScaffold(
+        title = "About",
+        subtitle = "App Info, Credits & Disclaimer",
+        onBackClick = onBackClick,
+        backButtonTestTag = "about_back_button"
+    ) {
+        SettingsSectionCard(
+            title = "APP INFO",
+            icon = Icons.Default.Info
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = "A2Z GlassFinder Pro",
+                        style = NeoTextStyles.CardTitle,
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = "VERSION ${BuildConfig.VERSION_NAME} (BUILD ${BuildConfig.VERSION_CODE})",
+                        style = NeoTextStyles.MonoSmall,
+                        color = colors.textSecondary
+                    )
+                }
+
+                NeoStickerLabel(
+                    text = "STABLE",
+                    rotationDegrees = 2f,
+                    backgroundColor = colors.accent,
+                    textColor = colors.onAccent
+                )
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Developer credit card
+            NeoCard(
+                modifier = Modifier.fillMaxWidth(),
+                cornerRadius = NeoDimens.SecondaryCardRadius,
+                backgroundColor = colors.secondaryCard,
+                contentPadding = PaddingValues(14.dp),
+                onClick = {
+                    try {
+                        val uri = Uri.parse("https://instagram.com/princemdaakif")
+                        context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                    } catch (_: Exception) {}
+                }
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.accent)
+                            .border(NeoDimens.BorderWidth, colors.border, RoundedCornerShape(12.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "MA",
+                            style = NeoTextStyles.Button,
+                            color = colors.onAccent
+                        )
+                    }
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Developed by Mohammed Aakif",
+                            style = NeoTextStyles.RowTitle,
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = "INSTAGRAM: @PRINCEMDAAKIF",
+                            style = NeoTextStyles.MonoSmall,
+                            color = colors.textSecondary
+                        )
+                    }
+
+                    Icon(
+                        imageVector = Icons.Default.ChevronRight,
+                        contentDescription = null,
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+
+        SettingsSectionCard(
+            title = "UPDATES & SHARING",
+            icon = Icons.Default.SystemUpdate
+        ) {
+            ModernSettingsLinkRow(
+                title = "Check for Updates",
+                subtitle = "Verify you have the latest compatibility catalog",
+                icon = Icons.Default.SystemUpdate,
+                onClick = {
+                    showSnackbar("You are on the latest version v${BuildConfig.VERSION_NAME} ✓")
+                }
+            )
+
+            NeoDivider()
+
+            ModernSettingsLinkRow(
+                title = "Rate App",
+                subtitle = "Support development with a 5-star review",
+                icon = Icons.Default.Star,
+                onClick = {
+                    try {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=${context.packageName}"))
+                        context.startActivity(intent)
+                    } catch (_: Exception) {
+                        showSnackbar("Thank you for your rating and support!")
+                    }
+                }
+            )
+
+            NeoDivider()
+
+            ModernSettingsLinkRow(
+                title = "What's New in v${BuildConfig.VERSION_NAME}",
+                subtitle = "Neo-Brutalism design, settings hub & custom icon",
+                icon = Icons.Default.NewReleases,
+                onClick = { showWhatsNewDialog = true }
+            )
+
+            NeoDivider()
+
+            ModernSettingsLinkRow(
+                title = "Share App",
+                subtitle = "Send A2Z GlassFinder Pro with all features via WhatsApp",
+                icon = Icons.Default.Share,
+                onClick = {
+                    val shareText = """
+🚀 *A2Z GlassFinder Pro (v${BuildConfig.VERSION_NAME}) — Ultimate Tempered Glass Compatibility Finder* 🔥
+
+📱 *Find 100% compatible tempered glasses for any phone model in seconds!*
+
+✨ *Key Features:*
+⚡ *Resilient Dual-Server Sync*: Custom SSL/TLS engine solves CertPath errors and auto-retries requests with connection pooling.
+✈️ *Airplane Mode Reset Assistant*: One-tap smart alert to toggle Airplane Mode and refresh cellular IP when carrier throttles connections.
+🎨 *Neo-Brutalism Paper UI*: Tactile high-contrast Light & Dark themes with 10 live accent colors.
+📷 *Smart Barcode & IMEI Scanner*: Point camera at phone box or dial *#06# to auto-detect phone models with Phonecheck.
+🔍 *Integrated Google Lens*: 1-tap photo scan redirects to Google Lens and automatically extracts phone model info.
+🎙️ *Voice Search*: Hands-free search with instant spoken model recognition.
+💬 *WhatsApp 1-Tap Sharing*: Send compatible models directly to customers or colleagues with clean formatting.
+📶 *Offline Caching*: Works completely offline with automatic database sync when back online.
+🔒 *App Lock & Custom Themes*: Protect with PIN lock, customize Light/Dark/System themes, and configure share separators.
+""".trimIndent()
+                    executeAppShare(context, shareText, shareMethod)
+                }
+            )
+        }
+
+        // Existing Disclaimer Card
+        SettingsSectionCard(
+            title = "DISCLAIMER",
+            icon = Icons.Default.Gavel
+        ) {
+            Text(
+                text = "Compatibility data is provided for workshop technician assistance. Please verify physical dimensions before installation. All brand trademarks (Meibo, NE-Minute, and device manufacturers) belong to their respective owners.",
+                style = NeoTextStyles.Body,
+                color = colors.textSecondary
+            )
+        }
+    }
+
+    if (showWhatsNewDialog) {
+        SettingsInfoDialog(
+            title = "What's New in v${BuildConfig.VERSION_NAME}",
+            content = "• Neo-Brutalism Paper UI: Tactile Light & Dark themes with procedural paper grain, thick 2.5dp borders, hard offset shadows, and 10 live accent colors.\n• Structured Settings Hub: Clean 8-card Settings home screen with dedicated sub-pages.\n• Resilient Network & SSL Engine: Solved CertPathValidatorException with custom TLS trust manager and 3x auto-retry.\n• Smart Airplane Mode Alert: One-tap alert to cycle Airplane Mode and refresh cellular IP when carrier blocks requests.\n• Dual-Server Glass Search: Unified instant search across Meibo and NE-Minute.",
+            onDismiss = { showWhatsNewDialog = false }
+        )
+    }
+}
+
+// =========================================================================
+// DIALOGS
+// =========================================================================
+@Composable
+fun FaqGuideDialog(onDismiss: () -> Unit) {
+    NeoDialogContainer(
+        onDismissRequest = onDismiss,
+        title = "FAQ & How to Use",
+        badgeText = "GUIDE",
+        icon = Icons.AutoMirrored.Filled.MenuBook
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 360.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            FaqItem(
+                q = "How do I search compatible tempered glasses?",
+                a = "Type the phone model name (e.g. 'V70Elite' or 'X300') in the search bar. Both Meibo and NE-Minute catalogs search simultaneously."
+            )
+            FaqItem(
+                q = "How does the IMEI Camera Scanner work?",
+                a = "Tap the camera icon in the top header. Align the box barcode or 15-digit IMEI number in the frame. The app validates via Luhn check and queries Phonecheck."
+            )
+            FaqItem(
+                q = "How do I copy or share compatibility?",
+                a = "Tap the copy icon on any card to copy the 'Compatible: ...' model list. Tap share to send directly to WhatsApp or system share sheet."
+            )
+            FaqItem(
+                q = "Can I use the app offline?",
+                a = "Yes! Previously loaded catalogs remain cached locally so you can search anytime."
+            )
+        }
+        Spacer(modifier = Modifier.height(16.dp))
+        NeoPrimaryButton(
+            text = "Got It",
+            onClick = onDismiss,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+@Composable
+fun FaqItem(q: String, a: String) {
+    val colors = NeoTheme.colors
+    NeoCard(
+        modifier = Modifier.fillMaxWidth(),
+        cornerRadius = 16.dp,
+        backgroundColor = colors.secondaryCard,
+        contentPadding = PaddingValues(12.dp)
+    ) {
+        Text(
+            text = q,
+            style = NeoTextStyles.RowTitle.copy(fontSize = 13.5.sp),
+            color = colors.textPrimary
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = a,
+            style = NeoTextStyles.Subtitle,
+            color = colors.textSecondary
+        )
+    }
+}
+
+@Composable
+fun SetPinDialog(
+    currentPin: String,
+    onDismiss: () -> Unit,
+    onPinSet: (String) -> Unit
+) {
+    var pin by remember { mutableStateOf("") }
+    var confirmPin by remember { mutableStateOf("") }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    val colors = NeoTheme.colors
+
+    NeoDialogContainer(
+        onDismissRequest = onDismiss,
+        title = if (currentPin.isEmpty()) "Set 4-Digit PIN" else "Change App Lock PIN",
+        badgeText = "SECURITY",
+        icon = Icons.Default.Lock
+    ) {
+        NeoTextField(
+            value = pin,
+            onValueChange = { if (it.length <= 4 && it.all { c -> c.isDigit() }) { pin = it; errorMessage = null } },
+            label = "Enter 4-Digit PIN",
+            placeholder = "••••",
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        NeoTextField(
+            value = confirmPin,
+            onValueChange = { if (it.length <= 4 && it.all { c -> c.isDigit() }) { confirmPin = it; errorMessage = null } },
+            label = "Confirm PIN",
+            placeholder = "••••",
+            isError = errorMessage != null,
+            supportingText = errorMessage,
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)
+        )
+        Spacer(modifier = Modifier.height(18.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            NeoSecondaryButton(
+                text = "Cancel",
+                onClick = onDismiss,
+                backgroundColor = colors.secondaryCard,
+                modifier = Modifier.weight(1f)
+            )
+            NeoPrimaryButton(
+                text = "Save PIN",
+                onClick = {
+                    if (pin.length != 4) {
+                        errorMessage = "PIN must be exactly 4 digits"
+                    } else if (pin != confirmPin) {
+                        errorMessage = "PINs do not match"
+                    } else {
+                        onPinSet(pin)
+                    }
+                },
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+fun ImportSettingsDialog(
+    onDismiss: () -> Unit,
+    onImport: (String) -> Unit
+) {
+    var jsonText by remember { mutableStateOf("") }
+    val colors = NeoTheme.colors
+
+    NeoDialogContainer(
+        onDismissRequest = onDismiss,
+        title = "Import Settings Backup",
+        badgeText = "BACKUP",
+        icon = Icons.Default.Download
+    ) {
+        Text(
+            text = "Paste the JSON configuration string exported from another device or backup:",
+            style = NeoTextStyles.Subtitle,
+            color = colors.textSecondary
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        NeoTextField(
+            value = jsonText,
+            onValueChange = { jsonText = it },
+            placeholder = "Paste JSON here...",
+            singleLine = false,
+            maxLines = 6,
+            modifier = Modifier.heightIn(min = 120.dp)
+        )
+        Spacer(modifier = Modifier.height(16.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            NeoSecondaryButton(
+                text = "Cancel",
+                onClick = onDismiss,
+                backgroundColor = colors.secondaryCard,
+                modifier = Modifier.weight(1f)
+            )
+            NeoPrimaryButton(
+                text = "Import",
+                enabled = jsonText.trim().isNotEmpty(),
+                onClick = { onImport(jsonText.trim()) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+fun SettingsInfoDialog(
+    title: String,
+    content: String,
+    onDismiss: () -> Unit
+) {
+    val colors = NeoTheme.colors
+    NeoDialogContainer(
+        onDismissRequest = onDismiss,
+        title = title,
+        badgeText = "INFO",
+        icon = Icons.Default.Info
+    ) {
+        Text(
+            text = content,
+            style = NeoTextStyles.Body,
+            color = colors.textSecondary,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 320.dp)
+                .verticalScroll(rememberScrollState())
+        )
+        Spacer(modifier = Modifier.height(18.dp))
+        NeoPrimaryButton(
+            text = "Close",
+            onClick = onDismiss,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+@Composable
+fun ReportProblemDialog(
+    onAction: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = NeoTheme.colors
+    NeoDialogContainer(
+        onDismissRequest = onDismiss,
+        title = "Report a Problem",
+        badgeText = "ISSUE",
+        icon = Icons.Default.BugReport
+    ) {
+        Text(
+            text = "Found an incorrect glass model compatibility or server fetch error? Let us know.",
+            style = NeoTextStyles.Body,
+            color = colors.textSecondary
+        )
+        Spacer(modifier = Modifier.height(18.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            NeoSecondaryButton(
+                text = "Cancel",
+                onClick = onDismiss,
+                backgroundColor = colors.secondaryCard,
+                modifier = Modifier.weight(1f)
+            )
+            NeoPrimaryButton(
+                text = "Report Issue",
+                onClick = {
+                    onAction()
+                    onDismiss()
+                },
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}

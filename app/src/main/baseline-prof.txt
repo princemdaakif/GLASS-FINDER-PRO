@@ -1,0 +1,38 @@
+# Baseline Profile for A2Z GlassFinder Pro cold start, home catalog, and Tools bottom sheet
+# Packaged automatically by AGP into assets/dexopt/baseline.prof and installed via ProfileInstaller
+
+# Cold start activity & Compose root
+HSPLcom/glassfinderpro/aakif/MainActivity;->**(**)**
+PLcom/glassfinderpro/aakif/MainActivity$**;->**(**)**
+
+# Home catalog screens, ViewModels, cached repository & UI components
+HSPLcom/glassfinderpro/aakif/MeiboViewModel;->**(**)**
+HSPLcom/glassfinderpro/aakif/MeiboScreenKt;->**(**)**
+HSPLcom/glassfinderpro/aakif/NEMinuteViewModel;->**(**)**
+HSPLcom/glassfinderpro/aakif/NEMinuteScreenKt;->**(**)**
+HSPLcom/glassfinderpro/aakif/WeilitelRepository;->**(**)**
+HSPLcom/glassfinderpro/aakif/DataModelsKt;->**(**)**
+Lcom/glassfinderpro/aakif/CategoryItem;
+Lcom/glassfinderpro/aakif/ProductItem;
+Lcom/glassfinderpro/aakif/DeviceGroup;
+Lcom/glassfinderpro/aakif/NEMinuteItem;
+
+# Neo-Brutalism Theme & Reusable UI
+HSPLcom/glassfinderpro/aakif/ui/theme/ThemeKt;->**(**)**
+HSPLcom/glassfinderpro/aakif/ui/theme/ColorKt;->**(**)**
+HSPLcom/glassfinderpro/aakif/ui/theme/TypeKt;->**(**)**
+HSPLcom/glassfinderpro/aakif/ui/NeoComponentsKt;->**(**)**
+HSPLcom/glassfinderpro/aakif/ui/HomeNeoComponentsKt;->**(**)**
+HSPLcom/glassfinderpro/aakif/ComponentsKt;->**(**)**
+
+# Tools Bottom Sheet & In-Memory Model Status StateFlow
+HSPLcom/glassfinderpro/aakif/ToolsRegistryKt;->**(**)**
+HSPLcom/glassfinderpro/aakif/AppToolsRegistry;->**(**)**
+HSPLcom/glassfinderpro/aakif/OnDeviceAiModelManager;->initStatusOnceAsync(**)**
+HSPLcom/glassfinderpro/aakif/OnDeviceAiModelManager;->observeState(**)**
+HSPLcom/glassfinderpro/aakif/OnDeviceAiModelManager;->isModelReadyCached(**)**
+
+# Preferences & Local Room DB
+HSPLcom/glassfinderpro/aakif/ThemePreferences;->**(**)**
+HSPLcom/glassfinderpro/aakif/AppDatabase;->**(**)**
+HSPLcom/glassfinderpro/aakif/AppDatabase$Companion;->getDatabase(**)**
