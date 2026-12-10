@@ -8,6 +8,7 @@
 *.ap_
 *.idsig
 release_dist/
+release_out/
 
 # Signing Keys & Secrets
 *.keystore

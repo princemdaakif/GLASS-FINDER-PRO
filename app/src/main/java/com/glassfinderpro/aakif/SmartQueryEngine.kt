@@ -72,7 +72,8 @@ object SmartQueryEngine {
 
     // Optional zero-key public alias JSON hosted on GitHub (gracefully skipped if offline or missing)
     private const val PUBLIC_ALIAS_URL =
-        "https://raw.githubusercontent.com/${AppUpdateManager.GITHUB_OWNER}/${AppUpdateManager.GITHUB_REPO}/main/model_aliases.json"
+        "https://raw.githubusercontent.com/${AppUpdateManager.GITHUB_OWNER}/${AppUpdateManager.GITHUB_REPO}/main/app/src/main/assets/model_aliases.json"
+    private const val BUNDLED_ALIAS_ASSET = "model_aliases.json"
     private const val PUBLIC_ALIAS_CACHE_FILE = "public_model_aliases_v1.json"
     private val PUBLIC_ALIAS_TTL_MS = TimeUnit.DAYS.toMillis(7)
 
@@ -606,19 +607,32 @@ object SmartQueryEngine {
     }
 
     /**
-     * Optional zero-key public alias JSON loader (cached 7 days on disk, strict 2s timeout).
-     * Never blocks startup and gracefully ignores network errors / offline state.
+     * Loads bundled assets/model_aliases.json and optionally syncs remote GitHub alias updates
+     * (cached 7 days on disk, strict 2s timeout). Never blocks startup and gracefully skips errors.
      */
     suspend fun warmPublicAliasesInBackground(context: Context) = withContext(Dispatchers.IO) {
         if (!hasAttemptedPublicAliasWarmup.compareAndSet(false, true)) return@withContext
-        val cacheFile = File(context.applicationContext.cacheDir, PUBLIC_ALIAS_CACHE_FILE)
+        val appCtx = context.applicationContext
+
+        // 1. Load bundled asset JSON cleanly
+        try {
+            appCtx.assets.open(BUNDLED_ALIAS_ASSET).bufferedReader(Charsets.UTF_8).use { reader ->
+                val bundledJson = reader.readText()
+                if (bundledJson.isNotBlank()) {
+                    parseAliasJson(bundledJson)
+                }
+            }
+        } catch (_: Throwable) {}
+
+        // 2. Load disk-cached remote alias JSON if still fresh
+        val cacheFile = File(appCtx.cacheDir, PUBLIC_ALIAS_CACHE_FILE)
         try {
             if (cacheFile.exists() && cacheFile.length() > 0L) {
                 parseAliasJson(cacheFile.readText(Charsets.UTF_8))
                 val age = System.currentTimeMillis() - cacheFile.lastModified()
                 if (age < PUBLIC_ALIAS_TTL_MS) return@withContext
             }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
 
         try {
             val client = NetworkHelper.createShortTimeoutClient(timeoutSeconds = 2)

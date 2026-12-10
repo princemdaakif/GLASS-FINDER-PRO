@@ -1419,7 +1419,7 @@ fun SkeletonLoadingList(modifier: Modifier = Modifier, count: Int = 4) {
         verticalArrangement = Arrangement.spacedBy(NeoDimens.CardSpacing),
         contentPadding = PaddingValues(top = 6.dp, bottom = 80.dp)
     ) {
-        item {
+        item(key = "skeleton_progress_header", contentType = "skeleton_header") {
             NeoCard(
                 modifier = Modifier.fillMaxWidth(),
                 cornerRadius = NeoDimens.SecondaryCardRadius,
@@ -1436,7 +1436,11 @@ fun SkeletonLoadingList(modifier: Modifier = Modifier, count: Int = 4) {
             }
         }
 
-        items(count) {
+        items(
+            count = count,
+            key = { index -> "skeleton_card_$index" },
+            contentType = { "skeleton_card" }
+        ) {
             NeoCard(
                 modifier = Modifier.fillMaxWidth(),
                 cornerRadius = NeoDimens.CardRadius,

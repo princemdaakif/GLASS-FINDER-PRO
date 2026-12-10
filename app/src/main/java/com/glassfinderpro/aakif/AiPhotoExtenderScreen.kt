@@ -646,7 +646,11 @@ fun AiPhotoExtenderScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        items(ExtenderAspectPreset.entries, key = { it.id }) { preset ->
+                        items(
+                            items = ExtenderAspectPreset.entries,
+                            key = { it.id },
+                            contentType = { "aspect_preset_chip" }
+                        ) { preset ->
                             val isSelected = config.aspectPreset == preset
                             val chipLabel = if (preset == ExtenderAspectPreset.CUSTOM) {
                                 val cw = formatRatioNum(config.customW)

@@ -1,23 +1,19 @@
-name: Build and Release Signed APK
+name: Build and Release Glass Finder APK
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches:
+      - main
+      - master
   workflow_dispatch:
     inputs:
       version_name:
-        description: 'Version Name (e.g. 3.6). Leave empty to use app/build.gradle.kts default'
-        required: false
-        default: ''
-        type: string
-      version_code:
-        description: 'Version Code (integer, e.g. 18). Leave empty to auto-resolve'
+        description: 'Base Version Name (e.g. 3.6). Leave empty to read app/build.gradle.kts'
         required: false
         default: ''
         type: string
       release_notes:
-        description: 'Custom Markdown release notes (optional; defaults to commit changelog)'
+        description: 'Custom Markdown release notes (optional)'
         required: false
         default: ''
         type: string
@@ -27,7 +23,7 @@ permissions:
 
 jobs:
   build-and-release:
-    name: Assemble Signed Release APK
+    name: Build APK & Publish Release
     runs-on: ubuntu-latest
 
     steps:
@@ -47,151 +43,132 @@ jobs:
         with:
           cache-read-only: false
 
-      - name: Verify Android signing secrets
+      - name: Resolve version metadata
+        id: version
+        run: |
+          GRADLE_BASE_VN=$(grep -E "versionName\s*=" app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/' | tail -n1 || echo "3.6")
+          INPUT_VN="${{ github.event.inputs.version_name }}"
+          if [ -n "$INPUT_VN" ]; then
+            BASE_VER="${INPUT_VN#v}"
+          else
+            BASE_VER="$GRADLE_BASE_VN"
+          fi
+
+          RUN_NUM="${{ github.run_number }}"
+          FULL_VER="${BASE_VER}.${RUN_NUM}"
+          TAG_NAME="v${FULL_VER}"
+
+          echo "full_ver=$FULL_VER" >> "$GITHUB_OUTPUT"
+          echo "version_code=$RUN_NUM" >> "$GITHUB_OUTPUT"
+          echo "tag_name=$TAG_NAME" >> "$GITHUB_OUTPUT"
+          echo "Resolved release version: v${FULL_VER} (versionCode=${RUN_NUM})"
+
+      - name: Detect signing keystore secrets
+        id: signing
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          missing=0
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "::error::Missing GitHub Secret: KEYSTORE_BASE64 (base64-encoded .jks keystore)"
-            missing=1
-          fi
-          if [ -z "$KEYSTORE_PASSWORD" ]; then
-            echo "::error::Missing GitHub Secret: KEYSTORE_PASSWORD"
-            missing=1
-          fi
-          if [ -z "$KEY_ALIAS" ]; then
-            echo "::error::Missing GitHub Secret: KEY_ALIAS (must match your keystore alias, e.g. 'upload')"
-            missing=1
-          fi
-          if [ -z "$KEY_PASSWORD" ]; then
-            echo "::error::Missing GitHub Secret: KEY_PASSWORD"
-            missing=1
-          fi
-          if [ "$missing" -ne 0 ]; then
-            echo "Configure Repository Settings -> Secrets and variables -> Actions with KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD."
-            exit 1
-          fi
-
-      - name: Decode release keystore
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-        run: |
-          echo "$KEYSTORE_BASE64" | base64 --decode > "${{ github.workspace }}/my-upload-key.jks"
-          if [ ! -s "${{ github.workspace }}/my-upload-key.jks" ]; then
-            echo "::error::Decoded keystore is empty. Verify KEYSTORE_BASE64 is valid base64."
-            exit 1
-          fi
-
-      - name: Resolve version name & version code
-        id: version
-        run: |
-          GRADLE_VC=$(grep -E "versionCode\s*=" app/build.gradle.kts | grep -oE '[0-9]+' | tail -n1 || echo "18")
-          GRADLE_VN=$(grep -E "versionName\s*=" app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/' | tail -n1 || echo "3.6")
-
-          if [ "${{ github.event_name }}" = "push" ]; then
-            TAG="${GITHUB_REF_NAME}"
-            VERSION_NAME="${TAG#v}"
-            TAG_NAME="${GITHUB_REF_NAME}"
-          else
-            INPUT_VN="${{ github.event.inputs.version_name }}"
-            if [ -n "$INPUT_VN" ]; then
-              VERSION_NAME="${INPUT_VN#v}"
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > "${{ github.workspace }}/my-upload-key.jks"
+            if [ -s "${{ github.workspace }}/my-upload-key.jks" ]; then
+              echo "has_keystore=true" >> "$GITHUB_OUTPUT"
+              echo "Decoded release keystore for signed Release APK build."
             else
-              VERSION_NAME="$GRADLE_VN"
+              echo "has_keystore=false" >> "$GITHUB_OUTPUT"
+              echo "::warning::Decoded keystore was empty; falling back to Debug APK."
             fi
-            TAG_NAME="v${VERSION_NAME}"
-          fi
-
-          INPUT_VC="${{ github.event.inputs.version_code }}"
-          if [ -n "$INPUT_VC" ]; then
-            VERSION_CODE="$INPUT_VC"
           else
-            VERSION_CODE="$GRADLE_VC"
+            echo "has_keystore=false" >> "$GITHUB_OUTPUT"
+            echo "No release keystore secrets configured; building auto-signed Debug APK fallback."
           fi
 
-          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
-          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
-          echo "tag_name=$TAG_NAME" >> "$GITHUB_OUTPUT"
-          echo "Resolved release version: v${VERSION_NAME} (versionCode=${VERSION_CODE})"
-
-      - name: Build signed Release APK
+      - name: Build Signed Release APK
+        if: steps.signing.outputs.has_keystore == 'true'
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          chmod +x ./gradlew
+          chmod +x gradlew
           ./gradlew assembleRelease \
-            -PversionName="${{ steps.version.outputs.version_name }}" \
+            -PversionName="${{ steps.version.outputs.full_ver }}" \
             -PversionCode="${{ steps.version.outputs.version_code }}" \
             --no-daemon
 
-      - name: Rename APK & compute SHA-256 checksum
+      - name: Build Debug APK Fallback
+        if: steps.signing.outputs.has_keystore != 'true'
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug \
+            -PversionName="${{ steps.version.outputs.full_ver }}" \
+            -PversionCode="${{ steps.version.outputs.version_code }}" \
+            --no-daemon
+
+      - name: Package APK & compute SHA-256 checksum
         id: artifact
         run: |
-          VERSION_NAME="${{ steps.version.outputs.version_name }}"
-          APK_SOURCE="app/build/outputs/apk/release/app-release.apk"
-          if [ ! -f "$APK_SOURCE" ]; then
+          FULL_VER="${{ steps.version.outputs.full_ver }}"
+          mkdir -p release_out
+
+          if [ "${{ steps.signing.outputs.has_keystore }}" = "true" ]; then
             APK_SOURCE=$(find app/build/outputs/apk/release -name "*.apk" | head -n1)
+            FINAL_NAME="Glass-Finder-v${FULL_VER}.apk"
+          else
+            APK_SOURCE=$(find app/build/outputs/apk/debug -name "*.apk" | head -n1)
+            FINAL_NAME="Glass-Finder-v${FULL_VER}-debug.apk"
           fi
+
           if [ -z "$APK_SOURCE" ] || [ ! -f "$APK_SOURCE" ]; then
-            echo "::error::Release APK was not generated!"
+            echo "::error::APK build output was not found!"
             exit 1
           fi
 
-          mkdir -p release_dist
-          FINAL_APK="release_dist/Glass-Finder-v${VERSION_NAME}.apk"
-          cp "$APK_SOURCE" "$FINAL_APK"
-          (cd release_dist && sha256sum "Glass-Finder-v${VERSION_NAME}.apk" > checksums.txt)
+          cp "$APK_SOURCE" "release_out/${FINAL_NAME}"
+          (cd release_out && sha256sum "${FINAL_NAME}" > checksums.txt)
 
-          echo "apk_path=$FINAL_APK" >> "$GITHUB_OUTPUT"
-          echo "checksum_path=release_dist/checksums.txt" >> "$GITHUB_OUTPUT"
-          ls -lh release_dist/
-          cat release_dist/checksums.txt
+          echo "apk_path=release_out/${FINAL_NAME}" >> "$GITHUB_OUTPUT"
+          echo "checksum_path=release_out/checksums.txt" >> "$GITHUB_OUTPUT"
+          ls -lh release_out/
+          cat release_out/checksums.txt
 
-      - name: Generate changelog Markdown
-        id: changelog
+      - name: Generate CHANGELOG.md
         run: |
+          FULL_VER="${{ steps.version.outputs.full_ver }}"
           CUSTOM_NOTES="${{ github.event.inputs.release_notes }}"
-          CURRENT_TAG="${{ steps.version.outputs.tag_name }}"
-          VERSION_NAME="${{ steps.version.outputs.version_name }}"
-          VERSION_CODE="${{ steps.version.outputs.version_code }}"
-          NOTES_FILE="release_dist/RELEASE_NOTES.md"
+          PREV_TAG=$(git describe --tags --abbrev=0 2>/dev/null || true)
 
           {
-            echo "## Glass Finder v${VERSION_NAME} (Build ${VERSION_CODE})"
+            echo "## What's New in Glass Finder v${FULL_VER}"
             echo ""
             if [ -n "$CUSTOM_NOTES" ]; then
               echo "$CUSTOM_NOTES"
             else
-              PREV_TAG=$(git tag --sort=-creatordate | grep -v "^${CURRENT_TAG}$" | head -n1 || true)
-              echo "### What's New"
+              echo "### Changes"
               if [ -n "$PREV_TAG" ]; then
                 git log "${PREV_TAG}..HEAD" --pretty=format:"- %s" --no-merges || true
               else
-                git log -n 20 --pretty=format:"- %s" --no-merges || true
+                git log -n 10 --pretty=format:"- %s" --no-merges || true
               fi
               echo ""
             fi
             echo ""
             echo "### Verification (SHA-256)"
-            echo "\`\`\`"
-            cat release_dist/checksums.txt
-            echo "\`\`\`"
-          } > "$NOTES_FILE"
-          cat "$NOTES_FILE"
+            echo '```'
+            cat release_out/checksums.txt
+            echo '```'
+          } > CHANGELOG.md
+          cat CHANGELOG.md
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag_name }}
-          name: Glass Finder v${{ steps.version.outputs.version_name }}
-          body_path: release_dist/RELEASE_NOTES.md
+          name: Glass Finder v${{ steps.version.outputs.full_ver }}
+          body_path: CHANGELOG.md
           draft: false
           prerelease: false
           files: |

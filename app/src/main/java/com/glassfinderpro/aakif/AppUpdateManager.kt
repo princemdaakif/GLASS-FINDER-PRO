@@ -56,8 +56,8 @@ sealed class UpdateDownloadState {
 
 object AppUpdateManager {
     // Update these two constants if you host releases under a different GitHub repository.
-    const val GITHUB_OWNER = "aakifvnb"
-    const val GITHUB_REPO = "GlassFinderPro"
+    const val GITHUB_OWNER = "princemdaakif"
+    const val GITHUB_REPO = "GLASS-FINDER-PRO"
 
     private const val LATEST_RELEASE_API_URL =
         "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"

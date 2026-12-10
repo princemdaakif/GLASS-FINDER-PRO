@@ -1080,7 +1080,11 @@ fun BlurBackgroundScreen(
                                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                     verticalAlignment = Alignment.CenterVertically
                                                 ) {
-                                                    items(PresetBgColors) { argb ->
+                                                    items(
+                                                        items = PresetBgColors,
+                                                        key = { it },
+                                                        contentType = { "bg_color_swatch" }
+                                                    ) { argb ->
                                                         val isSelected = config.backgroundColorArgb == argb
                                                         Box(
                                                             modifier = Modifier

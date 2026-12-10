@@ -134,7 +134,7 @@ fun AppUpdateDialog(
         Spacer(modifier = Modifier.height(12.dp))
 
         Text(
-            text = "CHANGELOG LOG",
+            text = "WHAT'S NEW / UPDATE LOG",
             style = NeoTextStyles.MonoSmall.copy(letterSpacing = 1.2.sp),
             color = colors.textSecondary
         )
@@ -260,7 +260,7 @@ fun AppUpdateDialog(
             }
             else -> {
                 NeoPrimaryButton(
-                    text = if (st is UpdateDownloadState.Error) "Retry Download" else "Download & Install",
+                    text = if (st is UpdateDownloadState.Error) "Retry Download" else "Update Now",
                     leadingIcon = Icons.Default.Download,
                     showChevron = true,
                     onClick = {
@@ -277,7 +277,7 @@ fun AppUpdateDialog(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     NeoSecondaryButton(
-                        text = "Skip v${release.versionName}",
+                        text = "Skip Version",
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onSkipVersion(release.versionName)
