@@ -211,7 +211,18 @@
 
     ["lava agni 2", "lava agni 3", "lava blaze curve"],
     ["lava blaze 2", "lava blaze 3", "lava storm 5g", "lava blaze x", "lava yuva 3"],
+    ["honor 200 lite", "honor x8b", "honor 200 smart"],
+    ["honor 90 lite", "honor x8a", "honor x8"],
+    ["honor x7b", "honor x7c", "honor 90 smart"],
+    ["honor x6b", "honor x6a", "honor x5 plus", "honor x5b"],
     ["honor 90", "honor 200", "honor 200 pro", "honor x9b", "honor x9c"],
+    ["tecno spark 20 pro 4g", "tecno spark 20 pro", "infinix hot 40", "infinix hot 40 pro"],
+    ["tecno spark 30c", "tecno spark go 1", "infinix smart 9", "infinix hot 50i", "itel a80"],
+    ["vivo y19s", "vivo y29", "vivo y28s", "vivo y28e", "vivo t3 lite", "iqoo z9 lite"],
+    ["redmi note 14 4g", "redmi note 14", "poco m7 pro", "redmi note 14 5g"],
+    ["realme note 60", "realme c61", "realme c63", "realme narzo n61", "realme narzo n63"],
+    ["samsung galaxy a26", "samsung galaxy a16", "samsung galaxy a25", "galaxy a26", "galaxy a16", "galaxy a25"],
+    ["samsung galaxy a36", "samsung galaxy a56", "samsung galaxy m35", "galaxy a36", "galaxy a56", "galaxy m35"],
     ["nokia g42", "nokia g21", "nokia g22", "nokia c32", "hmd crest"]
   ]
 }

@@ -182,10 +182,28 @@ class MainActivity : ComponentActivity() {
                 var isAppUnlocked by remember(appLockEnabled) { mutableStateOf(!appLockEnabled) }
 
                 val hasSeenTips by themePreferences.hasSeenTips.collectAsState(initial = true)
+                val autoBackgroundUpdate by themePreferences.autoBackgroundUpdate.collectAsStateWithLifecycle(initialValue = false)
+                val bgUpdateRelease by AppUpdateManager.activeRelease.collectAsStateWithLifecycle()
+                val bgDownloadState by AppUpdateManager.downloadState.collectAsStateWithLifecycle()
+                val bgInstallState by AppUpdateManager.installState.collectAsStateWithLifecycle()
+                val isUpdateMinimized by AppUpdateManager.isMinimizedToBackground.collectAsStateWithLifecycle()
                 var showFirstTimeTipsDialog by remember { mutableStateOf(false) }
                 var pendingUpdateRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
                 var dismissedUpdateVersionThisSession by remember { mutableStateOf<String?>(null) }
                 val activityLifecycleOwner = LocalLifecycleOwner.current
+
+                fun handleDiscoveredRelease(release: AppReleaseInfo) {
+                    if (AppUpdateManager.isUpdateWorkActive()) return
+                    if (autoBackgroundUpdate && AppUpdateManager.canInstallUnknownApps(applicationContext)) {
+                        AppUpdateManager.startBackgroundDownloadAndInstall(
+                            context = applicationContext,
+                            release = release,
+                            minimized = true
+                        )
+                    } else if (dismissedUpdateVersionThisSession != release.versionName) {
+                        pendingUpdateRelease = release
+                    }
+                }
 
                 LaunchedEffect(hasSeenTips) {
                     if (!hasSeenTips) {
@@ -221,8 +239,8 @@ class MainActivity : ComponentActivity() {
                                 force = false
                             )) {
                                 is UpdateCheckResult.UpdateAvailable -> {
-                                    if (dismissedUpdateVersionThisSession != res.release.versionName) {
-                                        pendingUpdateRelease = res.release
+                                    withContext(Dispatchers.Main) {
+                                        handleDiscoveredRelease(res.release)
                                     }
                                 }
                                 else -> Unit
@@ -232,7 +250,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 // Also check on ON_RESUME (unrestricted, guarded by AtomicBoolean + ETag 304)
-                DisposableEffect(activityLifecycleOwner) {
+                DisposableEffect(activityLifecycleOwner, autoBackgroundUpdate) {
                     val resumeHandler = CoroutineExceptionHandler { _, _ -> }
                     var hasResumedOnce = false
                     val observer = LifecycleEventObserver { _, event ->
@@ -246,10 +264,8 @@ class MainActivity : ComponentActivity() {
                                             force = false
                                         )) {
                                             is UpdateCheckResult.UpdateAvailable -> {
-                                                if (dismissedUpdateVersionThisSession != res.release.versionName) {
-                                                    withContext(Dispatchers.Main) {
-                                                        pendingUpdateRelease = res.release
-                                                    }
+                                                withContext(Dispatchers.Main) {
+                                                    handleDiscoveredRelease(res.release)
                                                 }
                                             }
                                             else -> Unit
@@ -662,6 +678,32 @@ class MainActivity : ComponentActivity() {
                                             }
                                         )
                                     }
+
+                                    val showBgUpdateBanner = pendingUpdateRelease == null &&
+                                        activeTool == null &&
+                                        (isUpdateMinimized ||
+                                            bgDownloadState is UpdateDownloadState.Downloading ||
+                                            bgInstallState is InstallState.Installing ||
+                                            bgInstallState is InstallState.PendingUserConfirmation ||
+                                            bgInstallState is InstallState.SignatureConflict ||
+                                            bgInstallState is InstallState.Failed ||
+                                            bgDownloadState is UpdateDownloadState.Error)
+                                    BackgroundUpdateStatusBanner(
+                                        visible = showBgUpdateBanner,
+                                        release = bgUpdateRelease,
+                                        downloadState = bgDownloadState,
+                                        installState = bgInstallState,
+                                        onExpandClick = {
+                                            AppUpdateManager.restoreFromBackground()
+                                            bgUpdateRelease?.let { pendingUpdateRelease = it }
+                                        },
+                                        onCancelClick = {
+                                            AppUpdateManager.cancelActiveUpdate(applicationContext)
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Update download cancelled")
+                                            }
+                                        }
+                                    )
                                 }
                             },
                             bottomBar = {
@@ -1134,6 +1176,9 @@ class MainActivity : ComponentActivity() {
                                 release = release,
                                 onDismiss = {
                                     dismissedUpdateVersionThisSession = release.versionName
+                                    pendingUpdateRelease = null
+                                },
+                                onMinimizeToBackground = {
                                     pendingUpdateRelease = null
                                 },
                                 showSnackbar = { msg ->

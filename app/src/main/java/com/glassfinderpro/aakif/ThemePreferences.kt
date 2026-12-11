@@ -104,6 +104,7 @@ class ThemePreferences(private val context: Context) {
         val CACHED_RELEASE_JSON_KEY = stringPreferencesKey("cached_release_json")
         val CACHED_RELEASE_NOTES_KEY = stringPreferencesKey("cached_release_notes")
         val CACHED_RELEASE_VERSION_KEY = stringPreferencesKey("cached_release_version")
+        val AUTO_BACKGROUND_UPDATE_KEY = booleanPreferencesKey("auto_background_update")
 
         // AI Response Engine
         val AI_MODEL_PREF_KEY = stringPreferencesKey("ai_model_preference")
@@ -868,6 +869,7 @@ class ThemePreferences(private val context: Context) {
         json.put("update_on_wifi_only", prefs[UPDATE_ON_WIFI_ONLY_KEY] ?: false)
         json.put("show_offline_indicator", prefs[SHOW_OFFLINE_INDICATOR_KEY] ?: true)
         json.put("voice_search_enabled", prefs[VOICE_SEARCH_ENABLED_KEY] ?: true)
+        json.put("auto_background_update", prefs[AUTO_BACKGROUND_UPDATE_KEY] ?: false)
         json.toString(2)
     }
 
@@ -905,6 +907,7 @@ class ThemePreferences(private val context: Context) {
                 if (json.has("update_on_wifi_only")) prefs[UPDATE_ON_WIFI_ONLY_KEY] = json.getBoolean("update_on_wifi_only")
                 if (json.has("show_offline_indicator")) prefs[SHOW_OFFLINE_INDICATOR_KEY] = json.getBoolean("show_offline_indicator")
                 if (json.has("voice_search_enabled")) prefs[VOICE_SEARCH_ENABLED_KEY] = json.getBoolean("voice_search_enabled")
+                if (json.has("auto_background_update")) prefs[AUTO_BACKGROUND_UPDATE_KEY] = json.getBoolean("auto_background_update")
                 mirrorBootPrefs(prefs)
             }
             true
@@ -947,7 +950,19 @@ class ThemePreferences(private val context: Context) {
             prefs[VOICE_SEARCH_ENABLED_KEY] = true
             prefs[AI_MODEL_PREF_KEY] = AiModelPreference.AUTO.key
             prefs[AI_AUTO_FETCH_KEY] = true
+            prefs[AUTO_BACKGROUND_UPDATE_KEY] = false
             mirrorBootPrefs(prefs)
+        }
+    }
+
+    // Auto-download & install updates in background preference
+    val autoBackgroundUpdate: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[AUTO_BACKGROUND_UPDATE_KEY] ?: false
+    }
+
+    suspend fun setAutoBackgroundUpdate(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[AUTO_BACKGROUND_UPDATE_KEY] = enabled
         }
     }
 

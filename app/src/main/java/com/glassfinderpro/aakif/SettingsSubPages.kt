@@ -2,6 +2,8 @@ package com.glassfinderpro.aakif
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -1716,6 +1718,11 @@ fun AboutSettingsPage(
     val shareMethod by themePreferences.shareMethod.collectAsState(initial = "whatsapp")
     val cachedReleaseNotes by themePreferences.cachedReleaseNotes.collectAsState(initial = "")
     val cachedReleaseVersion by themePreferences.cachedReleaseVersion.collectAsState(initial = "")
+    val autoBackgroundUpdate by themePreferences.autoBackgroundUpdate.collectAsStateWithLifecycle(initialValue = false)
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ -> }
 
     var showWhatsNewDialog by remember { mutableStateOf(false) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
@@ -1926,6 +1933,36 @@ fun AboutSettingsPage(
                 }
                 Spacer(modifier = Modifier.height(8.dp))
             }
+
+            NeoDivider()
+
+            ModernSwitchRow(
+                title = "Auto-download & install in background",
+                subtitle = "Download & install new releases automatically on launch when install permission is granted",
+                icon = Icons.Default.CloudDownload,
+                checked = autoBackgroundUpdate,
+                onCheckedChange = { enabled ->
+                    scope.launch {
+                        themePreferences.setAutoBackgroundUpdate(enabled)
+                        if (enabled) {
+                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+                                !AppUpdateManager.canPostNotifications(context)
+                            ) {
+                                try {
+                                    notifPermLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                                } catch (_: Exception) {}
+                            }
+                            if (!AppUpdateManager.canInstallUnknownApps(context)) {
+                                showSnackbar("Enabled — grant 'Install unknown apps' once for hands-free updates")
+                            } else {
+                                showSnackbar("Background auto-updates enabled ✓")
+                            }
+                        } else {
+                            showSnackbar("Background auto-updates disabled")
+                        }
+                    }
+                }
+            )
 
             NeoDivider()
 

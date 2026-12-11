@@ -107,6 +107,62 @@ object SmartQueryEngine {
         """(?i)\s+\b(pro\s*max|pro\s*plus|pro\+|ultra|plus|lite|neo|fe|se|pro|e|s|c|i)\b$"""
     )
 
+    // Pre-compiled Chinese catalog & OCR typo cleanup rules (zero per-call allocation)
+    private val CHINESE_BRAND_RULES: List<Pair<Regex, String>> = listOf(
+        Regex("摩托罗拉") to "MOTOROLA ",
+        Regex("诺基亚") to "NOKIA ",
+        Regex("努比亚") to "NUBIA ",
+        Regex("荣耀") to "HONOR ",
+        Regex("小米") to "XIAOMI ",
+        Regex("红米") to "REDMI ",
+        Regex("华为") to "HUAWEI ",
+        Regex("一加") to "ONEPLUS ",
+        Regex("真我") to "REALME ",
+        Regex("三星") to "SAMSUNG ",
+        Regex("苹果") to "IPHONE ",
+        Regex("魅族") to "MEIZU ",
+        Regex("中兴") to "ZTE ",
+        Regex("联想") to "LENOVO ",
+        Regex("传音") to "TECNO ",
+        Regex("欧珀") to "OPPO ",
+        Regex("维沃") to "VIVO "
+    )
+
+    private val CHINESE_GLASS_TERM_RULES: List<Pair<Regex, String>> = listOf(
+        Regex("""[(（\[]?\s*0\.\d+\s*(?:mm)?\s*玻璃\s*[)）\]]?""", RegexOption.IGNORE_CASE) to " ",
+        Regex("""[(（\[]?\s*曲屏\s*[)）\]]?""") to " (Curved) ",
+        Regex("""[(（\[]?\s*直屏\s*[)）\]]?""") to " (Flat) ",
+        Regex("""[(（\[]?\s*全胶\s*[)）\]]?""") to " (Full Glue) ",
+        Regex("""[(（\[]?\s*高清\s*[)）\]]?""") to " (Clear) ",
+        Regex("""[(（\[]?\s*防窥\s*[)）\]]?""") to " (Privacy) ",
+        Regex("""[(（\[]?\s*玻璃\s*[)）\]]?""") to " ",
+        Regex("""[（【]""") to " (",
+        Regex("""[）】]""") to ") ",
+        Regex("""[、，。；：]""") to " "
+    )
+
+    private val CJK_RESIDUE_REGEX = Regex("""[\u4E00-\u9FFF\u3400-\u4DBF\u3000-\u303F]+""")
+    private val OCR_1ITE_REGEX = Regex("""(?i)(\d)[1Il|]ite\b""")
+    private val OCR_MERGED_TIER_AFTER_DIGIT_REGEX = Regex(
+        """(?i)(\d)(lite|pro\s*max|pro\+|pro\s*plus|pro|ultra|plus|smart|play|neo|mini|max|air|prime|turbo|edge|note)\b"""
+    )
+    private val BRAND_MERGED_MODEL_REGEX = Regex(
+        """(?i)\b(HONOR|XIAOMI|REDMI|HUAWEI|ONEPLUS|REALME|SAMSUNG|IPHONE|MEIZU|NUBIA|MOTOROLA|NOKIA|ZTE|LENOVO|OPPO|VIVO|POCO|TECNO|INFINIX|IQOO|ITEL)(\d|[A-Z]\d)"""
+    )
+    private val PAREN_SPEC_TAG_REGEX = Regex(
+        """(?i)\s*\((?:curved|flat|full\s*glue|clear|privacy|glass|0\.\d+\s*mm?|uv|hd|matte|display\s*size\s*match[^)]*)\)\s*"""
+    )
+    private val EMPTY_PARENS_REGEX = Regex("""\(\s*\)""")
+    private val UPPERCASE_MODEL_CODE_TOKEN_REGEX = Regex("""(?i)^[a-z]\d+[a-z]{0,2}$|^\d+[a-z]{1,2}$""")
+
+    // Tier/Screen Conflict Guard regexes
+    private val FLAT_BUDGET_TIER_REGEX = Regex(
+        """(?i)(?:\b(lite|play|smart|go|youth|core|mini)\b|\((?:flat)\)|\b[ace]\d{1,2}[a-z]?\b|\b\d{1,2}[ce]\b)"""
+    )
+    private val CURVED_FLAGSHIP_TIER_REGEX = Regex(
+        """(?i)(?:\b(pro\s*max|pro\s*plus|pro\+|pro|ultra|edge|curve|curved|premier)\b|\((?:curved)\))"""
+    )
+
     // Stage 0 — Brand Typo & Phonetic Auto-Correction rules (ordered multi-word first)
     private val BRAND_TYPO_RULES: List<Pair<Regex, String>> = listOf(
         Regex("""(?i)\breal\s+me\b""") to "Realme",
@@ -204,7 +260,10 @@ object SmartQueryEngine {
         listOf("samsung galaxy a15", "samsung galaxy f15", "samsung galaxy m15", "galaxy a15", "galaxy f15", "galaxy m15"),
         listOf("nothing phone 2a", "nothing phone 2a plus"),
         listOf("iphone 13", "iphone 13 pro", "iphone 14"),
-        listOf("iphone 16", "iphone 15")
+        listOf("iphone 16", "iphone 15"),
+        listOf("honor 200 lite", "honor x8b", "honor 200 smart"),
+        listOf("honor x7b", "honor x7c", "honor 90 smart"),
+        listOf("honor 90 lite", "honor x8a", "honor x8")
     )
 
     private val dynamicAliasMap = ConcurrentHashMap<String, List<String>>()
@@ -242,6 +301,93 @@ object SmartQueryEngine {
     }
 
     /**
+     * Translates Chinese brand/glass catalog labels to clean English, fixes common OCR typos
+     * (e.g. "荣耀200LITE" -> "Honor 200 Lite", "荣耀X8B" -> "Honor X8B",
+     * "XIAOMI 15 PRO (0.25玻璃)" -> "Xiaomi 15 Pro", "荣耀4001ite" -> "Honor 400 Lite"),
+     * and normalizes spacing & display casing.
+     */
+    fun normalizeCatalogModelLabel(raw: String): String {
+        if (raw.isBlank()) return ""
+        var text = raw.trim()
+        for ((regex, replacement) in CHINESE_BRAND_RULES) {
+            if (regex.containsMatchIn(text)) {
+                text = regex.replace(text, replacement)
+            }
+        }
+        for ((regex, replacement) in CHINESE_GLASS_TERM_RULES) {
+            if (regex.containsMatchIn(text)) {
+                text = regex.replace(text, replacement)
+            }
+        }
+        // Strip any remaining untranslated CJK characters so raw Chinese never leaks into UI chips
+        if (CJK_RESIDUE_REGEX.containsMatchIn(text)) {
+            text = CJK_RESIDUE_REGEX.replace(text, " ")
+        }
+        text = EMPTY_PARENS_REGEX.replace(text, " ")
+        // Fix common OCR typos like "4001ite" -> "400 LITE" and merged tokens like "200LITE" -> "200 LITE"
+        text = OCR_1ITE_REGEX.replace(text, "$1 LITE")
+        text = OCR_MERGED_TIER_AFTER_DIGIT_REGEX.replace(text, "$1 $2")
+        text = BRAND_MERGED_MODEL_REGEX.replace(text, "$1 $2")
+        text = normalizeBrandTypos(text)
+        text = MULTI_SPACE_REGEX.replace(text, " ")
+            .trim()
+            .trim('-', '•', '*', ':', '.', '/', '|')
+            .trim()
+        if (text.isEmpty()) return ""
+        return formatDisplayModel(text)
+    }
+
+    /**
+     * Produces a strict normalized comparison key for mold-membership checks and deduplication.
+     * "荣耀200LITE", "HONOR 200 LITE", "Honor 200 Lite 5G", and "Honor 200 Lite (Flat)"
+     * all resolve to "honor200lite".
+     */
+    fun normalizeModelKeyForMatch(raw: String): String {
+        if (raw.isBlank()) return ""
+        val translated = normalizeCatalogModelLabel(raw)
+        val withoutParens = PAREN_SPEC_TAG_REGEX.replace(translated, " ")
+        val noFillers = stripFillerWords(withoutParens).ifEmpty { withoutParens }
+        val noSuffix = stripNetworkAndEditionSuffixes(noFillers).ifEmpty { noFillers }
+        return normalizeAlphanumeric(noSuffix)
+    }
+
+    /**
+     * Tier/Screen Conflict Guard:
+     * Prevents pairing a flat/budget model (Lite, Play, Smart, C, A, E) with a curved flagship
+     * (Pro, Pro+, Ultra, Edge, Curved) unless they are explicitly verified twins in model_aliases.json.
+     */
+    fun hasTierOrScreenConflict(searchedModel: String, candidateModel: String): Boolean {
+        val searchedClean = normalizeCatalogModelLabel(searchedModel)
+        val candidateClean = normalizeCatalogModelLabel(candidateModel)
+        if (searchedClean.isBlank() || candidateClean.isBlank()) return false
+
+        val searchedFlat = FLAT_BUDGET_TIER_REGEX.containsMatchIn(searchedClean) &&
+            !CURVED_FLAGSHIP_TIER_REGEX.containsMatchIn(searchedClean)
+        val candidateCurvedFlagship = CURVED_FLAGSHIP_TIER_REGEX.containsMatchIn(candidateClean)
+        if (searchedFlat && candidateCurvedFlagship) return true
+
+        val searchedCurvedFlagship = CURVED_FLAGSHIP_TIER_REGEX.containsMatchIn(searchedClean) &&
+            !FLAT_BUDGET_TIER_REGEX.containsMatchIn(searchedClean)
+        val candidateFlat = FLAT_BUDGET_TIER_REGEX.containsMatchIn(candidateClean) &&
+            !CURVED_FLAGSHIP_TIER_REGEX.containsMatchIn(candidateClean)
+        if (searchedCurvedFlagship && candidateFlat) return true
+
+        return false
+    }
+
+    /**
+     * Returns true if two models are explicitly listed together in the verified model_aliases.json database.
+     */
+    fun areVerifiedTwins(modelA: String, modelB: String): Boolean {
+        val keyA = normalizeModelKeyForMatch(modelA)
+        val keyB = normalizeModelKeyForMatch(modelB)
+        if (keyA.isEmpty() || keyB.isEmpty()) return false
+        if (keyA == keyB) return true
+        val twins = getAliasGroupModels(modelA, limit = 24)
+        return twins.any { normalizeModelKeyForMatch(it) == keyB }
+    }
+
+    /**
      * Full Stage 0 normalization returning both corrected query and suffix-stripped core query.
      */
     fun normalizeQueryForAi(rawQuery: String): NormalizedQueryResult {
@@ -249,12 +395,13 @@ object SmartQueryEngine {
         if (original.isEmpty()) {
             return NormalizedQueryResult("", "", "", false)
         }
-        val basicOriginal = normalizeRawBasic(original)
+        val translated = normalizeCatalogModelLabel(original).ifEmpty { original }
+        val basicOriginal = normalizeRawBasic(translated)
         val typoFixed = normalizeBrandTypos(basicOriginal)
         val noFillers = stripFillerWords(typoFixed).ifEmpty { typoFixed }
         val core = stripNetworkAndEditionSuffixes(noFillers).ifEmpty { noFillers }
 
-        val origAlpha = normalizeAlphanumeric(basicOriginal)
+        val origAlpha = normalizeAlphanumeric(normalizeRawBasic(original))
         val fixedAlpha = normalizeAlphanumeric(typoFixed)
         val wasTypoCorrected = origAlpha.isNotEmpty() && origAlpha != fixedAlpha
 
@@ -562,8 +709,11 @@ object SmartQueryEngine {
 
         val scored = ArrayList<Pair<String, Double>>()
         for (candidate in pool) {
-            val cleanCand = candidate.trim()
+            val cleanCand = normalizeCatalogModelLabel(candidate)
             if (cleanCand.length < 3) continue
+            if (hasTierOrScreenConflict(target, cleanCand) && !areVerifiedTwins(target, cleanCand)) {
+                continue
+            }
             val baseScore = fuzzyScore(target, cleanCand)
             val candLower = cleanCand.lowercase(Locale.ROOT)
             val tokenOverlap = if (targetTokens.isNotEmpty()) {
@@ -572,17 +722,17 @@ object SmartQueryEngine {
                 0.0
             }
             val combined = (baseScore * 0.65) + (tokenOverlap * 0.35)
-            if (combined >= 0.42) {
-                scored.add(formatDisplayModel(cleanCand) to combined)
+            if (combined >= 0.45) {
+                scored.add(cleanCand to combined)
             }
         }
 
         val seen = HashSet<String>()
-        val targetAlpha = normalizeAlphanumeric(target)
+        val targetAlpha = normalizeModelKeyForMatch(target)
         return scored
             .sortedByDescending { it.second }
             .mapNotNull { (model, _) ->
-                val alpha = normalizeAlphanumeric(model)
+                val alpha = normalizeModelKeyForMatch(model)
                 if (alpha.isEmpty() || alpha == targetAlpha || !seen.add(alpha)) null else model
             }
             .take(limit)
@@ -590,17 +740,19 @@ object SmartQueryEngine {
 
     fun formatDisplayModel(raw: String): String {
         return MULTI_SPACE_REGEX.replace(raw.trim(), " ").split(" ").joinToString(" ") { word ->
-            when (word.lowercase(Locale.ROOT)) {
-                "iqoo" -> "iQOO"
-                "iphone" -> "iPhone"
-                "oneplus" -> "OnePlus"
-                "cmf" -> "CMF"
-                "poco" -> "POCO"
-                "oppo" -> "OPPO"
-                "hmd" -> "HMD"
-                "fe", "se", "gt", "ce", "xr", "xs", "xl", "nfc", "lte" -> word.uppercase(Locale.ROOT)
-                "5g", "4g" -> word.uppercase(Locale.ROOT)
-                else -> word.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.ROOT) else it.toString() }
+            when {
+                word.equals("iqoo", ignoreCase = true) -> "iQOO"
+                word.equals("iphone", ignoreCase = true) -> "iPhone"
+                word.equals("oneplus", ignoreCase = true) -> "OnePlus"
+                word.equals("cmf", ignoreCase = true) -> "CMF"
+                word.equals("poco", ignoreCase = true) -> "POCO"
+                word.equals("oppo", ignoreCase = true) -> "OPPO"
+                word.equals("hmd", ignoreCase = true) -> "HMD"
+                word.equals("zte", ignoreCase = true) -> "ZTE"
+                word.lowercase(Locale.ROOT) in setOf("fe", "se", "gt", "ce", "xr", "xs", "xl", "nfc", "lte", "5g", "4g") ->
+                    word.uppercase(Locale.ROOT)
+                UPPERCASE_MODEL_CODE_TOKEN_REGEX.matches(word) -> word.uppercase(Locale.ROOT)
+                else -> word.lowercase(Locale.ROOT).replaceFirstChar { it.titlecase(Locale.ROOT) }
             }
         }
     }

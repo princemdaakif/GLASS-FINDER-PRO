@@ -92,8 +92,8 @@ class AiResponseViewModel(application: Application) : AndroidViewModel(applicati
         if (!bypassCache) {
             val existing = _uiState.value
             if (existing is AiResponseUiState.Success &&
-                SmartQueryEngine.normalizeAlphanumeric(existing.response.query) ==
-                SmartQueryEngine.normalizeAlphanumeric(q)
+                SmartQueryEngine.normalizeModelKeyForMatch(existing.response.query) ==
+                SmartQueryEngine.normalizeModelKeyForMatch(q)
             ) {
                 return
             }

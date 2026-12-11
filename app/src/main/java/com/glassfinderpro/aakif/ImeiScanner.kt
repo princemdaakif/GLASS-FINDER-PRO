@@ -366,6 +366,7 @@ fun ImeiCameraScanner(
                                     ViewGroup.LayoutParams.MATCH_PARENT
                                 )
                                 implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                                scaleType = PreviewView.ScaleType.FILL_CENTER
                             }
 
                             val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
@@ -477,10 +478,16 @@ fun ImeiCameraScanner(
                                         }
                                     }
 
-                                    val cameraSelector = if (isFrontCamera) {
+                                    val preferredSelector = if (isFrontCamera) {
                                         CameraSelector.DEFAULT_FRONT_CAMERA
                                     } else {
                                         CameraSelector.DEFAULT_BACK_CAMERA
+                                    }
+                                    val cameraSelector = when {
+                                        cameraProvider.hasCamera(preferredSelector) -> preferredSelector
+                                        cameraProvider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) -> CameraSelector.DEFAULT_BACK_CAMERA
+                                        cameraProvider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) -> CameraSelector.DEFAULT_FRONT_CAMERA
+                                        else -> preferredSelector
                                     }
 
                                     cameraProvider.unbindAll()
@@ -1054,7 +1061,7 @@ private fun ScannerCameraTile(
 }
 
 /**
- * Neo-Brutalist Dialog for typing IMEI manually.
+ * Theme-aware Material 3 Dialog for typing a 15-digit IMEI manually with live Luhn validation.
  */
 @Composable
 fun ManualImeiInputDialog(
@@ -1064,83 +1071,138 @@ fun ManualImeiInputDialog(
     var imeiInput by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     val haptic = LocalHapticFeedback.current
-    val colors = NeoTheme.colors
+    val scheme = MaterialTheme.colorScheme
+    val isLuhnValid = remember(imeiInput) { imeiInput.length == 15 && isValidImei(imeiInput) }
 
-    NeoDialogContainer(
-        onDismissRequest = onDismiss,
-        title = "Enter 15-Digit IMEI",
-        badgeText = "MANUAL ENTRY",
-        icon = Icons.Default.Dialpad
-    ) {
-        Text(
-            text = "Enter the 15-digit IMEI number printed on the device box or phone settings (*#06#):",
-            style = NeoTextStyles.Subtitle,
-            color = colors.textSecondary
-        )
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        NeoTextField(
-            value = imeiInput,
-            onValueChange = { newText ->
-                val digits = newText.filter { it.isDigit() }
-                if (digits.length <= 15) {
-                    imeiInput = digits
-                    errorMessage = null
-                }
-            },
-            label = "IMEI Number",
-            placeholder = "354021960432431",
-            isError = errorMessage != null,
-            supportingText = errorMessage ?: "${imeiInput.length} / 15 DIGITS",
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Number,
-                imeAction = ImeAction.Done
-            ),
-            keyboardActions = KeyboardActions(
-                onDone = {
-                    if (isValidImei(imeiInput)) {
-                        onSubmitImei(imeiInput)
-                    } else {
-                        errorMessage = "Invalid IMEI, try again"
-                    }
-                }
-            )
-        )
-
-        Spacer(modifier = Modifier.height(10.dp))
-        NeoProgressSegments(
-            totalSegments = 5,
-            filledSegments = (imeiInput.length / 3).coerceIn(0, 5),
-            segmentHeight = 8.dp
-        )
-
-        Spacer(modifier = Modifier.height(18.dp))
-
-        Row(
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            shape = RoundedCornerShape(24.dp),
+            color = scheme.surfaceContainerHigh,
+            border = androidx.compose.foundation.BorderStroke(1.dp, scheme.outlineVariant),
+            tonalElevation = 0.dp
         ) {
-            NeoSecondaryButton(
-                text = "Cancel",
-                onClick = onDismiss,
-                backgroundColor = colors.secondaryCard,
-                modifier = Modifier.weight(1f)
-            )
-            NeoPrimaryButton(
-                text = "Verify",
-                showChevron = true,
-                onClick = {
-                    if (isValidImei(imeiInput)) {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onSubmitImei(imeiInput)
-                    } else {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        errorMessage = "Invalid IMEI, try again"
+            Column(
+                modifier = Modifier.padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = scheme.primaryContainer,
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Dialpad,
+                                contentDescription = null,
+                                tint = scheme.onPrimaryContainer,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
-                },
-                modifier = Modifier.weight(1f)
-            )
+                    Column {
+                        Text(
+                            text = "Enter 15-Digit IMEI",
+                            style = NeoTextStyles.CardTitle.copy(fontSize = 17.sp),
+                            color = scheme.onSurface
+                        )
+                        Text(
+                            text = "Dial *#06# or check the device box",
+                            style = NeoTextStyles.Body.copy(fontSize = 12.sp),
+                            color = scheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                NeoTextField(
+                    value = imeiInput,
+                    onValueChange = { newText ->
+                        val digits = newText.filter { it.isDigit() }
+                        if (digits.length <= 15) {
+                            imeiInput = digits
+                            errorMessage = null
+                        }
+                    },
+                    label = "IMEI Number",
+                    placeholder = "354021960432431",
+                    isError = errorMessage != null || (imeiInput.length == 15 && !isLuhnValid),
+                    supportingText = when {
+                        errorMessage != null -> errorMessage
+                        isLuhnValid -> "15 / 15 DIGITS • LUHN CHECK OK"
+                        imeiInput.length == 15 -> "15 / 15 DIGITS • INVALID LUHN CHECKSUM"
+                        else -> "${imeiInput.length} / 15 DIGITS"
+                    },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            if (isValidImei(imeiInput)) {
+                                onSubmitImei(imeiInput)
+                            } else {
+                                errorMessage = "Invalid IMEI Luhn checksum, try again"
+                            }
+                        }
+                    )
+                )
+
+                NeoProgressSegments(
+                    totalSegments = 5,
+                    filledSegments = (imeiInput.length / 3).coerceIn(0, 5),
+                    segmentHeight = 8.dp
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        shape = RoundedCornerShape(12.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, scheme.outlineVariant),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Text(
+                            text = "Cancel",
+                            style = NeoTextStyles.Button.copy(fontSize = 13.5.sp),
+                            color = scheme.onSurface
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            if (isValidImei(imeiInput)) {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onSubmitImei(imeiInput)
+                            } else {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                errorMessage = "Invalid IMEI Luhn checksum, try again"
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = scheme.primary,
+                            contentColor = scheme.onPrimary
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Text(
+                            text = "Verify",
+                            style = NeoTextStyles.Button.copy(fontSize = 13.5.sp)
+                        )
+                    }
+                }
+            }
         }
     }
 }

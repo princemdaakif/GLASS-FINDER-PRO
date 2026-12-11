@@ -1,7 +1,15 @@
 package com.glassfinderpro.aakif
 
+import android.Manifest
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -12,6 +20,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,6 +36,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -36,78 +47,216 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.glassfinderpro.aakif.ui.*
 import com.glassfinderpro.aakif.ui.theme.AccentAmber
 import com.glassfinderpro.aakif.ui.theme.AccentEmerald
+import com.glassfinderpro.aakif.ui.theme.NeoDimens
 import com.glassfinderpro.aakif.ui.theme.NeoTextStyles
 import com.glassfinderpro.aakif.ui.theme.NeoTheme
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
-import java.io.File
 
 /**
- * Professional Material 3 in-app auto-updater dialog with:
- * - Sanitized GitHub commit changelog (no SHA-256 hash clutter)
- * - Android 8+ "Install unknown apps" permission check BEFORE downloading with ON_RESUME auto-start
- * - Live segmented APK download progress bar
- * - Immediate automatic installation at 100% download via PackageInstaller.Session (no second tap)
- * - Guided recovery UI for signature conflicts (Open Backup Settings + Uninstall Old Build)
+ * Sleek, non-intrusive top status pill displayed on the main screen whenever a background
+ * update is downloading or installing (e.g. "Downloading v3.6.12 • 48%" -> "Installing update...").
+ * Tapping opens the full UpdateDialog without interrupting the background download.
+ */
+@Composable
+fun BackgroundUpdateStatusBanner(
+    visible: Boolean,
+    release: AppReleaseInfo?,
+    downloadState: UpdateDownloadState,
+    installState: InstallState,
+    onExpandClick: () -> Unit,
+    onCancelClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = NeoTheme.colors
+    val versionLabel = release?.versionName ?: BuildConfig.VERSION_NAME
+
+    val (headline, progressFraction, isIndeterminate, isError) = when {
+        installState is InstallState.Installing -> {
+            QuadState("Installing v$versionLabel automatically...", null, true, false)
+        }
+        installState is InstallState.PendingUserConfirmation -> {
+            QuadState("Confirm system prompt for v$versionLabel", null, true, false)
+        }
+        installState is InstallState.SignatureConflict -> {
+            QuadState("Update needs one-time signature fix • Tap", null, false, true)
+        }
+        installState is InstallState.Failed -> {
+            QuadState("Update install paused • Tap to retry", null, false, true)
+        }
+        downloadState is UpdateDownloadState.Downloading -> {
+            val pct = (downloadState.progress * 100f).toInt().coerceIn(0, 100)
+            val text = if (downloadState.totalBytes > 0L) {
+                "Downloading v$versionLabel • $pct%"
+            } else {
+                "Downloading v$versionLabel..."
+            }
+            QuadState(text, downloadState.progress, downloadState.totalBytes <= 0L, false)
+        }
+        downloadState is UpdateDownloadState.Error -> {
+            QuadState("Update download failed • Tap to retry", null, false, true)
+        }
+        else -> QuadState("", null, false, false)
+    }
+
+    AnimatedVisibility(
+        visible = visible && headline.isNotBlank(),
+        enter = expandVertically() + fadeIn(),
+        exit = shrinkVertically() + fadeOut(),
+        modifier = modifier
+    ) {
+        Surface(
+            onClick = onExpandClick,
+            shape = RoundedCornerShape(12.dp),
+            color = if (isError) colors.error.copy(alpha = 0.14f) else colors.accentContainer,
+            border = BorderStroke(
+                1.dp,
+                if (isError) colors.error.copy(alpha = 0.45f) else colors.accent.copy(alpha = 0.4f)
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = NeoDimens.ScreenPadding, vertical = 6.dp)
+                .testTag("background_update_status_banner")
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (isError) {
+                        Icon(
+                            imageVector = Icons.Default.WarningAmber,
+                            contentDescription = "Update status warning",
+                            tint = colors.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    } else {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = colors.accent
+                        )
+                    }
+                    Text(
+                        text = headline,
+                        style = NeoTextStyles.MonoSmall.copy(
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = if (isError) colors.error else colors.onAccentContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (downloadState is UpdateDownloadState.Downloading) {
+                        NeoIconButton(
+                            icon = Icons.Default.Close,
+                            contentDescription = "Cancel background download",
+                            onClick = onCancelClick,
+                            size = 28.dp,
+                            iconSize = 15.dp,
+                            modifier = Modifier.testTag("background_update_cancel_button")
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.ChevronRight,
+                            contentDescription = "Open update details",
+                            tint = if (isError) colors.error else colors.onAccentContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                if (progressFraction != null || isIndeterminate) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    if (isIndeterminate) {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(4.dp)),
+                            color = colors.accent,
+                            trackColor = colors.border
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            progress = { (progressFraction ?: 0f).coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(4.dp)),
+                            color = colors.accent,
+                            trackColor = colors.border
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class QuadState(
+    val headline: String,
+    val progress: Float?,
+    val isIndeterminate: Boolean,
+    val isError: Boolean
+)
+
+/**
+ * Professional Material 3 in-app auto-updater dialog backed by AppUpdateManager's
+ * application-scoped singleton CoroutineScope:
+ * - Minimizing or dismissing the dialog NEVER cancels an active background download or install.
+ * - One-click Update Now checks "Install unknown apps" permission, auto-resumes on ON_RESUME,
+ *   downloads via dual-endpoint GitHub asset streaming with PK magic validation, and immediately
+ *   commits via PackageInstaller.Session (silent on supported Android 12+ updates).
  */
 @Composable
 fun AppUpdateDialog(
     release: AppReleaseInfo,
     onDismiss: () -> Unit,
     showSnackbar: (String) -> Unit,
+    onMinimizeToBackground: (() -> Unit)? = null,
     onOpenBackupSettings: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val colors = NeoTheme.colors
 
-    val installState by AppUpdateManager.installState.collectAsStateWithLifecycle()
+    val activeRelease by AppUpdateManager.activeRelease.collectAsStateWithLifecycle()
+    val rawDownloadState by AppUpdateManager.downloadState.collectAsStateWithLifecycle()
+    val rawInstallState by AppUpdateManager.installState.collectAsStateWithLifecycle()
 
-    var downloadState by remember { mutableStateOf<UpdateDownloadState>(UpdateDownloadState.Idle) }
-    var downloadJob by remember { mutableStateOf<Job?>(null) }
-    var installJob by remember { mutableStateOf<Job?>(null) }
-    var downloadedApkFile by remember { mutableStateOf<File?>(null) }
+    // Scope visible progress to this release (or active release if same version)
+    val isForThisRelease = activeRelease == null || activeRelease?.versionName == release.versionName
+    val downloadState = if (isForThisRelease) rawDownloadState else UpdateDownloadState.Idle
+    val installState = if (isForThisRelease) rawInstallState else InstallState.Idle
+
     var waitingForInstallPermission by remember { mutableStateOf(false) }
     var permissionDeniedHint by remember { mutableStateOf(false) }
 
-    // Ensure clean install state when opening/closing the dialog for a release
-    DisposableEffect(release.versionName) {
-        AppUpdateManager.resetInstallState()
-        onDispose {
-            downloadJob?.cancel()
-            installJob?.cancel()
-            AppUpdateManager.resetInstallState()
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        // Non-blocking: download & install continue regardless of notification permission
+    }
+
+    fun maybeRequestPostNotifications() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !AppUpdateManager.canPostNotifications(context)
+        ) {
+            try {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } catch (_: Exception) {}
         }
     }
 
-    fun startAutomaticInstall(apkFile: File) {
-        installJob?.cancel()
-        installJob = scope.launch {
-            AppUpdateManager.installApkAutomatically(
-                context = context,
-                apkFile = apkFile,
-                versionName = release.versionName
-            )
-        }
-    }
-
-    fun startDownloadAndAutoInstall() {
-        downloadJob?.cancel()
-        installJob?.cancel()
+    fun startBackgroundDownloadAndAutoInstall() {
         permissionDeniedHint = false
-        AppUpdateManager.resetInstallState()
-
-        downloadJob = scope.launch {
-            val res = AppUpdateManager.downloadApk(context, release) { st ->
-                downloadState = st
-            }
-            res.onSuccess { file ->
-                downloadedApkFile = file
-                startAutomaticInstall(file)
-            }
-        }
+        AppUpdateManager.startBackgroundDownloadAndInstall(
+            context = context,
+            release = release,
+            minimized = false
+        )
     }
 
     fun resumeAfterPermissionSettings() {
@@ -115,12 +264,7 @@ fun AppUpdateDialog(
         waitingForInstallPermission = false
         if (AppUpdateManager.canInstallUnknownApps(context)) {
             permissionDeniedHint = false
-            val existingFile = downloadedApkFile
-            if (existingFile != null && existingFile.exists() && existingFile.length() > 0L) {
-                startAutomaticInstall(existingFile)
-            } else {
-                startDownloadAndAutoInstall()
-            }
+            AppUpdateManager.retryInstallOrDownload(context, release)
         } else {
             permissionDeniedHint = true
         }
@@ -132,7 +276,7 @@ fun AppUpdateDialog(
         resumeAfterPermissionSettings()
     }
 
-    // Automatically resume downloading/installing when the user returns from Android Settings
+    // Automatically begin downloading & installing on ON_RESUME once permission is granted
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME && waitingForInstallPermission) {
@@ -147,13 +291,10 @@ fun AppUpdateDialog(
 
     fun requestPermissionThenStartUpdate() {
         if (AppUpdateManager.canInstallUnknownApps(context)) {
-            val existingFile = downloadedApkFile
-            if (existingFile != null && existingFile.exists() && existingFile.length() > 0L &&
-                (installState is InstallState.Failed || installState is InstallState.PendingUserConfirmation)
-            ) {
-                startAutomaticInstall(existingFile)
+            if (installState is InstallState.Failed || installState is InstallState.PendingUserConfirmation) {
+                AppUpdateManager.retryInstallOrDownload(context, release)
             } else {
-                startDownloadAndAutoInstall()
+                startBackgroundDownloadAndAutoInstall()
             }
         } else {
             permissionDeniedHint = false
@@ -176,14 +317,29 @@ fun AppUpdateDialog(
         AppUpdateManager.sanitizeReleaseChangelog(release.changelog)
     }
 
+    fun handleMinimize() {
+        maybeRequestPostNotifications()
+        AppUpdateManager.minimizeToBackground()
+        if (onMinimizeToBackground != null) {
+            onMinimizeToBackground()
+        } else {
+            onDismiss()
+        }
+        showSnackbar("Updating Glass Finder v${release.versionName} in background...")
+    }
+
     NeoDialogContainer(
         onDismissRequest = {
-            if (!isBusy) onDismiss()
+            if (isBusy) {
+                handleMinimize()
+            } else {
+                onDismiss()
+            }
         },
         title = "New Update Available",
         badgeText = "v${BuildConfig.VERSION_NAME} → v${release.versionName}",
         icon = Icons.Default.SystemUpdate,
-        dismissOnBackPress = !isBusy,
+        dismissOnBackPress = true,
         dismissOnClickOutside = !isBusy
     ) {
         Row(
@@ -249,7 +405,7 @@ fun AppUpdateDialog(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "Allow 'Install unknown apps' for Glass Finder in Android Settings, then tap Update Now to download and install automatically.",
+                        text = "Allow 'Install unknown apps' for Glass Finder in Android Settings — download & install will start automatically when you return.",
                         style = NeoTextStyles.Subtitle.copy(fontSize = 12.sp, lineHeight = 17.sp),
                         color = colors.textPrimary
                     )
@@ -257,7 +413,7 @@ fun AppUpdateDialog(
             }
         }
 
-        // Download progress / download error area (shown while downloading or failed before install)
+        // Download progress / download error area
         when (val st = downloadState) {
             is UpdateDownloadState.Downloading -> {
                 val pct = (st.progress * 100f).toInt().coerceIn(0, 100)
@@ -474,9 +630,21 @@ fun AppUpdateDialog(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // Action buttons driven by combined download + PackageInstaller state
+        // Action buttons driven by application-scoped download + PackageInstaller state
         when {
             isDownloading -> {
+                NeoPrimaryButton(
+                    text = "Minimize to Background",
+                    leadingIcon = Icons.Default.OpenInNewOff,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        handleMinimize()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("minimize_update_download_button")
+                )
+                Spacer(modifier = Modifier.height(10.dp))
                 NeoSecondaryButton(
                     text = "Cancel Download",
                     leadingIcon = Icons.Default.Close,
@@ -484,8 +652,7 @@ fun AppUpdateDialog(
                     textColor = Color.White,
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        downloadJob?.cancel()
-                        downloadState = UpdateDownloadState.Idle
+                        AppUpdateManager.cancelActiveUpdate(context)
                         showSnackbar("Update download cancelled")
                     },
                     modifier = Modifier
@@ -494,17 +661,17 @@ fun AppUpdateDialog(
                 )
             }
 
-            installState is InstallState.Installing -> {
-                // Non-interactive status footer while PackageInstaller session streams & commits
-                NeoSecondaryButton(
-                    text = "Installing v${release.versionName}...",
-                    leadingIcon = Icons.Default.InstallMobile,
-                    backgroundColor = colors.secondaryCard,
-                    textColor = colors.textSecondary,
-                    onClick = {},
+            isInstalling -> {
+                NeoPrimaryButton(
+                    text = "Minimize to Background",
+                    leadingIcon = Icons.Default.OpenInNewOff,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        handleMinimize()
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("installing_update_status_button")
+                        .testTag("minimize_installing_update_button")
                 )
             }
 
@@ -514,6 +681,7 @@ fun AppUpdateDialog(
                     leadingIcon = Icons.Default.Check,
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        AppUpdateManager.clearCompletedOrErrorStateIfIdle()
                         onDismiss()
                     },
                     modifier = Modifier
@@ -559,6 +727,7 @@ fun AppUpdateDialog(
                     text = "Later",
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        AppUpdateManager.clearCompletedOrErrorStateIfIdle()
                         onDismiss()
                     },
                     backgroundColor = colors.secondaryCard,
@@ -577,6 +746,7 @@ fun AppUpdateDialog(
                         text = "Later",
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            AppUpdateManager.clearCompletedOrErrorStateIfIdle()
                             onDismiss()
                         },
                         backgroundColor = colors.secondaryCard,
@@ -621,6 +791,7 @@ fun AppUpdateDialog(
                     text = "Later",
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        AppUpdateManager.clearCompletedOrErrorStateIfIdle()
                         onDismiss()
                     },
                     backgroundColor = colors.secondaryCard,

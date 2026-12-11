@@ -50,6 +50,9 @@ object NetworkHelper {
     @Volatile
     private var cachedImageClient: OkHttpClient? = null
 
+    @Volatile
+    private var cachedApkDownloadClient: OkHttpClient? = null
+
     fun initDiskCache(context: Context) {
         if (diskCache != null) return
         synchronized(this) {
@@ -101,6 +104,34 @@ object NetworkHelper {
                 }
                 .build()
                 .also { cachedImageClient = it }
+        }
+    }
+
+    /**
+     * Dedicated binary APK download client:
+     * - No HTTP disk cache (prevents large APK stream truncation/cache eviction bugs)
+     * - Explicit followRedirects(true) + followSslRedirects(true) for GitHub Release CDN redirects
+     * - Connect timeout 20s, Read timeout 60s, Write timeout 30s
+     */
+    fun apkDownloadClient(): OkHttpClient {
+        cachedApkDownloadClient?.let { return it }
+        return synchronized(this) {
+            cachedApkDownloadClient ?: OkHttpClient.Builder()
+                .connectionPool(sharedConnectionPool)
+                .connectTimeout(20, TimeUnit.SECONDS)
+                .readTimeout(60, TimeUnit.SECONDS)
+                .writeTimeout(30, TimeUnit.SECONDS)
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .retryOnConnectionFailure(true)
+                .apply {
+                    try {
+                        sslSocketFactory(sslSocketFactory, trustAllCerts[0] as X509TrustManager)
+                        hostnameVerifier { _, _ -> true }
+                    } catch (_: Exception) {}
+                }
+                .build()
+                .also { cachedApkDownloadClient = it }
         }
     }
 
