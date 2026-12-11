@@ -28,18 +28,18 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           fetch-depth: 0
 
-      - name: Set up JDK 17 (Temurin)
-        uses: actions/setup-java@v4
+      - name: Set up JDK 21 (Temurin)
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
 
       - name: Set up Gradle & cache dependencies
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
         with:
           cache-read-only: false
 
@@ -88,6 +88,7 @@ jobs:
       - name: Build Signed Release APK
         if: steps.signing.outputs.has_keystore == 'true'
         env:
+          GRADLE_OPTS: "-Djava.awt.headless=true"
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -97,10 +98,13 @@ jobs:
           ./gradlew assembleRelease \
             -PversionName="${{ steps.version.outputs.full_ver }}" \
             -PversionCode="${{ steps.version.outputs.version_code }}" \
+            --stacktrace \
             --no-daemon
 
       - name: Build Debug APK Fallback
         if: steps.signing.outputs.has_keystore != 'true'
+        env:
+          GRADLE_OPTS: "-Djava.awt.headless=true"
         run: |
           if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
             base64 -d debug.keystore.base64 > debug.keystore
@@ -109,6 +113,7 @@ jobs:
           ./gradlew assembleDebug \
             -PversionName="${{ steps.version.outputs.full_ver }}" \
             -PversionCode="${{ steps.version.outputs.version_code }}" \
+            --stacktrace \
             --no-daemon
 
       - name: Package APK & compute SHA-256 checksum
@@ -167,7 +172,7 @@ jobs:
           cat CHANGELOG.md
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.version.outputs.tag_name }}
           name: Glass Finder v${{ steps.version.outputs.full_ver }}
