@@ -108,6 +108,15 @@ private fun formatUnifiedLatencyBadge(latencyMs: Long, fromCache: Boolean): Stri
     return if (seconds < 0.1) "${latencyMs}ms" else String.format(Locale.US, "%.1fs", seconds)
 }
 
+private fun shouldShowFallbackBanner(resolution: SearchResolutionInfo?): Boolean {
+    if (resolution == null) return false
+    val reason = resolution.fallbackReason?.trim().orEmpty()
+    if (reason.isEmpty() || reason.contains("exact", ignoreCase = true)) return false
+    val origNorm = SmartQueryEngine.normalizeAlphanumeric(resolution.originalQuery)
+    val matchedNorm = SmartQueryEngine.normalizeAlphanumeric(resolution.matchedQuery)
+    return matchedNorm.isNotEmpty() && matchedNorm != origNorm
+}
+
 /**
  * Complete Unified Single-Search Screen ("One Search For All") for Glass Finder by AAKIF.
  *
@@ -320,9 +329,7 @@ fun UnifiedSearchScreen(
     ) {
         var count = 1 // Section 2 header
         if (uiState.meiboCategories.isNotEmpty()) count += 1
-        val hasBanner = uiState.meiboResolution?.let {
-            !it.fallbackReason.isNullOrBlank() || it.aliasSuggestions.isNotEmpty()
-        } == true
+        val hasBanner = shouldShowFallbackBanner(uiState.meiboResolution)
         if (hasBanner && uiState.meiboProducts.isNotEmpty()) count += 1
         count += when {
             uiState.isMeiboLoading && uiState.meiboProducts.isEmpty() -> 2
@@ -686,15 +693,13 @@ fun UnifiedSearchScreen(
                             }
                         }
 
-                        if (uiState.meiboProducts.isNotEmpty()) {
+                        if (uiState.meiboProducts.isNotEmpty() && shouldShowFallbackBanner(uiState.meiboResolution)) {
                             uiState.meiboResolution?.let { res ->
-                                if (!res.fallbackReason.isNullOrBlank() || res.aliasSuggestions.isNotEmpty()) {
-                                    item(key = "section_2_meibo_fallback", contentType = "fallback_banner") {
-                                        NeoFallbackMatchBanner(
-                                            resolution = res,
-                                            onQueryChipClick = onSearchQuery
-                                        )
-                                    }
+                                item(key = "section_2_meibo_fallback", contentType = "fallback_banner") {
+                                    NeoFallbackMatchBanner(
+                                        resolution = res,
+                                        onQueryChipClick = onSearchQuery
+                                    )
                                 }
                             }
                         }
@@ -781,15 +786,13 @@ fun UnifiedSearchScreen(
                                 )
                             }
 
-                            if (uiState.neMinuteItems.isNotEmpty()) {
+                            if (uiState.neMinuteItems.isNotEmpty() && shouldShowFallbackBanner(uiState.neMinuteResolution)) {
                                 uiState.neMinuteResolution?.let { res ->
-                                    if (!res.fallbackReason.isNullOrBlank() || res.aliasSuggestions.isNotEmpty()) {
-                                        item(key = "section_3_neminute_fallback", contentType = "fallback_banner") {
-                                            NeoFallbackMatchBanner(
-                                                resolution = res,
-                                                onQueryChipClick = onSearchQuery
-                                            )
-                                        }
+                                    item(key = "section_3_neminute_fallback", contentType = "fallback_banner") {
+                                        NeoFallbackMatchBanner(
+                                            resolution = res,
+                                            onQueryChipClick = onSearchQuery
+                                        )
                                     }
                                 }
                             }
@@ -886,8 +889,9 @@ fun UnifiedSearchScreen(
 }
 
 /**
- * Horizontal scrollable jump bar allowing 1-tap smooth scroll to:
- *   1. AI Response (N) | 2. Meibo API (N) | 3. NE-Minute API (N)
+ * Full-width 3-column equal-weight jump bar allowing 1-tap smooth scroll to:
+ *   AI (N) | Meibo (N) | NE-Minute (N)
+ * Never clips or overflows on compact portrait screens.
  */
 @Composable
 private fun QuickSectionJumpBar(
@@ -905,44 +909,46 @@ private fun QuickSectionJumpBar(
     modifier: Modifier = Modifier
 ) {
     val colors = NeoTheme.colors
-    LazyRow(
-        modifier = modifier.testTag("quick_section_jump_bar"),
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("quick_section_jump_bar"),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (showAiPill) {
-            item(key = "jump_ai") {
-                SectionJumpPill(
-                    label = if (isAiLoading) "1. AI Response (…)" else "1. AI Response ($aiCount)",
-                    icon = Icons.Default.AutoAwesome,
-                    isLoading = isAiLoading,
-                    accentColor = colors.accent,
-                    onClick = onJumpAi,
-                    modifier = Modifier.testTag("jump_pill_ai")
-                )
-            }
-        }
-        item(key = "jump_meibo") {
             SectionJumpPill(
-                label = if (isMeiboLoading && meiboCount == 0) "2. Meibo API (…)" else "2. Meibo API ($meiboCount)",
-                icon = Icons.Default.Layers,
-                isLoading = isMeiboLoading && meiboCount == 0,
+                label = if (isAiLoading) "AI (…)" else "AI ($aiCount)",
+                icon = Icons.Default.AutoAwesome,
+                isLoading = isAiLoading,
                 accentColor = colors.accent,
-                onClick = onJumpMeibo,
-                modifier = Modifier.testTag("jump_pill_meibo")
+                onClick = onJumpAi,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("jump_pill_ai")
             )
         }
+        SectionJumpPill(
+            label = if (isMeiboLoading && meiboCount == 0) "Meibo (…)" else "Meibo ($meiboCount)",
+            icon = Icons.Default.Layers,
+            isLoading = isMeiboLoading && meiboCount == 0,
+            accentColor = colors.accent,
+            onClick = onJumpMeibo,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("jump_pill_meibo")
+        )
         if (showNEMinutePill) {
-            item(key = "jump_neminute") {
-                SectionJumpPill(
-                    label = if (isNEMinuteLoading && neMinuteCount == 0) "3. NE-Minute (…)" else "3. NE-Minute ($neMinuteCount)",
-                    icon = Icons.Default.Speed,
-                    isLoading = isNEMinuteLoading && neMinuteCount == 0,
-                    accentColor = AccentEmerald,
-                    onClick = onJumpNEMinute,
-                    modifier = Modifier.testTag("jump_pill_neminute")
-                )
-            }
+            SectionJumpPill(
+                label = if (isNEMinuteLoading && neMinuteCount == 0) "NE-Minute (…)" else "NE-Minute ($neMinuteCount)",
+                icon = Icons.Default.Speed,
+                isLoading = isNEMinuteLoading && neMinuteCount == 0,
+                accentColor = AccentEmerald,
+                onClick = onJumpNEMinute,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("jump_pill_neminute")
+            )
         }
     }
 }
@@ -965,13 +971,15 @@ private fun SectionJumpPill(
         modifier = modifier.heightIn(min = 38.dp)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)
         ) {
             if (isLoading) {
                 CircularProgressIndicator(
-                    modifier = Modifier.size(13.dp),
+                    modifier = Modifier.size(12.dp),
                     strokeWidth = 1.8.dp,
                     color = accentColor
                 )
@@ -980,17 +988,19 @@ private fun SectionJumpPill(
                     imageVector = icon,
                     contentDescription = null,
                     tint = accentColor,
-                    modifier = Modifier.size(14.dp)
+                    modifier = Modifier.size(13.dp)
                 )
             }
             Text(
                 text = label,
                 style = NeoTextStyles.MonoSmall.copy(
-                    fontSize = 11.5.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Bold
                 ),
                 color = colors.textPrimary,
-                maxLines = 1
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -1135,10 +1145,10 @@ private fun CompactDeviceSpecHeaderCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Tappable zoomable phone photo
+            // Tappable zoomable phone photo (balanced 68x92 dp aspect)
             Box(
                 modifier = Modifier
-                    .size(width = 62.dp, height = 82.dp)
+                    .size(width = 68.dp, height = 92.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(Color.White)
                     .border(1.dp, colors.border, RoundedCornerShape(12.dp))
@@ -1193,7 +1203,7 @@ private fun CompactDeviceSpecHeaderCard(
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 Text(
                     text = displayTitle,
@@ -1207,12 +1217,13 @@ private fun CompactDeviceSpecHeaderCard(
                     overflow = TextOverflow.Ellipsis
                 )
 
+                // 3 crisp inline spec badges: 6.77" | Flat/Curved | Punch-Hole
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     if (spec != null && spec.displayInches > 4.0) {
-                        val inchText = String.format(Locale.US, "%.2f\" Display", spec.displayInches)
+                        val inchText = String.format(Locale.US, "%.2f\"", spec.displayInches)
                             .replace(".00\"", "\"")
                         NeoStickerLabel(
                             text = inchText,
@@ -1223,7 +1234,7 @@ private fun CompactDeviceSpecHeaderCard(
 
                     val edgeColor = if (isCurved) AccentAmber else AccentEmerald
                     NeoStickerLabel(
-                        text = if (isCurved) "Curved Display" else "Flat Display",
+                        text = if (isCurved) "Curved" else "Flat",
                         backgroundColor = edgeColor.copy(alpha = 0.14f),
                         textColor = edgeColor
                     )
@@ -1248,9 +1259,9 @@ private fun CompactDeviceSpecHeaderCard(
         }
 
         if (spec != null && (spec.hasValidDimensions() || spec.screenAreaCm2 > 0.0 || spec.bodyToScreenPct > 0.0)) {
-            Spacer(modifier = Modifier.height(12.dp))
-            NeoDivider()
             Spacer(modifier = Modifier.height(10.dp))
+            NeoDivider()
+            Spacer(modifier = Modifier.height(9.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1258,21 +1269,21 @@ private fun CompactDeviceSpecHeaderCard(
             ) {
                 if (spec.hasValidDimensions()) {
                     SpecMetricCell(
-                        label = "HEIGHT × WIDTH",
+                        label = "DIMENSIONS",
                         value = String.format(Locale.US, "%.1f × %.1f mm", spec.heightMm, spec.widthMm),
                         modifier = Modifier.weight(1.3f)
                     )
                 }
                 if (spec.screenAreaCm2 > 10.0) {
                     SpecMetricCell(
-                        label = "SCREEN AREA",
+                        label = "AREA",
                         value = String.format(Locale.US, "%.1f cm²", spec.screenAreaCm2),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(0.95f)
                     )
                 }
                 if (spec.bodyToScreenPct > 10.0) {
                     SpecMetricCell(
-                        label = "BODY RATIO",
+                        label = "SCREEN RATIO",
                         value = String.format(Locale.US, "%.1f%%", spec.bodyToScreenPct),
                         modifier = Modifier.weight(0.95f)
                     )
@@ -1293,7 +1304,7 @@ private fun SpecMetricCell(
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
             .background(colors.secondaryCard)
-            .padding(horizontal = 8.dp, vertical = 7.dp),
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         Text(
@@ -1310,7 +1321,7 @@ private fun SpecMetricCell(
         Text(
             text = value,
             style = NeoTextStyles.MonoSmall.copy(
-                fontSize = 12.sp,
+                fontSize = 11.5.sp,
                 fontWeight = FontWeight.Bold
             ),
             color = colors.textPrimary,
@@ -1321,12 +1332,11 @@ private fun SpecMetricCell(
 }
 
 /**
- * Clean AI Compatibility Output Card:
- * - Responding AI badge + FREE • UNLIMITED + latency badge
- * - Chip Cloud / Bullet List view toggle
- * - Prominent `★ <MODEL NAME>` accent pill
- * - Spacious Space Grotesk 14.sp SemiBold chip cloud (tap any chip to search it)
- * - 1-tap Copy List / WhatsApp / Share row
+ * Clean Two-Line Executive AI Compatibility Output Card:
+ * - Row 1: Sparkle icon + Glass Finder AI + concise consensus subtitle + Chips/Bullets toggle pill
+ * - Row 2: Searched model banner (★ <MODEL NAME>) + crisp VERIFIED MATCHES count badge
+ * - Spacious Space Grotesk 14.sp SemiBold chip cloud (or `- Model Name` bullet list)
+ * - 1-tap Copy List / WhatsApp / Share action row
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -1342,6 +1352,12 @@ private fun UnifiedAiOutputCard(
 ) {
     val colors = NeoTheme.colors
     val latencyLabel = formatUnifiedLatencyBadge(response.latencyMs, response.fromCache)
+    val matchCount = response.matchedModels.size
+    val matchCountLabel = when (matchCount) {
+        0 -> "0 MATCHES"
+        1 -> "1 VERIFIED MATCH"
+        else -> "$matchCount VERIFIED MATCHES"
+    }
 
     NeoCard(
         modifier = Modifier
@@ -1349,121 +1365,161 @@ private fun UnifiedAiOutputCard(
             .testTag("ai_output_card"),
         cornerRadius = cardRadius,
         backgroundColor = colors.card,
-        contentPadding = PaddingValues(14.dp)
+        contentPadding = PaddingValues(16.dp)
     ) {
-        // Responding AI Badge + Display Toggle
+        // Row 1: Sparkle icon + Glass Finder AI + concise engine subtitle + Chips/Bullets toggle pill
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = colors.accentContainer,
-                border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.35f)),
+            Row(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(end = 8.dp)
-                    .testTag("ai_responder_name_badge")
+                    .padding(end = 10.dp)
+                    .testTag("ai_responder_name_badge"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.accentContainer)
+                        .border(1.dp, colors.accent.copy(alpha = 0.28f), RoundedCornerShape(10.dp)),
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Default.AutoAwesome,
-                        contentDescription = "Responding AI",
+                        contentDescription = "Glass Finder AI",
                         tint = colors.onAccentContainer,
-                        modifier = Modifier.size(14.dp)
+                        modifier = Modifier.size(18.dp)
                     )
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                ) {
                     Text(
-                        text = "Responding AI: ${response.respondingAiName}",
-                        style = NeoTextStyles.MonoSmall.copy(
-                            fontSize = 10.5.sp,
+                        text = "Glass Finder AI",
+                        style = NeoTextStyles.CardTitle.copy(
+                            fontFamily = SpaceGroteskFontFamily,
+                            fontSize = 16.sp,
                             fontWeight = FontWeight.Bold
                         ),
-                        color = colors.onAccentContainer,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${response.respondingAiName} • $latencyLabel",
+                        style = NeoTextStyles.MonoSmall.copy(
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = colors.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
             }
 
-            NeoIconButton(
-                icon = if (displayMode == AiOutputDisplayMode.CHIP_CLOUD) {
-                    Icons.AutoMirrored.Filled.FormatListBulleted
-                } else {
-                    Icons.Default.GridView
-                },
-                contentDescription = if (displayMode == AiOutputDisplayMode.CHIP_CLOUD) {
-                    "Switch to bullet list"
-                } else {
-                    "Switch to chip cloud"
-                },
+            Surface(
                 onClick = onToggleDisplayMode,
-                size = 38.dp,
-                iconSize = 18.dp,
-                modifier = Modifier.testTag("ai_toggle_view_mode")
-            )
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        // Status chips: FREE • UNLIMITED + latency + active sources
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            NeoStickerLabel(
-                text = "FREE • UNLIMITED",
-                backgroundColor = AccentEmerald.copy(alpha = 0.14f),
-                textColor = AccentEmerald
-            )
-            NeoStickerLabel(
-                text = latencyLabel,
-                backgroundColor = colors.secondaryCard,
-                textColor = colors.textSecondary
-            )
-            response.activeSources.forEach { src ->
-                NeoStickerLabel(
-                    text = src.uppercase(Locale.ROOT),
-                    backgroundColor = colors.secondaryCard,
-                    textColor = colors.textSecondary
-                )
+                shape = RoundedCornerShape(10.dp),
+                color = colors.secondaryCard,
+                border = BorderStroke(1.dp, colors.border),
+                modifier = Modifier
+                    .heightIn(min = 36.dp)
+                    .testTag("ai_toggle_view_mode")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = if (displayMode == AiOutputDisplayMode.CHIP_CLOUD) {
+                            Icons.AutoMirrored.Filled.FormatListBulleted
+                        } else {
+                            Icons.Default.GridView
+                        },
+                        contentDescription = if (displayMode == AiOutputDisplayMode.CHIP_CLOUD) {
+                            "Switch to bullet list"
+                        } else {
+                            "Switch to chips"
+                        },
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = if (displayMode == AiOutputDisplayMode.CHIP_CLOUD) "Bullets" else "Chips",
+                        style = NeoTextStyles.MonoSmall.copy(
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
         }
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Prominent Searched Model Pill: ★ <MODEL NAME>
+        // Row 2: Searched model banner (★ <MODEL NAME>) + crisp VERIFIED MATCHES count badge
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = colors.accent,
-            modifier = Modifier.testTag("ai_primary_model_pill")
+            color = colors.secondaryCard,
+            border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.25f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("ai_primary_model_pill")
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(
                     imageVector = Icons.Default.Star,
                     contentDescription = null,
-                    tint = colors.onAccent,
+                    tint = colors.accent,
                     modifier = Modifier.size(15.dp)
                 )
                 Text(
                     text = response.normalizedQuery.uppercase(Locale.ROOT),
                     style = NeoTextStyles.CardTitle.copy(
                         fontFamily = SpaceGroteskFontFamily,
-                        fontSize = 14.sp,
+                        fontSize = 13.5.sp,
                         fontWeight = FontWeight.Bold
                     ),
-                    color = colors.onAccent,
+                    color = colors.textPrimary,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = colors.accentContainer
+                ) {
+                    Text(
+                        text = matchCountLabel,
+                        style = NeoTextStyles.MonoSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.3.sp
+                        ),
+                        color = colors.onAccentContainer,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
             }
         }
 
@@ -1538,11 +1594,13 @@ private fun UnifiedAiOutputCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(colors.accent)
+                        Text(
+                            text = "-",
+                            style = NeoTextStyles.MonoSmall.copy(
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = colors.accent
                         )
                         Text(
                             text = modelName,

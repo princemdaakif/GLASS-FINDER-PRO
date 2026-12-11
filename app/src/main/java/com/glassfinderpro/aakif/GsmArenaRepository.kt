@@ -36,8 +36,9 @@ private const val GSM_BASE_URL = "https://www.gsmarena.com/"
 private const val GSM_USER_AGENT =
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
 private const val GSM_TIMEOUT_MS = 4_500L
-private const val HEIGHT_TOLERANCE_MM = 0.35
-private const val WIDTH_TOLERANCE_MM = 0.25
+private const val HEIGHT_TOLERANCE_MM = 0.20
+private const val WIDTH_TOLERANCE_MM = 0.15
+private const val DISPLAY_INCHES_TOLERANCE = 0.03
 
 private val DIMENSIONS_MM_REGEX = Regex("""(\d{3}(?:\.\d{1,2})?)\s*[x×]\s*(\d{2}(?:\.\d{1,2})?)""")
 private val DISPLAY_INCHES_REGEX = Regex("""(\d\.\d{1,2})\s*inches""", RegexOption.IGNORE_CASE)
@@ -537,21 +538,84 @@ class GsmArenaRepository private constructor(context: Context) {
     }
 
     /**
-     * Source 3 Compatibility Matcher:
-     * Combines official "Known as" rebrands + Room dimension matches within ±0.35mm height & ±0.25mm width
-     * sharing identical curved/flat screen shape and cutout type.
+     * Strict Physical Dimension & Screen Profile Lock:
+     * Requires exact same isCurved (Flat vs Curved), exact same cutoutType,
+     * display size within ±0.03", and body dimensions within ±0.20mm H × ±0.15mm W.
+     */
+    fun isPhysicallyCompatible(hero: DeviceSpecEntity, candidate: DeviceSpecEntity): Boolean {
+        if (hero.isCurved != candidate.isCurved) return false
+        val heroCutout = hero.cutoutType.trim().lowercase(Locale.ROOT).ifBlank { "punch" }
+        val candCutout = candidate.cutoutType.trim().lowercase(Locale.ROOT).ifBlank { "punch" }
+        if (heroCutout != candCutout) return false
+
+        if (hero.displayInches > 4.0 && candidate.displayInches > 4.0) {
+            if (abs(hero.displayInches - candidate.displayInches) > DISPLAY_INCHES_TOLERANCE) {
+                return false
+            }
+        }
+        if (hero.hasValidDimensions() && candidate.hasValidDimensions()) {
+            if (abs(hero.heightMm - candidate.heightMm) > HEIGHT_TOLERANCE_MM ||
+                abs(hero.widthMm - candidate.widthMm) > WIDTH_TOLERANCE_MM
+            ) {
+                return false
+            }
+        }
+        return true
+    }
+
+    /**
+     * Validates a candidate model name against the hero's physical screen profile using Room specs.
+     * - If the candidate exists in Room/offline DB, it MUST pass isPhysicallyCompatible (unless it is
+     *   in the hero's explicit verified knownAs/rebrand list with identical flat/curved & cutout & display size).
+     * - If the candidate is unknown in Room, returns true when it has no obvious tier/curved conflict
+     *   so freshly released phones confirmed by Meibo/NE-Minute molds still pass.
+     */
+    suspend fun isModelPhysicallyCompatibleWithHero(
+        hero: DeviceSpecEntity,
+        candidateModel: String,
+        allowSameDisplayFactoryMold: Boolean = false
+    ): Boolean = withContext(Dispatchers.IO) {
+        val candSpec = findBestLocalSpec(candidateModel) ?: return@withContext true
+        if (candSpec.modelKey == hero.modelKey) return@withContext true
+        if (isPhysicallyCompatible(hero, candSpec)) return@withContext true
+
+        // Factory-confirmed twins with identical display size, flat/curved & cutout (e.g. Nothing Phone 3a 163.5×77.5 & CMF Phone 2 Pro 164.0×78.0 both 6.77" flat punch-hole)
+        if (allowSameDisplayFactoryMold &&
+            hero.isCurved == candSpec.isCurved &&
+            hero.cutoutType.equals(candSpec.cutoutType, ignoreCase = true) &&
+            hero.displayInches > 4.0 &&
+            candSpec.displayInches > 4.0 &&
+            abs(hero.displayInches - candSpec.displayInches) <= DISPLAY_INCHES_TOLERANCE &&
+            abs(hero.heightMm - candSpec.heightMm) <= 0.60 &&
+            abs(hero.widthMm - candSpec.widthMm) <= 0.60
+        ) {
+            return@withContext true
+        }
+        false
+    }
+
+    /**
+     * Source 2 Physical Spec Matcher:
+     * Combines official "Known as" rebrands + strict Room dimension matches within ±0.20mm height,
+     * ±0.15mm width, and ±0.03" display size sharing identical curved/flat screen shape and cutout type.
      */
     suspend fun findCompatibleSpecs(spec: DeviceSpecEntity): List<DeviceSpecEntity> = withContext(Dispatchers.IO) {
         ensureOfflineDbSeeded()
         val results = LinkedHashMap<String, DeviceSpecEntity>()
 
-        // 1. Official "Known as" rebrands from the spec itself
+        // 1. Official "Known as" rebrands from the spec itself (verified flat/curved & display size)
         for (alias in spec.knownAsList()) {
             val aliasKey = SmartQueryEngine.normalizeModelKeyForMatch(alias)
             if (aliasKey.isEmpty() || aliasKey == spec.modelKey) continue
             val existing = dao.getByKey(aliasKey) ?: findBestLocalSpec(alias, aliasKey)
             if (existing != null && existing.modelKey != spec.modelKey) {
-                results.putIfAbsent(existing.modelKey, existing)
+                val compatibleRebrand = existing.isCurved == spec.isCurved &&
+                    existing.cutoutType.equals(spec.cutoutType, ignoreCase = true) &&
+                    (spec.displayInches <= 4.0 || existing.displayInches <= 4.0 ||
+                        abs(spec.displayInches - existing.displayInches) <= DISPLAY_INCHES_TOLERANCE)
+                if (compatibleRebrand) {
+                    results.putIfAbsent(existing.modelKey, existing)
+                }
             } else {
                 results.putIfAbsent(
                     aliasKey,
@@ -572,7 +636,7 @@ class GsmArenaRepository private constructor(context: Context) {
             }
         }
 
-        // 2. Exact physical dimension matches (±0.35mm H, ±0.25mm W, same curved/flat & cutout)
+        // 2. Strict physical dimension matches (±0.20mm H, ±0.15mm W, ±0.03", same curved/flat & cutout)
         if (spec.hasValidDimensions()) {
             val dimMatches = dao.findDimensionMatches(
                 targetHeight = spec.heightMm,
@@ -584,12 +648,10 @@ class GsmArenaRepository private constructor(context: Context) {
                 isCurved = spec.isCurved,
                 cutoutType = spec.cutoutType,
                 excludeKey = spec.modelKey,
-                limit = 24
+                limit = 20
             )
             for (cand in dimMatches) {
-                if (abs(cand.heightMm - spec.heightMm) <= HEIGHT_TOLERANCE_MM &&
-                    abs(cand.widthMm - spec.widthMm) <= WIDTH_TOLERANCE_MM
-                ) {
+                if (isPhysicallyCompatible(spec, cand)) {
                     results.putIfAbsent(cand.modelKey, cand)
                 }
             }

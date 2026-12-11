@@ -333,8 +333,8 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                 it.copy(
                     aiState = AiResponseUiState.Loading(
                         query = query,
-                        stageAiName = AiResponseRepository.AI_NAME_THREE_SOURCE_FUSION,
-                        stageSubtitle = "Analyzing display specs & glass compatibility for \"$query\"..."
+                        stageAiName = "Glass Finder AI",
+                        stageSubtitle = "Checking factory molds, screen specs & retail consensus..."
                     )
                 )
             }

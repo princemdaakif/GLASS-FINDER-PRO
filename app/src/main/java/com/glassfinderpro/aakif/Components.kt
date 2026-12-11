@@ -944,32 +944,59 @@ fun ProductCard(
             borderWidth = 1.dp,
             contentPadding = PaddingValues(12.dp)
         ) {
-            Box(modifier = Modifier.fillMaxWidth()) {
-                ItemImage(
-                    imageUrl = product.imageUrl,
-                    sizeDp = 96.dp,
-                    onClick = if (product.imageUrl.isNotEmpty() && onImageClick != null) {
-                        { onImageClick(product.imageUrl, product.title, subtitleText) }
-                    } else null,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(92.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .border(1.dp, colors.border, RoundedCornerShape(10.dp))
-                )
-                if (onTogglePin != null) {
+            if (product.imageUrl.isNotBlank()) {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    ItemImage(
+                        imageUrl = product.imageUrl,
+                        sizeDp = 96.dp,
+                        onClick = if (onImageClick != null) {
+                            { onImageClick(product.imageUrl, product.title, subtitleText) }
+                        } else null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(92.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .border(1.dp, colors.border, RoundedCornerShape(10.dp))
+                    )
+                    if (onTogglePin != null) {
+                        NeoIconButton(
+                            icon = if (isPinned) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                            contentDescription = if (isPinned) "Unpin" else "Pin",
+                            onClick = onTogglePin,
+                            size = 30.dp,
+                            iconSize = 15.dp,
+                            backgroundColor = if (isPinned) colors.accent else colors.card,
+                            iconTint = if (isPinned) colors.onAccent else colors.textPrimary,
+                            cornerRadius = 8.dp,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(4.dp)
+                        )
+                    }
+                }
+            } else if (onTogglePin != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = product.goodsNo.ifBlank { "MEIBO" }.uppercase(),
+                        style = NeoTextStyles.MonoSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                        color = colors.accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
                     NeoIconButton(
                         icon = if (isPinned) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
                         contentDescription = if (isPinned) "Unpin" else "Pin",
                         onClick = onTogglePin,
                         size = 30.dp,
                         iconSize = 15.dp,
-                        backgroundColor = if (isPinned) colors.accent else colors.card,
+                        backgroundColor = if (isPinned) colors.accent else colors.secondaryCard,
                         iconTint = if (isPinned) colors.onAccent else colors.textPrimary,
-                        cornerRadius = 8.dp,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(4.dp)
+                        cornerRadius = 8.dp
                     )
                 }
             }
@@ -1040,9 +1067,23 @@ fun ProductCard(
 
     val thumbSize = if (isCompactLayout) 52.dp else 62.dp
     val compatibleCountLabel = if (product.mobiles.size == 1) {
-        "1 COMPATIBLE MODEL"
+        "1 MODEL"
     } else {
-        "${product.mobiles.size} COMPATIBLE MODELS"
+        "${product.mobiles.size} MODELS"
+    }
+    val hasProductImage = product.imageUrl.isNotBlank()
+    val monoCodeHeader = remember(product) {
+        buildString {
+            val code = product.goodsNo.trim().uppercase()
+            val cat = product.categoryTitle.trim().uppercase()
+            if (code.isNotEmpty()) append(code)
+            if (cat.isNotEmpty()) {
+                if (isNotEmpty()) append(" • ")
+                append(cat)
+            }
+            if (isEmpty()) append("MEIBO CATALOG")
+            if (product.stock > 0) append(" • STOCK ${product.stock}")
+        }
     }
 
     NeoCard(
@@ -1055,57 +1096,29 @@ fun ProductCard(
         borderWidth = 1.dp,
         contentPadding = PaddingValues(pad)
     ) {
-        // Sleek Top Micro-Header Row: Tonal Count & Category Badge + Compact 1-Tap Copy / WA / Share / Pin
+        // Sleek Top Micro-Header Row: Crisp Model Count Badge + 1-Tap Pin / Copy / WA / Share
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = colors.accentContainer,
+                contentColor = colors.onAccentContainer
             ) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = colors.accentContainer,
-                    contentColor = colors.onAccentContainer
-                ) {
-                    Text(
-                        text = compatibleCountLabel,
-                        style = NeoTextStyles.MonoSmall.copy(
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.4.sp
-                        ),
-                        color = colors.onAccentContainer,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
-                }
-
-                if (product.categoryTitle.isNotBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = colors.secondaryCard,
-                        border = BorderStroke(1.dp, colors.border.copy(alpha = 0.7f))
-                    ) {
-                        Text(
-                            text = product.categoryTitle,
-                            style = NeoTextStyles.MonoSmall.copy(
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Medium
-                            ),
-                            color = colors.textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
-                }
+                Text(
+                    text = compatibleCountLabel,
+                    style = NeoTextStyles.MonoSmall.copy(
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.4.sp
+                    ),
+                    color = colors.onAccentContainer,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                )
             }
 
             Row(
@@ -1171,47 +1184,81 @@ fun ProductCard(
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
-        // Product Thumbnail + Title + Goods Code Row
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            ItemImage(
-                imageUrl = product.imageUrl,
-                sizeDp = thumbSize,
-                onClick = if (product.imageUrl.isNotEmpty() && onImageClick != null) {
-                    { onImageClick(product.imageUrl, product.title, subtitleText) }
-                } else null,
-                modifier = Modifier
-                    .size(thumbSize)
-                    .clip(RoundedCornerShape(12.dp))
-                    .border(1.dp, colors.border, RoundedCornerShape(12.dp))
-            )
+        // Product Title + Optional Thumbnail (never render an empty broken placeholder box)
+        if (hasProductImage) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                ItemImage(
+                    imageUrl = product.imageUrl,
+                    sizeDp = thumbSize,
+                    onClick = if (onImageClick != null) {
+                        { onImageClick(product.imageUrl, product.title, monoCodeHeader) }
+                    } else null,
+                    modifier = Modifier
+                        .size(thumbSize)
+                        .clip(RoundedCornerShape(12.dp))
+                        .border(1.dp, colors.border, RoundedCornerShape(12.dp))
+                )
 
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = product.title,
+                        style = NeoTextStyles.CardTitle.copy(
+                            fontSize = if (isCompactLayout) 15.5.sp else 17.sp,
+                            lineHeight = if (isCompactLayout) 20.sp else 22.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = colors.textPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    Text(
+                        text = monoCodeHeader,
+                        style = NeoTextStyles.MonoSmall.copy(fontSize = 11.sp),
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        } else {
             Column(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.secondaryCard)
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Text(
+                    text = monoCodeHeader,
+                    style = NeoTextStyles.MonoSmall.copy(
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.4.sp
+                    ),
+                    color = colors.accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
                     text = product.title,
                     style = NeoTextStyles.CardTitle.copy(
-                        fontSize = if (isCompactLayout) 15.5.sp else 17.sp,
-                        lineHeight = if (isCompactLayout) 20.sp else 22.sp,
+                        fontSize = if (isCompactLayout) 15.5.sp else 16.5.sp,
+                        lineHeight = if (isCompactLayout) 20.sp else 21.sp,
                         fontWeight = FontWeight.Bold
                     ),
                     color = colors.textPrimary,
                     maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                Text(
-                    text = subtitleText,
-                    style = NeoTextStyles.MonoSmall.copy(fontSize = 11.5.sp),
-                    color = colors.textSecondary,
-                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -1288,32 +1335,59 @@ fun NEMinuteProductCard(
             borderWidth = 1.dp,
             contentPadding = PaddingValues(12.dp)
         ) {
-            Box(modifier = Modifier.fillMaxWidth()) {
-                ItemImage(
-                    imageUrl = item.imageUrl,
-                    sizeDp = 96.dp,
-                    onClick = if (item.imageUrl.isNotEmpty() && onImageClick != null) {
-                        { onImageClick(item.imageUrl, item.title, item.type.ifEmpty { "NE-Minute" }) }
-                    } else null,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(92.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .border(1.dp, colors.border, RoundedCornerShape(10.dp))
-                )
-                if (onTogglePin != null) {
+            if (item.imageUrl.isNotBlank()) {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    ItemImage(
+                        imageUrl = item.imageUrl,
+                        sizeDp = 96.dp,
+                        onClick = if (onImageClick != null) {
+                            { onImageClick(item.imageUrl, item.title, item.type.ifEmpty { "NE-Minute" }) }
+                        } else null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(92.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .border(1.dp, colors.border, RoundedCornerShape(10.dp))
+                    )
+                    if (onTogglePin != null) {
+                        NeoIconButton(
+                            icon = if (isPinned) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                            contentDescription = if (isPinned) "Unpin" else "Pin",
+                            onClick = onTogglePin,
+                            size = 30.dp,
+                            iconSize = 15.dp,
+                            backgroundColor = if (isPinned) colors.accent else colors.card,
+                            iconTint = if (isPinned) colors.onAccent else colors.textPrimary,
+                            cornerRadius = 8.dp,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(4.dp)
+                        )
+                    }
+                }
+            } else if (onTogglePin != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = item.type.ifBlank { "NE-MINUTE" }.uppercase(),
+                        style = NeoTextStyles.MonoSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                        color = colors.accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
                     NeoIconButton(
                         icon = if (isPinned) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
                         contentDescription = if (isPinned) "Unpin" else "Pin",
                         onClick = onTogglePin,
                         size = 30.dp,
                         iconSize = 15.dp,
-                        backgroundColor = if (isPinned) colors.accent else colors.card,
+                        backgroundColor = if (isPinned) colors.accent else colors.secondaryCard,
                         iconTint = if (isPinned) colors.onAccent else colors.textPrimary,
-                        cornerRadius = 8.dp,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(4.dp)
+                        cornerRadius = 8.dp
                     )
                 }
             }
@@ -1380,10 +1454,12 @@ fun NEMinuteProductCard(
     val thumbSize = if (isCompactLayout) 52.dp else 62.dp
     val totalDevices = allList.size
     val compatibleCountLabel = if (totalDevices == 1) {
-        "1 COMPATIBLE MODEL"
+        "1 MODEL"
     } else {
-        "$totalDevices COMPATIBLE MODELS"
+        "$totalDevices MODELS"
     }
+    val hasItemImage = item.imageUrl.isNotBlank()
+    val neMinuteCategoryLabel = item.type.trim().ifEmpty { "TEMPERED GLASS" }.uppercase()
 
     NeoCard(
         modifier = modifier
@@ -1395,55 +1471,29 @@ fun NEMinuteProductCard(
         borderWidth = 1.dp,
         contentPadding = PaddingValues(pad)
     ) {
-        // Sleek Top Micro-Header Row: Tonal Count & Type Badge + Compact 1-Tap Copy / WA / Share / Pin
+        // Sleek Top Micro-Header Row: Crisp Model Count Badge + 1-Tap Pin / Copy / WA / Share
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = colors.accentContainer,
+                contentColor = colors.onAccentContainer
             ) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = colors.accentContainer,
-                    contentColor = colors.onAccentContainer
-                ) {
-                    Text(
-                        text = compatibleCountLabel,
-                        style = NeoTextStyles.MonoSmall.copy(
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.4.sp
-                        ),
-                        color = colors.onAccentContainer,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = colors.secondaryCard,
-                    border = BorderStroke(1.dp, colors.border.copy(alpha = 0.7f))
-                ) {
-                    Text(
-                        text = item.type.ifEmpty { "Tempered Glass" },
-                        style = NeoTextStyles.MonoSmall.copy(
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Medium
-                        ),
-                        color = colors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
-                }
+                Text(
+                    text = compatibleCountLabel,
+                    style = NeoTextStyles.MonoSmall.copy(
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.4.sp
+                    ),
+                    color = colors.onAccentContainer,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                )
             }
 
             Row(
@@ -1509,47 +1559,81 @@ fun NEMinuteProductCard(
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
-        // Thumbnail + Title + NE-Minute Source Row
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            ItemImage(
-                imageUrl = item.imageUrl,
-                sizeDp = thumbSize,
-                onClick = if (item.imageUrl.isNotEmpty() && onImageClick != null) {
-                    { onImageClick(item.imageUrl, item.title, item.type.ifEmpty { "NE-Minute" }) }
-                } else null,
-                modifier = Modifier
-                    .size(thumbSize)
-                    .clip(RoundedCornerShape(12.dp))
-                    .border(1.dp, colors.border, RoundedCornerShape(12.dp))
-            )
+        // Product Title + Optional Thumbnail (omit empty placeholder square when imageUrl is blank)
+        if (hasItemImage) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                ItemImage(
+                    imageUrl = item.imageUrl,
+                    sizeDp = thumbSize,
+                    onClick = if (onImageClick != null) {
+                        { onImageClick(item.imageUrl, item.title, item.type.ifEmpty { "NE-Minute" }) }
+                    } else null,
+                    modifier = Modifier
+                        .size(thumbSize)
+                        .clip(RoundedCornerShape(12.dp))
+                        .border(1.dp, colors.border, RoundedCornerShape(12.dp))
+                )
 
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = item.title,
+                        style = NeoTextStyles.CardTitle.copy(
+                            fontSize = if (isCompactLayout) 15.5.sp else 17.sp,
+                            lineHeight = if (isCompactLayout) 20.sp else 22.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = colors.textPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    Text(
+                        text = "NE-MINUTE • $neMinuteCategoryLabel",
+                        style = NeoTextStyles.MonoSmall.copy(fontSize = 11.sp),
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        } else {
             Column(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.secondaryCard)
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Text(
+                    text = "NE-MINUTE • $neMinuteCategoryLabel",
+                    style = NeoTextStyles.MonoSmall.copy(
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.4.sp
+                    ),
+                    color = colors.accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
                     text = item.title,
                     style = NeoTextStyles.CardTitle.copy(
-                        fontSize = if (isCompactLayout) 15.5.sp else 17.sp,
-                        lineHeight = if (isCompactLayout) 20.sp else 22.sp,
+                        fontSize = if (isCompactLayout) 15.5.sp else 16.5.sp,
+                        lineHeight = if (isCompactLayout) 20.sp else 21.sp,
                         fontWeight = FontWeight.Bold
                     ),
                     color = colors.textPrimary,
                     maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                Text(
-                    text = "NE-Minute Catalog · ${item.type.ifEmpty { "Tempered Glass" }}",
-                    style = NeoTextStyles.MonoSmall.copy(fontSize = 11.5.sp),
-                    color = colors.textSecondary,
-                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -2530,8 +2614,8 @@ fun FirstTimeTipsDialog(
 }
 
 /**
- * Compact Material 3 banner shown at the top of search results whenever SmartQueryEngine
- * matched via a fallback query or offers identical-screen twin phone aliases.
+ * Compact Material 3 banner shown ONLY when SmartQueryEngine genuinely rewrote
+ * the search query via a fallback step (e.g., stripping "5G"). Hidden on exact matches.
  */
 @Composable
 fun NeoFallbackMatchBanner(
@@ -2539,31 +2623,17 @@ fun NeoFallbackMatchBanner(
     onQueryChipClick: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val showFallback = !resolution.fallbackReason.isNullOrBlank()
-    val altQueries = remember(resolution) {
-        val currentMatchedLower = resolution.matchedQuery.trim().lowercase()
-        val origLower = resolution.originalQuery.trim().lowercase()
-        val seen = HashSet<String>()
-        val list = ArrayList<String>()
-        resolution.aliasSuggestions.forEach { alias ->
-            val key = alias.trim().lowercase()
-            if (key.isNotEmpty() && key != currentMatchedLower && key != origLower && seen.add(key)) {
-                list.add(alias)
-            }
-        }
-        resolution.triedQueries.forEach { tried ->
-            val key = tried.trim().lowercase()
-            if (key.isNotEmpty() && key != currentMatchedLower && key != origLower && seen.add(key) && list.size < 6) {
-                list.add(tried)
-            }
-        }
-        list
-    }
+    val reason = resolution.fallbackReason?.trim().orEmpty()
+    val normalizedOrig = SmartQueryEngine.normalizeAlphanumeric(resolution.originalQuery)
+    val normalizedMatched = SmartQueryEngine.normalizeAlphanumeric(resolution.matchedQuery)
+    val didQueryChange = reason.isNotEmpty() &&
+        !reason.contains("exact", ignoreCase = true) &&
+        normalizedMatched.isNotEmpty() &&
+        normalizedMatched != normalizedOrig
 
-    if (!showFallback && altQueries.isEmpty()) return
+    if (!didQueryChange) return
 
     val colors = NeoTheme.colors
-    val haptic = LocalHapticFeedback.current
     val badgeColor = if (resolution.isLastResortTrim) AccentAmber.copy(alpha = 0.16f) else colors.accentContainer
     val badgeTextColor = if (resolution.isLastResortTrim) AccentAmber else colors.onAccentContainer
     val badgeLabel = if (resolution.isLastResortTrim) "Verify fit" else "Auto-matched"
@@ -2572,9 +2642,9 @@ fun NeoFallbackMatchBanner(
         modifier = modifier
             .fillMaxWidth()
             .testTag("fallback_match_banner"),
-        cornerRadius = 16.dp,
+        cornerRadius = 14.dp,
         backgroundColor = colors.secondaryCard,
-        contentPadding = PaddingValues(14.dp)
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -2589,65 +2659,20 @@ fun NeoFallbackMatchBanner(
             )
 
             Column(modifier = Modifier.weight(1f)) {
-                if (showFallback) {
-                    Text(
-                        text = "Matched: \"${resolution.matchedQuery}\"",
-                        style = NeoTextStyles.MonoSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp),
-                        color = colors.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "(${resolution.fallbackReason})",
-                        style = NeoTextStyles.Subtitle.copy(fontSize = 11.5.sp),
-                        color = colors.textSecondary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                } else {
-                    Text(
-                        text = "Twin screen aliases available",
-                        style = NeoTextStyles.MonoSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp),
-                        color = colors.textPrimary
-                    )
-                    Text(
-                        text = "Tap a twin model to cross-check more stock",
-                        style = NeoTextStyles.Subtitle.copy(fontSize = 11.5.sp),
-                        color = colors.textSecondary
-                    )
-                }
-            }
-        }
-
-        if (altQueries.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(10.dp))
-            NeoDivider()
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = if (resolution.aliasSuggestions.isNotEmpty()) "Twin models & tried queries" else "Alternative queries",
-                style = NeoTextStyles.MonoSmall.copy(fontSize = 10.5.sp),
-                color = colors.textSecondary
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(vertical = 2.dp)
-            ) {
-                items(
-                    items = altQueries,
-                    key = { it },
-                    contentType = { "fallback_alt_chip" }
-                ) { alt ->
-                    NeoDashedChip(
-                        label = alt,
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onQueryChipClick(alt)
-                        },
-                        backgroundColor = colors.card,
-                        modifier = Modifier.testTag("fallback_chip_${alt.lowercase().replace(" ", "_")}")
-                    )
-                }
+                Text(
+                    text = "Matched: \"${resolution.matchedQuery}\"",
+                    style = NeoTextStyles.MonoSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp),
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = reason,
+                    style = NeoTextStyles.Subtitle.copy(fontSize = 11.sp),
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

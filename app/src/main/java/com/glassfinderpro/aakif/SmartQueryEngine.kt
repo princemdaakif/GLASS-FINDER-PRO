@@ -82,7 +82,7 @@ object SmartQueryEngine {
     private const val PUBLIC_ALIAS_URL =
         "https://raw.githubusercontent.com/${AppUpdateManager.GITHUB_OWNER}/${AppUpdateManager.GITHUB_REPO}/main/app/src/main/assets/model_aliases.json"
     private const val BUNDLED_ALIAS_ASSET = "model_aliases.json"
-    private const val PUBLIC_ALIAS_CACHE_FILE = "public_model_aliases_v2.json"
+    private const val PUBLIC_ALIAS_CACHE_FILE = "public_model_aliases_v3.json"
     private val PUBLIC_ALIAS_TTL_MS = TimeUnit.DAYS.toMillis(7)
 
     // Pre-compiled Regex instances (never allocate inside loops or composables)
@@ -245,23 +245,27 @@ object SmartQueryEngine {
         listOf("realme narzo n53", "realme c53", "realme c51"),
         listOf("realme narzo 50", "realme 8i"),
         listOf("realme p1 pro", "realme 12 pro", "realme 12 pro+"),
-        listOf("oneplus nord ce 4", "oppo k12", "oppo f27 pro+"),
-        listOf("oneplus nord ce 4 lite", "oppo k12x", "oppo a3 pro"),
-        listOf("oneplus nord ce 3 lite", "oneplus nord n30", "realme 11 pro"),
+        listOf("oneplus nord ce 4", "oppo k12"),
+        listOf("oneplus nord ce 4 lite", "oppo k12x"),
+        listOf("oneplus nord ce 3 lite", "oneplus nord n30", "realme 10 pro"),
         listOf("oneplus nord 3", "oneplus ace 2v"),
         listOf("oneplus 11r", "oneplus ace 2"),
         listOf("oneplus 12r", "oneplus ace 3"),
+        listOf("oneplus 13r", "oneplus ace 5"),
         listOf("oppo f25 pro", "oppo reno 11f"),
+        listOf("oppo f27 pro+", "oppo reno 12", "oppo reno 12 pro"),
         listOf("motorola g54", "motorola g64", "moto g54", "moto g64"),
-        listOf("motorola edge 50 fusion", "motorola edge 50 neo", "moto edge 50 fusion"),
+        listOf("motorola edge 50 fusion", "motorola edge 50", "moto edge 50 fusion"),
         listOf("samsung galaxy a55", "samsung galaxy a35", "galaxy a55", "galaxy a35"),
-        listOf("samsung galaxy a54", "samsung galaxy f54", "samsung galaxy m54", "galaxy a54", "galaxy f54", "galaxy m54"),
+        listOf("samsung galaxy f54", "samsung galaxy m54", "galaxy f54", "galaxy m54"),
         listOf("samsung galaxy a34", "samsung galaxy m34", "samsung galaxy f34", "galaxy a34", "galaxy m34", "galaxy f34"),
         listOf("samsung galaxy a15", "samsung galaxy f15", "samsung galaxy m15", "galaxy a15", "galaxy f15", "galaxy m15"),
+        listOf("nothing phone 3a", "nothing phone 3a pro", "nothing phone 3a lite", "cmf phone 2 pro", "nothing cmf phone 2 pro"),
         listOf("nothing phone 2a", "nothing phone 2a plus"),
+        listOf("cmf phone 1", "nothing cmf phone 1"),
         listOf("iphone 13", "iphone 13 pro", "iphone 14"),
         listOf("iphone 16", "iphone 15"),
-        listOf("honor 200 lite", "honor x8b", "honor 200 smart"),
+        listOf("honor 200 lite", "honor x8b"),
         listOf("honor x7b", "honor x7c", "honor 90 smart"),
         listOf("honor 90 lite", "honor x8a", "honor x8")
     )

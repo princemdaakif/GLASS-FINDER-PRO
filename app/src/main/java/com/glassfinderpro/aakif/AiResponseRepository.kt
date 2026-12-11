@@ -21,8 +21,11 @@ import kotlin.math.abs
 
 private const val AI_REPO_TAG = "AiResponseRepository"
 private const val CATALOG_SOURCE_TIMEOUT_MS = 3_500L
+private const val RETAIL_WEB_TIMEOUT_MS = 3_500L
 private const val DISPLAY_SPEC_TIMEOUT_SECONDS = 3L
 private const val STRICT_MOLD_MAX_NOISY_GROUP_SIZE = 12
+private const val RETAIL_BROWSER_USER_AGENT =
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
 
 private val SLASH_SPLIT_REGEX = Regex("""\s*[/|,;、+]+\s*""")
 private val GLASS_NOISE_REGEX = Regex(
@@ -34,6 +37,9 @@ private val DYNAMIC_ISLAND_REGEX = Regex("""(?i)\b(dynamic\s+island|pill[- ]?sha
 private val WATERDROP_REGEX = Regex("""(?i)\b(waterdrop|dewdrop|v[- ]?notch|u[- ]?notch|teardrop|infinity[- ]?v|infinity[- ]?u|mini[- ]?drop)\b""")
 private val PUNCH_HOLE_REGEX = Regex("""(?i)\b(punch[- ]?hole|hole[- ]?punch|infinity[- ]?o|dotdisplay|o[- ]?display|centered\s+punch|in[- ]?display\s+camera)\b""")
 private val MULTI_SPACE_REGEX = Regex("""\s+""")
+private val RETAIL_PHONE_MENTION_REGEX = Regex(
+    """(?i)\b((?:Nothing\s+Phone|Nothing\s+CMF\s+Phone|CMF\s+Phone|Samsung\s+Galaxy|Galaxy|Redmi\s+Note|Redmi|POCO|Xiaomi|OnePlus\s+Nord|OnePlus|Realme\s+Narzo|Realme|OPPO\s+Reno|OPPO|Vivo|iQOO|Motorola\s+Edge|Moto|Tecno\s+Spark|Tecno\s+Camon|Tecno\s+Pova|Tecno|Infinix\s+Hot|Infinix\s+Note|Infinix\s+Smart|Infinix\s+Zero|Infinix|Itel|Honor|Huawei|iPhone|Google\s+Pixel|Pixel|Lava|Nokia)\s+[A-Za-z0-9][A-Za-z0-9\+\-]*(?:\s+(?:Pro\s*Max|Pro\+|Pro\s*Plus|Pro|Ultra|Plus|Lite|Neo|Mini|Max|Air|Prime|Turbo|Play|Smart|Power|Edge|Fusion|FE|SE|GT|CE|5G|4G|[0-9]{1,3}[A-Za-z]?)){0,3})\b"""
+)
 
 enum class AiModelPreference(
     val key: String,
@@ -283,6 +289,7 @@ class AiResponseRepository(context: Context) {
     private val gsmArenaRepository by lazy { GsmArenaRepository.getInstance(appContext) }
     private val responseCache = object : LruCache<String, AiCompatibilityResponse>(64) {}
     private val displaySpecCache = object : LruCache<String, DisplaySpecProfile>(64) {}
+    private val retailConsensusCache = object : LruCache<String, List<String>>(64) {}
 
     fun buildExternalAiPrompt(phoneModel: String): String {
         val norm = SmartQueryEngine.normalizeQueryForAi(phoneModel)
@@ -299,6 +306,7 @@ class AiResponseRepository(context: Context) {
     fun clearCache() {
         responseCache.evictAll()
         displaySpecCache.evictAll()
+        retailConsensusCache.evictAll()
     }
 
     private fun cacheKey(query: String, preference: AiModelPreference): String {
@@ -310,12 +318,19 @@ class AiResponseRepository(context: Context) {
     private fun formatBulletList(models: List<String>): String =
         models.joinToString("\n") { "- $it" }
 
+    private data class ConsensusFusionBundle(
+        val heroSpec: DeviceSpecEntity?,
+        val gsmCompatibleSpecs: List<DeviceSpecEntity>,
+        val dualCatalogModels: List<String>,
+        val webRetailModels: List<String>
+    )
+
     /**
-     * Executes the parallel 3-Source Compatibility Fusion pipeline:
-     * - Source 1: GSMArena Offline+Live Spec, Rebrand ("Known as") & Physical Dimension Matcher (±0.35mm H / ±0.25mm W)
-     * - Source 2: Existing Meibo API (strict mold-match filtering + Chinese cleanup)
-     * - Source 3: Existing NE-Minute Scraper (strict mold-match filtering + Chinese cleanup)
-     * Plus instant Verified Twin DB (assets/model_aliases.json) and clean Stage 3/4 fallbacks.
+     * Executes the parallel 4-Layer Keyless AI Consensus Pipeline (zero API keys, zero tokens):
+     * - Layer 1 (Highest Priority): Factory Mold Consensus (Meibo + NE-Minute ground truth, dual-catalog ranked)
+     * - Layer 2: Strict Physical Dimension & Screen Profile Lock (GSMArena ±0.20mm H × ±0.15mm W, ±0.03", exact Flat/Curved & cutout)
+     * - Layer 3: Audited Verified Twin Groups (assets/model_aliases.json, gated by physical lock)
+     * - Layer 4: Free Keyless Web Retail Consensus (DuckDuckGo HTML snippets, cached + strictly validated)
      */
     suspend fun fetchCompatibilityResponse(
         phoneModel: String,
@@ -343,14 +358,14 @@ class AiResponseRepository(context: Context) {
         currentCoroutineContext().ensureActive()
 
         onStageChanged(
-            AI_NAME_THREE_SOURCE_FUSION,
-            "Fusing GSMArena specs, Meibo & NE-Minute catalogs for \"$displayTarget\"..."
+            "Glass Finder AI",
+            "Checking factory molds, screen specs & retail consensus for \"$displayTarget\"..."
         )
 
-        // Stage 1: Instant Offline Verified Twins (0ms)
-        val stage1Twins = lookupVerifiedTwins(rawInput, normalized)
+        // Audited Offline Verified Twins (0ms)
+        val rawStage1Twins = lookupVerifiedTwins(rawInput, normalized)
 
-        // Parallel 3-Source Fusion: GSMArena Spec/Rebrands/Dimensions + Meibo + NE-Minute
+        // Run all 4 layers concurrently
         val fusionBundle = coroutineScope {
             val gsmSpecDeferred = async {
                 gsmArenaRepository.getOrFetchDeviceSpec(
@@ -359,12 +374,22 @@ class AiResponseRepository(context: Context) {
                     forceRefresh = bypassCache
                 )
             }
-            val shouldRunLiveCatalogs = preference != AiModelPreference.FLASH_LITE || stage1Twins.isEmpty()
+            val shouldRunLiveSources = preference != AiModelPreference.FLASH_LITE || rawStage1Twins.isEmpty()
             val dualCatalogDeferred = async {
-                if (shouldRunLiveCatalogs) {
+                if (shouldRunLiveSources) {
                     synthesizeFromDualCatalogsStrict(
                         searchedModel = displayTarget,
-                        verifiedTwins = stage1Twins,
+                        verifiedTwins = rawStage1Twins,
+                        bypassCache = bypassCache
+                    )
+                } else {
+                    emptyList()
+                }
+            }
+            val webRetailDeferred = async {
+                if (shouldRunLiveSources) {
+                    fetchWebRetailConsensus(
+                        searchedModel = displayTarget,
                         bypassCache = bypassCache
                     )
                 } else {
@@ -379,31 +404,66 @@ class AiResponseRepository(context: Context) {
                 emptyList()
             }
             val dualCatalogModels = dualCatalogDeferred.await()
-            Triple(heroSpec, gsmCompatibleSpecs, dualCatalogModels)
+            val webRetailModels = webRetailDeferred.await()
+            ConsensusFusionBundle(
+                heroSpec = heroSpec,
+                gsmCompatibleSpecs = gsmCompatibleSpecs,
+                dualCatalogModels = dualCatalogModels,
+                webRetailModels = webRetailModels
+            )
         }
 
         currentCoroutineContext().ensureActive()
 
-        val heroSpec = fusionBundle.first
-        val gsmCompatibleSpecs = fusionBundle.second
-        val dualCatalogModels = fusionBundle.third
+        val heroSpec = fusionBundle.heroSpec
+        val gsmCompatibleSpecs = fusionBundle.gsmCompatibleSpecs
+
+        // Apply Strict Physical Dimension & Screen Profile Lock against heroSpec across ALL sources
+        val validatedCatalogModels = filterModelsByPhysicalLock(
+            models = fusionBundle.dualCatalogModels,
+            heroSpec = heroSpec,
+            allowSameDisplayFactoryMold = true
+        )
+        val validatedTwins = filterModelsByPhysicalLock(
+            models = rawStage1Twins,
+            heroSpec = heroSpec,
+            allowSameDisplayFactoryMold = true
+        )
+        val validatedRetailModels = filterModelsByPhysicalLock(
+            models = fusionBundle.webRetailModels,
+            heroSpec = heroSpec,
+            allowSameDisplayFactoryMold = true
+        )
+        val gsmModelNames = gsmCompatibleSpecs.map { it.model }
 
         val activeSources = ArrayList<String>(4).apply {
-            if (heroSpec != null || gsmCompatibleSpecs.isNotEmpty()) add("GSMArena")
-            if (stage1Twins.isNotEmpty()) add("Verified Twins")
-            if (dualCatalogModels.isNotEmpty()) add("Meibo + NE-Minute")
+            if (validatedCatalogModels.isNotEmpty()) add("Mold")
+            if (heroSpec != null || gsmCompatibleSpecs.isNotEmpty()) add("Spec")
+            if (validatedTwins.isNotEmpty()) add("Twin")
+            if (validatedRetailModels.isNotEmpty()) add("Web")
         }
 
-        val gsmModelNames = gsmCompatibleSpecs.map { it.model }
         val excludedKeys = heroSpec?.excludedModelKeys().orEmpty()
-        val hasDirectMatches = stage1Twins.isNotEmpty() || dualCatalogModels.isNotEmpty() || gsmModelNames.isNotEmpty()
+        val hasDirectMatches = validatedCatalogModels.isNotEmpty() ||
+            gsmModelNames.isNotEmpty() ||
+            validatedTwins.isNotEmpty() ||
+            validatedRetailModels.isNotEmpty()
 
         if (hasDirectMatches || heroSpec != null) {
-            val allMergedNames = mergeAndDeduplicateModels(
-                primary = stage1Twins + gsmModelNames,
-                secondary = dualCatalogModels,
+            // Priority Order:
+            // 1. Factory Mold Consensus (Meibo + NE-Minute ground truth — highest priority)
+            // 2. Strict GSMArena Rebrands & Physical Dimension Lock (±0.20mm × ±0.15mm)
+            // 3. Audited Verified Twins (model_aliases.json)
+            // 4. Keyless Web Retail Consensus (DuckDuckGo HTML)
+            val allMergedNames = mergeConsensusModels(
+                orderedLayers = listOf(
+                    validatedCatalogModels,
+                    gsmModelNames,
+                    validatedTwins,
+                    validatedRetailModels
+                ),
                 searchedModel = heroSpec?.model ?: displayTarget,
-                limit = 24
+                limit = 20
             )
             val filteredNames = allMergedNames.filterNot {
                 SmartQueryEngine.normalizeModelKeyForMatch(it) in excludedKeys
@@ -414,7 +474,7 @@ class AiResponseRepository(context: Context) {
                 heroSpec?.let { put(it.modelKey, it) }
                 gsmCompatibleSpecs.forEach { put(it.modelKey, it) }
             }
-            val twinKeySet = stage1Twins.map { SmartQueryEngine.normalizeModelKeyForMatch(it) }.toSet()
+            val twinKeySet = validatedTwins.map { SmartQueryEngine.normalizeModelKeyForMatch(it) }.toSet()
             val gsmKeySet = gsmCompatibleSpecs.map { it.modelKey }.toSet()
 
             val effectiveHeroModel = heroSpec?.model?.ifBlank { displayTarget } ?: displayTarget
@@ -450,23 +510,21 @@ class AiResponseRepository(context: Context) {
             }
 
             val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-            val aiName = when {
-                activeSources.size >= 2 -> AI_NAME_THREE_SOURCE_FUSION
-                dualCatalogModels.isNotEmpty() -> AI_NAME_DUAL_CATALOG
-                else -> AI_NAME_VERIFIED_TWIN
+            val engineSubtitle = when {
+                validatedCatalogModels.isNotEmpty() && heroSpec != null -> "Mold + Spec Consensus"
+                validatedCatalogModels.isNotEmpty() && validatedRetailModels.isNotEmpty() -> "Mold + Web Consensus"
+                validatedCatalogModels.isNotEmpty() -> "Factory Mold Consensus"
+                heroSpec != null && validatedRetailModels.isNotEmpty() -> "Spec + Web Consensus"
+                heroSpec != null -> "Verified Spec Lock"
+                else -> "Verified Twin Match"
             }
-            val stageTag = when {
-                activeSources.size >= 2 -> "3-SOURCE FUSION • ${activeSources.joinToString(" + ").uppercase(Locale.ROOT)}"
-                heroSpec != null -> "GSMArena SPEC • VERIFIED"
-                dualCatalogModels.isNotEmpty() -> "STAGE 2 • DUAL CATALOG"
-                else -> "STAGE 1 • VERIFIED TWIN"
-            }
+            val stageTag = activeSources.joinToString(" + ").ifBlank { "VERIFIED" }
 
             val resp = AiCompatibilityResponse(
                 query = rawInput,
                 normalizedQuery = effectiveHeroModel,
-                respondingAiName = aiName,
-                respondingModelId = "3-source-fusion-v4",
+                respondingAiName = engineSubtitle,
+                respondingModelId = "consensus-engine-v5",
                 matchedModels = filteredNames,
                 rawText = formatBulletList(filteredNames),
                 latencyMs = latency,
@@ -766,9 +824,11 @@ class AiResponseRepository(context: Context) {
         val neMinuteMoldGroups = neMinuteDeferred.await()
 
         val searchedKey = SmartQueryEngine.normalizeModelKeyForMatch(searchedModel)
-        val scoreMap = LinkedHashMap<String, Pair<String, Int>>()
+        // Track label, accumulated consensus weight, and source bitmask (1 = Meibo, 2 = NE-Minute)
+        data class MoldConsensusEntry(val label: String, val score: Int, val sourcesMask: Int, val moldCount: Int)
+        val scoreMap = LinkedHashMap<String, MoldConsensusEntry>()
 
-        fun recordFromVerifiedMold(moldModels: List<String>, baseWeight: Int) {
+        fun recordFromVerifiedMold(moldModels: List<String>, baseWeight: Int, sourceBit: Int) {
             val isTightVerifiedMold = moldModels.size <= STRICT_MOLD_MAX_NOISY_GROUP_SIZE
             for (cleaned in moldModels) {
                 val candKey = SmartQueryEngine.normalizeModelKeyForMatch(cleaned)
@@ -779,40 +839,57 @@ class AiResponseRepository(context: Context) {
 
                 // Tier/Screen Conflict Guard:
                 // Never pair flat/budget (Lite, Play, C, A, E) with curved flagship (Pro, Pro+, Ultra, Edge)
-                // unless verified in model_aliases.json OR inside a tight verified single-glass mold (<= 6 models) with same brand.
+                // unless verified in model_aliases.json OR inside a tight verified single-glass mold (<= 8 models) with same brand.
                 if (hasTierConflict && !isVerifiedTwin) {
                     val sameBrandTightMold = isTightVerifiedMold &&
-                        moldModels.size <= 6 &&
+                        moldModels.size <= 8 &&
                         searchedBrand != null &&
-                        extractLeadingBrandToken(cleaned) == searchedBrand &&
+                        (extractLeadingBrandToken(cleaned) == searchedBrand ||
+                            (searchedBrand == "nothing" && extractLeadingBrandToken(cleaned) == "cmf") ||
+                            (searchedBrand == "cmf" && extractLeadingBrandToken(cleaned) == "nothing")) &&
                         !cleaned.contains("(Curved)", ignoreCase = true)
                     if (!sameBrandTightMold) continue
                 }
 
                 val existing = scoreMap[candKey]
                 if (existing == null) {
-                    scoreMap[candKey] = cleaned to baseWeight
+                    scoreMap[candKey] = MoldConsensusEntry(
+                        label = cleaned,
+                        score = baseWeight,
+                        sourcesMask = sourceBit,
+                        moldCount = 1
+                    )
                 } else {
-                    val bestLabel = chooseCleanerLabel(existing.first, cleaned)
-                    scoreMap[candKey] = bestLabel to (existing.second + baseWeight)
+                    val bestLabel = chooseCleanerLabel(existing.label, cleaned)
+                    val combinedMask = existing.sourcesMask or sourceBit
+                    scoreMap[candKey] = MoldConsensusEntry(
+                        label = bestLabel,
+                        score = existing.score + baseWeight,
+                        sourcesMask = combinedMask,
+                        moldCount = existing.moldCount + 1
+                    )
                 }
             }
         }
 
         meiboMoldGroups.forEachIndexed { idx, group ->
-            val weight = (10 - idx).coerceAtLeast(3)
-            recordFromVerifiedMold(group, weight)
+            val weight = (12 - idx).coerceAtLeast(4)
+            recordFromVerifiedMold(group, weight, sourceBit = 1)
         }
         neMinuteMoldGroups.forEachIndexed { idx, group ->
-            val weight = (11 - idx).coerceAtLeast(4)
-            recordFromVerifiedMold(group, weight)
+            val weight = (12 - idx).coerceAtLeast(4)
+            recordFromVerifiedMold(group, weight, sourceBit = 2)
         }
 
+        // Dual-catalog confirmed models (Meibo AND NE-Minute = sourcesMask == 3) get top consensus boost
         scoreMap.values
-            .sortedByDescending { (label, freqScore) ->
-                freqScore * 10 + (SmartQueryEngine.fuzzyScore(searchedModel, label) * 15.0).toInt()
+            .sortedByDescending { entry ->
+                val dualSourceBonus = if (entry.sourcesMask == 3) 400 else 0
+                val multiMoldBonus = (entry.moldCount - 1).coerceAtLeast(0) * 35
+                dualSourceBonus + multiMoldBonus + entry.score * 10 +
+                    (SmartQueryEngine.fuzzyScore(searchedModel, entry.label) * 15.0).toInt()
             }
-            .map { it.first }
+            .map { it.label }
             .take(18)
     }
 
@@ -1045,9 +1122,29 @@ class AiResponseRepository(context: Context) {
         return SmartQueryEngine.formatDisplayModel(cleaned)
     }
 
-    private fun mergeAndDeduplicateModels(
-        primary: List<String>,
-        secondary: List<String>,
+    private suspend fun filterModelsByPhysicalLock(
+        models: List<String>,
+        heroSpec: DeviceSpecEntity?,
+        allowSameDisplayFactoryMold: Boolean
+    ): List<String> {
+        if (models.isEmpty() || heroSpec == null) return models
+        val kept = ArrayList<String>(models.size)
+        for (model in models) {
+            currentCoroutineContext().ensureActive()
+            if (gsmArenaRepository.isModelPhysicallyCompatibleWithHero(
+                    hero = heroSpec,
+                    candidateModel = model,
+                    allowSameDisplayFactoryMold = allowSameDisplayFactoryMold
+                )
+            ) {
+                kept.add(model)
+            }
+        }
+        return kept
+    }
+
+    private fun mergeConsensusModels(
+        orderedLayers: List<List<String>>,
         searchedModel: String,
         limit: Int
     ): List<String> {
@@ -1064,9 +1161,125 @@ class AiResponseRepository(context: Context) {
             }
         }
 
-        primary.forEach(::addIfNew)
-        secondary.forEach(::addIfNew)
+        for (layer in orderedLayers) {
+            layer.forEach(::addIfNew)
+            if (out.size >= limit) break
+        }
         return out
+    }
+
+    /**
+     * Layer 4: Free Keyless Web Retail Consensus (DuckDuckGo HTML snippet check).
+     * Zero API keys, zero tokens, LruCache-backed, 3.5s cap, gracefully skipped if offline or throttled.
+     * Extracts co-listed phone models from retail glass titles/descriptions that explicitly mention
+     * the exact searched phone model; candidates are then gated by strict physical dimension validation.
+     */
+    private suspend fun fetchWebRetailConsensus(
+        searchedModel: String,
+        bypassCache: Boolean
+    ): List<String> {
+        val cleanTarget = SmartQueryEngine.normalizeCatalogModelLabel(searchedModel).ifBlank { searchedModel.trim() }
+        val cacheKey = SmartQueryEngine.normalizeModelKeyForMatch(cleanTarget)
+        if (cacheKey.length < 3) return emptyList()
+
+        if (!bypassCache) {
+            retailConsensusCache.get(cacheKey)?.let { return it }
+        }
+
+        val hits = withTimeoutOrNull(RETAIL_WEB_TIMEOUT_MS) {
+            try {
+                val queryStr = "\"$cleanTarget\" tempered glass compatible"
+                val encoded = URLEncoder.encode(queryStr, "UTF-8")
+                val url = "https://html.duckduckgo.com/html/?q=$encoded"
+                val client = NetworkHelper.createShortTimeoutClient(timeoutSeconds = 3L)
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", RETAIL_BROWSER_USER_AGENT)
+                    .header("Accept", "text/html,application/xhtml+xml")
+                    .header("Accept-Language", "en-US,en;q=0.9")
+                    .build()
+
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@withTimeoutOrNull emptyList()
+                    val html = resp.body?.string().orEmpty()
+                    if (html.isBlank()) return@withTimeoutOrNull emptyList()
+                    extractRetailConsensusModels(html, cleanTarget, cacheKey)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.d(AI_REPO_TAG, "Web retail consensus skipped for '$cleanTarget': ${t.message}")
+                emptyList()
+            }
+        }.orEmpty()
+
+        if (hits.isNotEmpty()) {
+            retailConsensusCache.put(cacheKey, hits)
+        }
+        return hits
+    }
+
+    private fun extractRetailConsensusModels(
+        html: String,
+        searchedModel: String,
+        searchedKey: String
+    ): List<String> {
+        val doc = Jsoup.parse(html)
+        val resultBlocks = doc.select(".result, .web-result")
+        if (resultBlocks.isEmpty()) return emptyList()
+
+        val freqMap = LinkedHashMap<String, Pair<String, Int>>()
+        val searchedNoBrand = SmartQueryEngine.normalizeModelKeyForMatch(
+            SmartQueryEngine.dropLeadingBrand(searchedModel)
+        )
+
+        for (block in resultBlocks.take(10)) {
+            val titleText = block.selectFirst("a.result__a")?.text().orEmpty()
+            val snippetText = block.selectFirst(".result__snippet")?.text().orEmpty()
+            val combined = "$titleText • $snippetText"
+            if (combined.length < 10) continue
+
+            // Only trust a retail snippet if it actually mentions the searched phone model
+            val combinedKey = SmartQueryEngine.normalizeModelKeyForMatch(combined)
+            val mentionsTarget = combinedKey.contains(searchedKey) ||
+                (searchedNoBrand.length >= 4 && combinedKey.contains(searchedNoBrand))
+            if (!mentionsTarget) continue
+
+            // Must look like a tempered glass / screen protector listing
+            val lowerCombined = combined.lowercase(Locale.ROOT)
+            if (!lowerCombined.contains("glass") &&
+                !lowerCombined.contains("protector") &&
+                !lowerCombined.contains("guard")
+            ) {
+                continue
+            }
+
+            val seenInBlock = HashSet<String>()
+            for (match in RETAIL_PHONE_MENTION_REGEX.findAll(combined)) {
+                val rawMention = match.groupValues.getOrNull(1)?.trim().orEmpty()
+                val cleaned = cleanCatalogModelName(rawMention) ?: continue
+                val candKey = SmartQueryEngine.normalizeModelKeyForMatch(cleaned)
+                if (candKey.length < 4 || candKey == searchedKey || !seenInBlock.add(candKey)) continue
+                if (!cleaned.any(Char::isDigit)) continue
+                if (SmartQueryEngine.hasTierOrScreenConflict(searchedModel, cleaned) &&
+                    !SmartQueryEngine.areVerifiedTwins(searchedModel, cleaned)
+                ) {
+                    continue
+                }
+                val existing = freqMap[candKey]
+                if (existing == null) {
+                    freqMap[candKey] = cleaned to 1
+                } else {
+                    freqMap[candKey] = chooseCleanerLabel(existing.first, cleaned) to (existing.second + 1)
+                }
+            }
+        }
+
+        // Prioritize models co-mentioned across multiple retail listings
+        return freqMap.values
+            .sortedByDescending { it.second }
+            .map { it.first }
+            .take(8)
     }
 
     /**
