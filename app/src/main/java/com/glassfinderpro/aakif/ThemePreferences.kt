@@ -104,6 +104,10 @@ class ThemePreferences(private val context: Context) {
         val CACHED_RELEASE_JSON_KEY = stringPreferencesKey("cached_release_json")
         val CACHED_RELEASE_NOTES_KEY = stringPreferencesKey("cached_release_notes")
         val CACHED_RELEASE_VERSION_KEY = stringPreferencesKey("cached_release_version")
+
+        // AI Response Engine
+        val AI_MODEL_PREF_KEY = stringPreferencesKey("ai_model_preference")
+        val AI_AUTO_FETCH_KEY = booleanPreferencesKey("ai_auto_fetch_on_tab")
     }
 
     private val bootPrefs: SharedPreferences by lazy {
@@ -941,7 +945,30 @@ class ThemePreferences(private val context: Context) {
             prefs[UPDATE_ON_WIFI_ONLY_KEY] = false
             prefs[SHOW_OFFLINE_INDICATOR_KEY] = true
             prefs[VOICE_SEARCH_ENABLED_KEY] = true
+            prefs[AI_MODEL_PREF_KEY] = AiModelPreference.AUTO.key
+            prefs[AI_AUTO_FETCH_KEY] = true
             mirrorBootPrefs(prefs)
+        }
+    }
+
+    // AI Response Engine preferences
+    val aiModelPreference: Flow<AiModelPreference> = context.dataStore.data.map { prefs ->
+        AiModelPreference.fromKey(prefs[AI_MODEL_PREF_KEY])
+    }
+
+    val aiAutoFetchOnTab: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[AI_AUTO_FETCH_KEY] ?: true
+    }
+
+    suspend fun setAiModelPreference(preference: AiModelPreference) {
+        context.dataStore.edit { prefs ->
+            prefs[AI_MODEL_PREF_KEY] = preference.key
+        }
+    }
+
+    suspend fun setAiAutoFetchOnTab(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[AI_AUTO_FETCH_KEY] = enabled
         }
     }
 }

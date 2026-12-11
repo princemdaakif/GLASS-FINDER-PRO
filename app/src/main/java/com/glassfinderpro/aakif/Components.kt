@@ -500,6 +500,7 @@ fun PillSearchBar(
     onPasteClipboardClick: (() -> Unit)? = null,
     onSyncToOtherTabClick: (() -> Unit)? = null,
     otherTabLabel: String = "",
+    crossTabJumps: List<Pair<String, () -> Unit>> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val colors = NeoTheme.colors
@@ -699,10 +700,18 @@ fun PillSearchBar(
 
         val showClipboardPaste = !clipboardHint.isNullOrBlank() && onPasteClipboardClick != null &&
             !clipboardHint.equals(query.trim(), ignoreCase = true) && !isListening
-        val showSyncChip = query.isNotBlank() && onSyncToOtherTabClick != null && otherTabLabel.isNotBlank()
+        val effectiveJumps = remember(query, crossTabJumps, otherTabLabel, onSyncToOtherTabClick) {
+            when {
+                query.isBlank() -> emptyList()
+                crossTabJumps.isNotEmpty() -> crossTabJumps
+                onSyncToOtherTabClick != null && otherTabLabel.isNotBlank() ->
+                    listOf("Check in $otherTabLabel" to onSyncToOtherTabClick)
+                else -> emptyList()
+            }
+        }
 
-        if (showClipboardPaste || showSyncChip) {
-            Row(
+        if (showClipboardPaste || effectiveJumps.isNotEmpty()) {
+            LazyRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 8.dp),
@@ -710,27 +719,36 @@ fun PillSearchBar(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (showClipboardPaste) {
-                    NeoDashedChip(
-                        label = "Paste: ${clipboardHint!!.take(18)}",
-                        onClick = {
-                            performConfiguredHaptic(view, uiConfig.hapticStrength)
-                            onPasteClipboardClick?.invoke()
-                        },
-                        modifier = Modifier.testTag("paste_clipboard_chip"),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                    )
+                    item(key = "paste_clipboard_chip", contentType = "action_chip") {
+                        NeoDashedChip(
+                            label = "Paste: ${clipboardHint!!.take(18)}",
+                            onClick = {
+                                performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                onPasteClipboardClick?.invoke()
+                            },
+                            modifier = Modifier.testTag("paste_clipboard_chip"),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
                 }
-                if (showSyncChip) {
+                items(
+                    items = effectiveJumps,
+                    key = { it.first },
+                    contentType = { "cross_tab_chip" }
+                ) { (chipLabel, onJump) ->
+                    val isAiJump = chipLabel.contains("AI", ignoreCase = true)
                     NeoChip(
-                        label = "Check in $otherTabLabel",
+                        label = chipLabel,
                         selected = false,
-                        leadingIcon = Icons.Default.SwapHoriz,
+                        leadingIcon = if (isAiJump) Icons.Default.AutoAwesome else Icons.Default.SwapHoriz,
                         onClick = {
                             performConfiguredHaptic(view, uiConfig.hapticStrength)
-                            onSyncToOtherTabClick?.invoke()
+                            onJump()
                         },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        modifier = Modifier.testTag("sync_other_tab_chip")
+                        modifier = Modifier.testTag(
+                            "jump_chip_${chipLabel.lowercase().replace(' ', '_')}"
+                        )
                     )
                 }
             }

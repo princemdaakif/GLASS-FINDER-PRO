@@ -65,10 +65,12 @@ class MainActivity : ComponentActivity() {
 
     private val meiboViewModel: MeiboViewModel by viewModels()
     private val neMinuteViewModel: NEMinuteViewModel by viewModels()
+    private val aiResponseViewModel: AiResponseViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
 
         val themePreferences by lazy { ThemePreferences(applicationContext) }
@@ -134,6 +136,12 @@ class MainActivity : ComponentActivity() {
             val pinnedItems by pinnedStorage.pinnedItems.collectAsStateWithLifecycle(initialValue = emptyList())
             val pinnedIds by pinnedStorage.pinnedIds.collectAsStateWithLifecycle(initialValue = emptySet())
             val recentScans by themePreferences.scanHistory.collectAsStateWithLifecycle(initialValue = emptyList())
+            val aiModelPref by themePreferences.aiModelPreference.collectAsStateWithLifecycle(initialValue = AiModelPreference.AUTO)
+            val aiAutoFetchOnTab by themePreferences.aiAutoFetchOnTab.collectAsStateWithLifecycle(initialValue = true)
+
+            LaunchedEffect(aiModelPref) {
+                aiResponseViewModel.setModelPreference(aiModelPref)
+            }
 
             val reduceAnimations = appUiConfig.animationsDisabled
 
@@ -330,11 +338,40 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                fun executeAiResponseSearch(query: String, bypassCache: Boolean = false) {
+                    val q = query.trim()
+                    if (q.isNotEmpty()) {
+                        meiboSearchText = q
+                        neMinuteSearchText = q
+                        meiboViewModel.searchWithQuery(q)
+                        neMinuteViewModel.searchWithQuery(q)
+                        aiResponseViewModel.searchWithQuery(q, bypassCache = bypassCache, preferenceOverride = aiModelPref)
+
+                        if (!noSearchHistory) {
+                            scope.launch(Dispatchers.IO) {
+                                try {
+                                    database.searchDao().recordSearch(q)
+                                } catch (_: Exception) {}
+                            }
+                        }
+                    }
+                }
+
                 fun executeSearchForCurrentTab(query: String) {
-                    if (currentTab == 0) {
-                        executeMeiboSearch(query)
-                    } else {
-                        executeNEMinuteSearch(query)
+                    when (currentTab) {
+                        0 -> executeMeiboSearch(query)
+                        1 -> executeNEMinuteSearch(query)
+                        else -> executeAiResponseSearch(query)
+                    }
+                }
+
+                // Auto-load AI Response when switching to AI Response tab with an active search query
+                LaunchedEffect(currentTab, aiAutoFetchOnTab, aiModelPref) {
+                    if (currentTab == 2 && aiAutoFetchOnTab) {
+                        val activeQ = meiboSearchText.trim()
+                        if (activeQ.isNotEmpty()) {
+                            aiResponseViewModel.searchWithQuery(activeQ, preferenceOverride = aiModelPref)
+                        }
                     }
                 }
 
@@ -508,10 +545,10 @@ class MainActivity : ComponentActivity() {
                                 if (newClipboard.isNotBlank() && newClipboard != lastClipboardText) {
                                     val cleaned = GoogleLensHelper.cleanLensText(newClipboard)
                                     if (cleaned.isNotBlank()) {
-                                        if (waitingForScanTab == 0) {
-                                            executeMeiboSearch(cleaned)
-                                        } else {
-                                            executeNEMinuteSearch(cleaned)
+                                        when (waitingForScanTab) {
+                                            0 -> executeMeiboSearch(cleaned)
+                                            1 -> executeNEMinuteSearch(cleaned)
+                                            else -> executeAiResponseSearch(cleaned)
                                         }
                                         scope.launch {
                                             snackbarHostState.showSnackbar("Scanned: $cleaned")
@@ -519,10 +556,10 @@ class MainActivity : ComponentActivity() {
                                     }
                                 } else if (lastDetectedOcrText.isNotBlank()) {
                                     val cleaned = lastDetectedOcrText
-                                    if (waitingForScanTab == 0) {
-                                        executeMeiboSearch(cleaned)
-                                    } else {
-                                        executeNEMinuteSearch(cleaned)
+                                    when (waitingForScanTab) {
+                                        0 -> executeMeiboSearch(cleaned)
+                                        1 -> executeNEMinuteSearch(cleaned)
+                                        else -> executeAiResponseSearch(cleaned)
                                     }
                                     scope.launch {
                                         snackbarHostState.showSnackbar("Detected model: $cleaned")
@@ -569,7 +606,7 @@ class MainActivity : ComponentActivity() {
                                         OfflineBanner(visible = !isOnline)
                                     }
 
-                                    if (!showSettings && activeTool == null && (currentTab == 0 || currentTab == 1)) {
+                                    if (!showSettings && activeTool == null && currentTab in 0..2) {
                                         OptInTopBar(
                                             currentTab = currentTab,
                                             onToolsClick = {
@@ -581,6 +618,7 @@ class MainActivity : ComponentActivity() {
                                                 neMinuteSearchText = ""
                                                 meiboViewModel.resetState()
                                                 neMinuteViewModel.resetState()
+                                                aiResponseViewModel.resetState()
                                                 scope.launch {
                                                     snackbarHostState.showSnackbar("Search reset")
                                                 }
@@ -591,23 +629,36 @@ class MainActivity : ComponentActivity() {
                                                 showSmartScanner = true
                                             },
                                             onRefreshClick = {
-                                                if (currentTab == 0) {
-                                                    val q = meiboSearchText.trim()
-                                                    if (q.isNotEmpty()) {
-                                                        meiboViewModel.searchWithQuery(q, bypassCache = true)
-                                                    } else {
-                                                        meiboViewModel.refresh()
+                                                when (currentTab) {
+                                                    0 -> {
+                                                        val q = meiboSearchText.trim()
+                                                        if (q.isNotEmpty()) {
+                                                            meiboViewModel.searchWithQuery(q, bypassCache = true)
+                                                        } else {
+                                                            meiboViewModel.refresh()
+                                                        }
                                                     }
-                                                } else {
-                                                    val q = neMinuteSearchText.trim()
-                                                    if (q.isNotEmpty()) {
-                                                        neMinuteViewModel.searchWithQuery(q, bypassCache = true)
-                                                    } else {
-                                                        neMinuteViewModel.refresh()
+                                                    1 -> {
+                                                        val q = neMinuteSearchText.trim()
+                                                        if (q.isNotEmpty()) {
+                                                            neMinuteViewModel.searchWithQuery(q, bypassCache = true)
+                                                        } else {
+                                                            neMinuteViewModel.refresh()
+                                                        }
+                                                    }
+                                                    else -> {
+                                                        val q = meiboSearchText.trim()
+                                                        if (q.isNotEmpty()) {
+                                                            aiResponseViewModel.searchWithQuery(q, bypassCache = true, preferenceOverride = aiModelPref)
+                                                        } else {
+                                                            aiResponseViewModel.refresh()
+                                                        }
                                                     }
                                                 }
                                                 scope.launch {
-                                                    snackbarHostState.showSnackbar("Refreshing compatibility data...")
+                                                    snackbarHostState.showSnackbar(
+                                                        if (currentTab == 2) "Refreshing AI compatibility..." else "Refreshing compatibility data..."
+                                                    )
                                                 }
                                             }
                                         )
@@ -735,7 +786,34 @@ class MainActivity : ComponentActivity() {
                                     )
                                 } else {
                                     Column(modifier = Modifier.fillMaxSize()) {
-                                        val currentSearchText = if (currentTab == 0) meiboSearchText else neMinuteSearchText
+                                        val currentSearchText = if (currentTab == 1) neMinuteSearchText else meiboSearchText
+                                        val crossTabJumps = remember(currentTab, currentSearchText, aiModelPref) {
+                                            val q = currentSearchText.trim()
+                                            if (q.isEmpty()) {
+                                                emptyList()
+                                            } else {
+                                                buildList {
+                                                    if (currentTab != 0) {
+                                                        add("Check in Meibo" to {
+                                                            currentTab = 0
+                                                            executeMeiboSearch(q)
+                                                        })
+                                                    }
+                                                    if (currentTab != 1) {
+                                                        add("Check in NE-Minute" to {
+                                                            currentTab = 1
+                                                            executeNEMinuteSearch(q)
+                                                        })
+                                                    }
+                                                    if (currentTab != 2) {
+                                                        add("Check in AI Response" to {
+                                                            currentTab = 2
+                                                            executeAiResponseSearch(q)
+                                                        })
+                                                    }
+                                                }
+                                            }
+                                        }
                                         PillSearchBar(
                                             query = currentSearchText,
                                             onQueryChange = { newText ->
@@ -746,6 +824,7 @@ class MainActivity : ComponentActivity() {
                                                 if (newText.trim().isEmpty()) {
                                                     meiboViewModel.updateInputText("")
                                                     neMinuteViewModel.updateInputText("")
+                                                    aiResponseViewModel.updateInputText("")
                                                 } else {
                                                     debounceJob = scope.launch {
                                                         delay(280)
@@ -756,10 +835,10 @@ class MainActivity : ComponentActivity() {
                                             },
                                             onSearch = {
                                                 didYouMeanSuggestions = emptyList()
-                                                val q = if (currentTab == 0) meiboSearchText else neMinuteSearchText
+                                                val q = if (currentTab == 1) neMinuteSearchText else meiboSearchText
                                                 executeSearchForCurrentTab(q)
                                             },
-                                            placeholderText = "Search model, e.g. V70Elite",
+                                            placeholderText = if (currentTab == 2) "Ask AI, e.g. Vivo T2 Pro" else "Search model, e.g. V70Elite",
                                             recentSearches = recentSearches,
                                             onRecentSearchClick = { query ->
                                                 didYouMeanSuggestions = emptyList()
@@ -809,14 +888,7 @@ class MainActivity : ComponentActivity() {
                                                     clipboardHint = null
                                                 }
                                             },
-                                            onSyncToOtherTabClick = {
-                                                val targetTab = if (currentTab == 0) 1 else 0
-                                                currentTab = targetTab
-                                                if (currentSearchText.isNotBlank()) {
-                                                    executeSearchForCurrentTab(currentSearchText)
-                                                }
-                                            },
-                                            otherTabLabel = if (currentTab == 0) "NE-Minute" else "Meibo",
+                                            crossTabJumps = crossTabJumps,
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .padding(horizontal = NeoDimens.ScreenPadding, vertical = 10.dp)
@@ -923,6 +995,24 @@ class MainActivity : ComponentActivity() {
                                                     layoutMode = appUiConfig.catalogLayoutMode,
                                                     onCycleLayoutMode = cycleLayoutMode,
                                                     viewModel = neMinuteViewModel
+                                                )
+                                                2 -> AiResponseScreen(
+                                                    activeQuery = currentSearchText,
+                                                    viewModel = aiResponseViewModel,
+                                                    onSearchQuery = { query ->
+                                                        executeAiResponseSearch(query)
+                                                    },
+                                                    onCheckInMeibo = { query ->
+                                                        currentTab = 0
+                                                        executeMeiboSearch(query)
+                                                    },
+                                                    onCheckInNEMinute = { query ->
+                                                        currentTab = 1
+                                                        executeNEMinuteSearch(query)
+                                                    },
+                                                    showSnackbar = { msg ->
+                                                        scope.launch { snackbarHostState.showSnackbar(msg) }
+                                                    }
                                                 )
                                             }
                                         }
@@ -1106,7 +1196,11 @@ fun OptInTopBar(
     val uiConfig = NeoTheme.uiConfig
     val view = LocalView.current
     val iconShape = RoundedCornerShape(12.dp)
-    val catalogLabel = if (currentTab == 0) "Meibo Catalog" else "NE-Minute Catalog"
+    val catalogLabel = when (currentTab) {
+        0 -> "Meibo Catalog"
+        1 -> "NE-Minute Catalog"
+        else -> "AI Response"
+    }
 
     Column(
         modifier = Modifier
@@ -1250,7 +1344,7 @@ fun OptInTopBar(
 }
 
 /**
- * Clean 2-tab Material 3 NavigationBar for switching between Meibo and NE-Minute catalogs.
+ * Clean 3-tab Material 3 NavigationBar for switching between Meibo, NE-Minute, and AI Response.
  */
 @Composable
 fun NeoBottomNavigationBar(
@@ -1330,6 +1424,35 @@ fun NeoBottomNavigationBar(
                     unselectedTextColor = colors.textSecondary
                 ),
                 modifier = Modifier.testTag("tab_ne_minute")
+            )
+
+            NavigationBarItem(
+                selected = currentTab == 2,
+                onClick = {
+                    performConfiguredHaptic(view, uiConfig.hapticStrength)
+                    onTabSelected(2)
+                },
+                icon = {
+                    Icon(
+                        imageVector = Icons.Default.AutoAwesome,
+                        contentDescription = "AI Response"
+                    )
+                },
+                label = {
+                    Text(
+                        text = "AI Response",
+                        style = NeoTextStyles.MonoSmall.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                        maxLines = 1
+                    )
+                },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = colors.onAccentContainer,
+                    selectedTextColor = colors.accent,
+                    indicatorColor = colors.accentContainer,
+                    unselectedIconColor = colors.textSecondary,
+                    unselectedTextColor = colors.textSecondary
+                ),
+                modifier = Modifier.testTag("tab_ai_response")
             )
         }
     }

@@ -601,6 +601,8 @@ fun PerformanceAndDataSettingsPage(
     val updateOnWifiOnly by themePreferences.updateOnWifiOnly.collectAsState(initial = false)
     val lastUpdatedTime by themePreferences.lastUpdatedTime.collectAsState(initial = System.currentTimeMillis())
     val showOfflineIndicator by themePreferences.showOfflineIndicator.collectAsState(initial = true)
+    val aiModelPref by themePreferences.aiModelPreference.collectAsStateWithLifecycle(initialValue = AiModelPreference.AUTO)
+    val aiAutoFetchOnTab by themePreferences.aiAutoFetchOnTab.collectAsStateWithLifecycle(initialValue = true)
 
     var breakdown by remember { mutableStateOf(StorageBreakdown()) }
     fun reloadBreakdown() {
@@ -770,6 +772,57 @@ fun PerformanceAndDataSettingsPage(
                     }
                 }
             }
+        }
+
+        SettingsSectionCard(
+            title = "AI RESPONSE ENGINE",
+            icon = Icons.Default.AutoAwesome
+        ) {
+            Text(
+                text = "PRIMARY AI MODEL",
+                style = NeoTextStyles.MonoSmall,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(bottom = 10.dp)
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AiModelPreference.entries.forEach { pref ->
+                    SegmentButton(
+                        label = pref.shortLabel.uppercase(),
+                        isSelected = aiModelPref == pref,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        coroutineScope.launch {
+                            themePreferences.setAiModelPreference(pref)
+                            showSnackbar("AI model: ${pref.primaryDisplayName}")
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "Selected: ${aiModelPref.primaryDisplayName} (with automatic Flash-Lite failover)",
+                style = NeoTextStyles.Subtitle,
+                color = colors.textSecondary
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+            NeoDivider()
+
+            ModernSwitchRow(
+                title = "Auto-Load on AI Tab Switch",
+                subtitle = "Automatically query AI Response for the current search when switching tabs",
+                icon = Icons.Default.AutoAwesome,
+                checked = aiAutoFetchOnTab,
+                onCheckedChange = { enabled ->
+                    coroutineScope.launch {
+                        themePreferences.setAiAutoFetchOnTab(enabled)
+                        showSnackbar(if (enabled) "Auto-load AI response enabled" else "Manual AI trigger mode")
+                    }
+                }
+            )
         }
 
         SettingsSectionCard(
