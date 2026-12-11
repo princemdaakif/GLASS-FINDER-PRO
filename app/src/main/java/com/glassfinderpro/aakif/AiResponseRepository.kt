@@ -839,26 +839,23 @@ class AiResponseRepository(context: Context) {
         val scoreMap = LinkedHashMap<String, MoldConsensusEntry>()
 
         fun recordFromVerifiedMold(moldModels: List<String>, baseWeight: Int, sourceBit: Int) {
-            val isTightVerifiedMold = moldModels.size <= STRICT_MOLD_MAX_NOISY_GROUP_SIZE
             for (cleaned in moldModels) {
                 val candKey = SmartQueryEngine.normalizeModelKeyForMatch(cleaned)
                 if (candKey.length < 3 || candKey == searchedKey) continue
 
-                val isVerifiedTwin = SmartQueryEngine.areVerifiedTwins(searchedModel, cleaned)
+                val isVerifiedTwin = SmartQueryEngine.areVerifiedTwins(searchedModel, cleaned) ||
+                    verifiedTwins.any { SmartQueryEngine.normalizeModelKeyForMatch(it) == candKey }
                 val hasTierConflict = SmartQueryEngine.hasTierOrScreenConflict(searchedModel, cleaned)
+                val hasSeriesVariantConflict = SmartQueryEngine.hasSeriesVariantConflict(searchedModel, cleaned)
 
-                // Tier/Screen Conflict Guard:
-                // Never pair flat/budget (Lite, Play, C, A, E) with curved flagship (Pro, Pro+, Ultra, Edge)
-                // unless verified in model_aliases.json OR inside a tight verified single-glass mold (<= 8 models) with same brand.
-                if (hasTierConflict && !isVerifiedTwin) {
-                    val sameBrandTightMold = isTightVerifiedMold &&
-                        moldModels.size <= 8 &&
-                        searchedBrand != null &&
-                        (extractLeadingBrandToken(cleaned) == searchedBrand ||
-                            (searchedBrand == "nothing" && extractLeadingBrandToken(cleaned) == "cmf") ||
-                            (searchedBrand == "cmf" && extractLeadingBrandToken(cleaned) == "nothing")) &&
-                        !cleaned.contains("(Curved)", ignoreCase = true)
-                    if (!sameBrandTightMold) continue
+                // A verified factory mold (Meibo or NE-Minute) explicitly listing both models together
+                // is trusted ONLY if it is a tight single-glass mold (<= 10 models) and not an opposite
+                // flat-vs-curved clash. Broad noisy catalog cards (> 10 models) never bypass suffix isolation.
+                if (hasSeriesVariantConflict && !isVerifiedTwin && moldModels.size > 10) {
+                    continue
+                }
+                if (hasTierConflict && !hasSeriesVariantConflict && !isVerifiedTwin && moldModels.size > 10) {
+                    continue
                 }
 
                 val existing = scoreMap[candKey]
@@ -1059,23 +1056,43 @@ class AiResponseRepository(context: Context) {
 
         for (raw in rawEntries) {
             val cleaned = cleanCatalogModelName(raw) ?: continue
-            // If a catalog entry omits the brand (e.g. "X8B" inside a "Honor" card), keep it clean;
-            // normalize key so "荣耀200LITE" and "HONOR 200 LITE" dedupe cleanly
-            val key = SmartQueryEngine.normalizeModelKeyForMatch(cleaned)
+            val existingBrand = extractLeadingBrandToken(cleaned)
+            val mentionsOtherBrandOrLine = containsAnyBrandOrDistinctLine(cleaned)
+
+            // NEVER blindly prepend titleBrand onto another brand/sub-brand or line
+            // (e.g. iQOO, Nothing, Phone 4a, Moto, Mt G67, Redmi, POCO, Realme, OPPO, OnePlus, Samsung, Honor)
+            val labeled = if (existingBrand == null &&
+                !mentionsOtherBrandOrLine &&
+                titleBrand != null &&
+                cleaned.any { it.isDigit() } &&
+                cleaned.length <= 10
+            ) {
+                SmartQueryEngine.normalizeCanonicalChipLabel("$titleBrand $cleaned").ifBlank { cleaned }
+            } else {
+                cleaned
+            }
+
+            val key = SmartQueryEngine.normalizeModelKeyForMatch(labeled)
             if (key.length >= 2 && seenKeys.add(key)) {
-                val labeled = if (extractLeadingBrandToken(cleaned) == null &&
-                    titleBrand != null &&
-                    cleaned.any { it.isDigit() } &&
-                    cleaned.length <= 12
-                ) {
-                    SmartQueryEngine.formatDisplayModel("$titleBrand $cleaned")
-                } else {
-                    cleaned
-                }
                 out.add(labeled)
             }
         }
         return out
+    }
+
+    private fun containsAnyBrandOrDistinctLine(label: String): Boolean {
+        val lower = label.trim().lowercase(Locale.ROOT)
+        if (lower.isEmpty()) return false
+        val tokens = lower.split(Regex("""[\s\-/+]+""")).filter { it.isNotEmpty() }
+        val knownNonBrandlessTokens = setOf(
+            "iqoo", "nothing", "cmf", "phone", "moto", "motorola", "mt", "redmi", "poco",
+            "xiaomi", "realme", "narzo", "oppo", "reno", "find", "oneplus", "nord",
+            "samsung", "galaxy", "honor", "huawei", "mate", "nova", "iphone", "ipad",
+            "apple", "google", "pixel", "tecno", "spark", "camon", "pova", "infinix",
+            "itel", "nokia", "hmd", "lava", "sony", "xperia", "asus", "rog", "lenovo",
+            "nubia", "zte", "meizu", "vivo"
+        )
+        return tokens.any { it in knownNonBrandlessTokens }
     }
 
     private fun extractLeadingBrandToken(label: String): String? {
@@ -1084,13 +1101,13 @@ class AiResponseRepository(context: Context) {
         val firstWord = lower.substringBefore(' ')
         return when (firstWord) {
             "honor", "huawei", "xiaomi", "redmi", "poco", "samsung", "galaxy",
-            "vivo", "iqoo", "oppo", "realme", "oneplus", "motorola", "moto",
-            "tecno", "infinix", "itel", "iphone", "apple", "google", "pixel",
+            "vivo", "iqoo", "oppo", "realme", "oneplus", "motorola", "moto", "mt",
+            "tecno", "infinix", "itel", "iphone", "ipad", "apple", "google", "pixel",
             "nothing", "cmf", "nokia", "meizu", "nubia", "zte", "lenovo", "lava", "asus", "sony", "hmd" ->
                 when (firstWord) {
                     "galaxy" -> "samsung"
-                    "moto" -> "motorola"
-                    "apple" -> "iphone"
+                    "moto", "mt" -> "motorola"
+                    "apple", "ipad" -> "iphone"
                     "pixel" -> "google"
                     else -> firstWord
                 }
@@ -1103,7 +1120,11 @@ class AiResponseRepository(context: Context) {
         val candHasParen = candidate.contains('(')
         if (existingHasParen && !candHasParen) return candidate
         if (!existingHasParen && candHasParen) return existing
-        return if (candidate.length in (existing.length + 1)..34) candidate else existing
+        val existingHasRedundantVivoIqoo = existing.startsWith("Vivo iQOO", ignoreCase = true)
+        val candHasRedundantVivoIqoo = candidate.startsWith("Vivo iQOO", ignoreCase = true)
+        if (existingHasRedundantVivoIqoo && !candHasRedundantVivoIqoo) return candidate
+        if (!existingHasRedundantVivoIqoo && candHasRedundantVivoIqoo) return existing
+        return if (candidate.length in 4 until existing.length) candidate else existing
     }
 
     private fun splitCatalogEntry(raw: String): List<String> {
@@ -1115,13 +1136,10 @@ class AiResponseRepository(context: Context) {
         val translated = SmartQueryEngine.normalizeCatalogModelLabel(raw)
         if (translated.isBlank()) return null
         val noGlassNoise = GLASS_NOISE_REGEX.replace(translated, " ")
-        val cleaned = MULTI_SPACE_REGEX.replace(noGlassNoise, " ")
-            .trim()
-            .trim('-', '•', '*', ':', '.', '(', ')')
-            .trim()
-        if (cleaned.length < 3 || cleaned.length > 42) return null
-        if (!cleaned.any { it.isLetter() }) return null
-        val lower = cleaned.lowercase(Locale.ROOT)
+        val canonical = SmartQueryEngine.normalizeCanonicalChipLabel(noGlassNoise)
+        if (canonical.length < 3 || canonical.length > 42) return null
+        if (!canonical.any { it.isLetter() }) return null
+        val lower = canonical.lowercase(Locale.ROOT)
         if (lower.startsWith("model code") ||
             lower.startsWith("special glue") ||
             lower == "general" ||
@@ -1129,7 +1147,7 @@ class AiResponseRepository(context: Context) {
         ) {
             return null
         }
-        return SmartQueryEngine.formatDisplayModel(cleaned)
+        return canonical
     }
 
     private suspend fun filterModelsByPhysicalLock(
@@ -1249,11 +1267,10 @@ class AiResponseRepository(context: Context) {
             val combined = "$titleText • $snippetText"
             if (combined.length < 10) continue
 
-            // Only trust a retail snippet if it actually mentions the searched phone model
-            val combinedKey = SmartQueryEngine.normalizeModelKeyForMatch(combined)
-            val mentionsTarget = combinedKey.contains(searchedKey) ||
-                (searchedNoBrand.length >= 4 && combinedKey.contains(searchedNoBrand))
-            if (!mentionsTarget) continue
+            // Strict word-boundary match: "T5 PRO" must NOT match "T5" or "T5X", and "T5" must NOT match "T5 PRO"
+            if (!SmartQueryEngine.containsExactModelWordBoundary(combined, searchedModel)) {
+                continue
+            }
 
             // Must look like a tempered glass / screen protector listing
             val lowerCombined = combined.lowercase(Locale.ROOT)
@@ -1271,6 +1288,10 @@ class AiResponseRepository(context: Context) {
                 val candKey = SmartQueryEngine.normalizeModelKeyForMatch(cleaned)
                 if (candKey.length < 4 || candKey == searchedKey || !seenInBlock.add(candKey)) continue
                 if (!cleaned.any(Char::isDigit)) continue
+                // Strictly reject same-series variant collisions (T5 vs T5 Pro vs T5x) and tier/screen clashes
+                if (SmartQueryEngine.hasSeriesVariantConflict(searchedModel, cleaned)) {
+                    continue
+                }
                 if (SmartQueryEngine.hasTierOrScreenConflict(searchedModel, cleaned) &&
                     !SmartQueryEngine.areVerifiedTwins(searchedModel, cleaned)
                 ) {
@@ -1285,8 +1306,9 @@ class AiResponseRepository(context: Context) {
             }
         }
 
-        // Prioritize models co-mentioned across multiple retail listings
+        // Only trust web snippet candidates corroborated across multiple retail listings (or verified twins)
         return freqMap.values
+            .filter { (label, count) -> count >= 2 || SmartQueryEngine.areVerifiedTwins(searchedModel, label) }
             .sortedByDescending { it.second }
             .map { it.first }
             .take(8)

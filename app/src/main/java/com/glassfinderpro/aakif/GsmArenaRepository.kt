@@ -8,8 +8,10 @@ import coil.imageLoader
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -27,14 +29,16 @@ import org.jsoup.Jsoup
 import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
 private const val GSM_TAG = "GsmArenaRepository"
 private const val GSM_BASE_URL = "https://www.gsmarena.com/"
+private const val GSM_BIGPIC_BASE_URL = "https://fdn2.gsmarena.com/vv/bigpic/"
 private const val GSM_USER_AGENT =
     "Mozilla/5.0 (Linux; Android 15; Pixel 9 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-private const val GSM_SEARCH_TIMEOUT_MS = 3_000L
-private const val GSM_DETAIL_TIMEOUT_MS = 4_500L
+private const val GSM_SEARCH_TIMEOUT_MS = 2_200L
+private const val GSM_DETAIL_TIMEOUT_MS = 4_200L
 private const val HEIGHT_TOLERANCE_MM = 0.20
 private const val WIDTH_TOLERANCE_MM = 0.15
 private const val DISPLAY_INCHES_TOLERANCE = 0.03
@@ -391,12 +395,13 @@ class GsmArenaRepository private constructor(context: Context) {
     }
 
     /**
-     * 100% Dynamic Live GSMArena Autocomplete:
+     * 100% Dynamic Fast Parallel Live GSMArena Autocomplete:
      * 1. Checks 200-entry LruCache for instant repeat hits.
-     * 2. Queries GSMArena's fast sQuickSearch=yes endpoint first (3000ms timeout, full browser headers).
-     * 3. Falls back immediately to res.php3?sSearch= if sQuickSearch returns empty.
-     * 4. Progressively trims trailing words/digits if a long query returns 0 hits so users always
-     *    get real live GSMArena models while typing.
+     * 2. Races GSMArena's `results.php3?sQuickSearch=yes&sName=` and `res.php3?sSearch=` endpoints
+     *    in parallel (2200ms timeout, full mobile Chrome headers), taking whichever responds first
+     *    with valid `div.makers` items.
+     * 3. Progressively trims trailing words/digits (e.g., `"VIVO T5 PRO"` -> `"VIVO T5"` -> `"VIVO"`)
+     *    when a full query returns 0 hits so users always get a live selectable list while typing.
      */
     suspend fun searchLiveAutocomplete(query: String, limit: Int = 25): List<AutocompletePhoneItem> =
         withContext(Dispatchers.IO) {
@@ -409,7 +414,7 @@ class GsmArenaRepository private constructor(context: Context) {
             }
 
             val progressiveQueries = buildProgressiveQueries(cleaned)
-            val resolved = withTimeoutOrNull(6_000L) {
+            val resolved = withTimeoutOrNull(4_500L) {
                 for (candidate in progressiveQueries) {
                     currentCoroutineContext().ensureActive()
                     val candKey = SmartQueryEngine.normalizeModelKeyForMatch(candidate)
@@ -422,30 +427,13 @@ class GsmArenaRepository private constructor(context: Context) {
                         return@withTimeoutOrNull cachedHits
                     }
 
-                    val encoded = URLEncoder.encode(candidate, "UTF-8")
-
-                    // Primary: GSMArena official fast autocomplete endpoint
-                    val quickUrl = "${GSM_BASE_URL}results.php3?sQuickSearch=yes&sName=$encoded"
-                    val quickHits = fetchSearchListFromUrl(quickUrl, limit)
-                    if (quickHits.isNotEmpty()) {
-                        liveSearchCache.put(candKey, quickHits)
+                    val hits = raceLiveGsmEndpoints(candidate, limit)
+                    if (hits.isNotEmpty()) {
+                        liveSearchCache.put(candKey, hits)
                         if (candKey != fullCacheKey) {
-                            liveSearchCache.put(fullCacheKey, quickHits)
+                            liveSearchCache.put(fullCacheKey, hits)
                         }
-                        return@withTimeoutOrNull quickHits
-                    }
-
-                    currentCoroutineContext().ensureActive()
-
-                    // Fallback: GSMArena full search page
-                    val fullSearchUrl = "${GSM_BASE_URL}res.php3?sSearch=$encoded"
-                    val fullHits = fetchSearchListFromUrl(fullSearchUrl, limit)
-                    if (fullHits.isNotEmpty()) {
-                        liveSearchCache.put(candKey, fullHits)
-                        if (candKey != fullCacheKey) {
-                            liveSearchCache.put(fullCacheKey, fullHits)
-                        }
-                        return@withTimeoutOrNull fullHits
+                        return@withTimeoutOrNull hits
                     }
                 }
                 emptyList()
@@ -453,6 +441,50 @@ class GsmArenaRepository private constructor(context: Context) {
 
             rankAutocompleteItems(resolved, cleaned, limit)
         }
+
+    /**
+     * Queries GSMArena's sQuickSearch and res.php3 endpoints concurrently via coroutineScope { async },
+     * returning immediately as soon as either responds with valid device items.
+     */
+    private suspend fun raceLiveGsmEndpoints(
+        candidate: String,
+        limit: Int
+    ): List<AutocompletePhoneItem> = coroutineScope {
+        val encoded = URLEncoder.encode(candidate, "UTF-8")
+        val quickUrl = "${GSM_BASE_URL}results.php3?sQuickSearch=yes&sName=$encoded"
+        val fullSearchUrl = "${GSM_BASE_URL}res.php3?sSearch=$encoded"
+
+        val firstNonEmpty = CompletableDeferred<List<AutocompletePhoneItem>>()
+        val remaining = AtomicInteger(2)
+
+        val quickJob = async(Dispatchers.IO) {
+            val hits = fetchSearchListFromUrl(quickUrl, limit)
+            if (hits.isNotEmpty()) {
+                firstNonEmpty.complete(hits)
+            } else if (remaining.decrementAndGet() == 0) {
+                firstNonEmpty.complete(emptyList())
+            }
+            hits
+        }
+
+        val fullJob = async(Dispatchers.IO) {
+            val hits = fetchSearchListFromUrl(fullSearchUrl, limit)
+            if (hits.isNotEmpty()) {
+                firstNonEmpty.complete(hits)
+            } else if (remaining.decrementAndGet() == 0) {
+                firstNonEmpty.complete(emptyList())
+            }
+            hits
+        }
+
+        val winner = withTimeoutOrNull(GSM_SEARCH_TIMEOUT_MS + 350L) {
+            firstNonEmpty.await()
+        }.orEmpty()
+
+        quickJob.cancel()
+        fullJob.cancel()
+        winner
+    }
 
     /**
      * Parses both GSMArena `results.php3?sQuickSearch=yes&sName=...` (`<span>Brand<br>Model</span>`)
@@ -1083,6 +1115,45 @@ class GsmArenaRepository private constructor(context: Context) {
             return instance ?: synchronized(this) {
                 instance ?: GsmArenaRepository(context.applicationContext).also { instance = it }
             }
+        }
+
+        fun buildFallbackPhotoUrl(modelName: String): String {
+            val canonical = SmartQueryEngine.normalizeCanonicalChipLabel(modelName)
+                .ifBlank { modelName.trim() }
+            if (canonical.length < 2) return ""
+            var lower = canonical.lowercase(Locale.ROOT)
+            lower = when {
+                lower.startsWith("iphone ") -> "apple-$lower"
+                lower.startsWith("ipad ") -> "apple-$lower"
+                lower.startsWith("galaxy ") -> "samsung-$lower"
+                lower.startsWith("redmi ") -> "xiaomi-$lower"
+                lower.startsWith("poco ") -> "xiaomi-$lower"
+                lower.startsWith("iqoo ") -> "vivo-$lower"
+                lower.startsWith("pixel ") -> "google-$lower"
+                lower.startsWith("moto ") -> "motorola-$lower"
+                lower.startsWith("xperia ") -> "sony-$lower"
+                else -> lower
+            }
+            val slug = lower
+                .replace("+", "-plus")
+                .replace(Regex("""[^a-z0-9]+"""), "-")
+                .trim('-')
+            if (slug.length < 3) return ""
+            return "$GSM_BIGPIC_BASE_URL$slug.jpg"
+        }
+
+        fun buildFallbackDeviceSpec(query: String): DeviceSpecEntity {
+            val cleanModel = SmartQueryEngine.normalizeCanonicalChipLabel(query)
+                .ifBlank { SmartQueryEngine.formatDisplayModel(query.trim()) }
+            val key = SmartQueryEngine.normalizeModelKeyForMatch(cleanModel)
+                .ifBlank { SmartQueryEngine.normalizeAlphanumeric(query) }
+            return DeviceSpecEntity(
+                modelKey = key,
+                model = cleanModel,
+                brand = extractBrandFromModel(cleanModel),
+                deviceType = DeviceSpecEntity.inferDeviceType(cleanModel),
+                imageUrl = buildFallbackPhotoUrl(cleanModel)
+            )
         }
 
         fun extractBrandFromModel(model: String): String {

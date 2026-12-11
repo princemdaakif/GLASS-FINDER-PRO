@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
@@ -396,11 +397,6 @@ fun UnifiedSearchScreen(
 
                 val successAiResp = (uiState.aiState as? AiResponseUiState.Success)?.response
                 val topSpec = uiState.activeDeviceSpec ?: successAiResp?.heroSpec
-                val showTopBasicSpecCard = uiState.hasSearched && (
-                    topSpec != null ||
-                        !successAiResp?.masterImageUrl.isNullOrBlank() ||
-                        !successAiResp?.specSummary.isNullOrBlank()
-                    )
 
                 LazyColumn(
                     state = listState,
@@ -418,13 +414,15 @@ fun UnifiedSearchScreen(
                     // ==============================================================
                     // TOP SECTION (ALWAYS FIRST): BASIC DEVICE SPEC + GLASS FINDER AI
                     // ==============================================================
-                    if (showTopBasicSpecCard) {
+                    if (uiState.hasSearched) {
                         item(key = "top_device_spec_header", contentType = "device_spec_header") {
                             CompactDeviceSpecHeaderCard(
                                 spec = topSpec,
                                 fallbackTitle = successAiResp?.normalizedQuery?.ifBlank { uiState.activeQuery }
                                     ?: uiState.activeQuery,
-                                fallbackPhotoUrl = successAiResp?.masterImageUrl.orEmpty(),
+                                fallbackPhotoUrl = successAiResp?.masterImageUrl?.ifBlank {
+                                    GsmArenaRepository.buildFallbackPhotoUrl(uiState.activeQuery)
+                                } ?: GsmArenaRepository.buildFallbackPhotoUrl(uiState.activeQuery),
                                 fallbackSpecSummary = successAiResp?.specSummary,
                                 cardRadius = cardRadius,
                                 onPhotoClick = { url, title, subtitle ->
@@ -432,48 +430,17 @@ fun UnifiedSearchScreen(
                                 }
                             )
                         }
-                    }
 
-                    if (uiState.hasSearched) {
                         when (val aiState = uiState.aiState) {
                             is AiResponseUiState.Idle -> Unit
 
                             is AiResponseUiState.Loading -> {
                                 item(key = "top_ai_loading_banner", contentType = "ai_loading") {
-                                    NeoCard(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("ai_loading_card"),
-                                        cornerRadius = cardRadius,
-                                        backgroundColor = colors.card,
-                                        contentPadding = PaddingValues(14.dp)
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                        ) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(20.dp),
-                                                strokeWidth = 2.4.dp,
-                                                color = colors.accent
-                                            )
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = aiState.stageAiName,
-                                                    style = NeoTextStyles.CardTitle.copy(
-                                                        fontFamily = SpaceGroteskFontFamily,
-                                                        fontSize = 15.sp
-                                                    ),
-                                                    color = colors.textPrimary
-                                                )
-                                                Text(
-                                                    text = aiState.stageSubtitle,
-                                                    style = NeoTextStyles.Body.copy(fontSize = 12.5.sp),
-                                                    color = colors.textSecondary
-                                                )
-                                            }
-                                        }
-                                    }
+                                    AiResponseLoadingCard(
+                                        query = aiState.query.ifBlank { uiState.activeQuery },
+                                        subtitle = aiState.stageSubtitle,
+                                        cardRadius = cardRadius
+                                    )
                                 }
                                 item(key = "top_ai_loading_shimmer", contentType = "shimmer") {
                                     val shimmerProgress = rememberNeoShimmerProgress()
@@ -1141,6 +1108,79 @@ private fun CatalogSegmentTabItem(
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Balanced, non-overlapping AI loading status card:
+ * - Left: 24.dp CircularProgressIndicator centered inside a 42.dp soft primary tonal circle
+ * - Right: Title ("Glass Finder AI", 15.sp Bold) + 2-line status subtitle (13.sp)
+ */
+@Composable
+private fun AiResponseLoadingCard(
+    query: String,
+    subtitle: String,
+    cardRadius: androidx.compose.ui.unit.Dp
+) {
+    val colors = NeoTheme.colors
+    val statusLine = subtitle.ifBlank {
+        "Checking factory molds & screen specs for \"$query\"..."
+    }
+    NeoCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("ai_loading_card"),
+        cornerRadius = cardRadius,
+        backgroundColor = colors.card,
+        contentPadding = PaddingValues(14.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(colors.accentContainer)
+                    .border(1.dp, colors.accent.copy(alpha = 0.22f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(24.dp),
+                    strokeWidth = 2.5.dp,
+                    color = colors.accent
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = "Glass Finder AI",
+                    style = NeoTextStyles.CardTitle.copy(
+                        fontFamily = SpaceGroteskFontFamily,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = statusLine,
+                    style = NeoTextStyles.Body.copy(
+                        fontSize = 13.sp,
+                        lineHeight = 17.sp
+                    ),
+                    color = colors.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

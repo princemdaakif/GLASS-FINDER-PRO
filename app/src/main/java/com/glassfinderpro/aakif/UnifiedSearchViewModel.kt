@@ -348,7 +348,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
             heightMm = item.heightMm,
             widthMm = item.widthMm,
             displayInches = item.displayInches,
-            imageUrl = item.imageUrl,
+            imageUrl = item.imageUrl.ifBlank { GsmArenaRepository.buildFallbackPhotoUrl(model) },
             gsmArenaUrl = item.gsmArenaUrl
         )
 
@@ -364,7 +364,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
 
     /**
      * Single Search Triggers All Engines Simultaneously via coroutineScope { async ... }:
-     *   - Top Spec Card: Live GSMArena Device Spec (immediate on select & direct submit)
+     *   - Top Spec Card: Immediate Basic Device Spec + Live GSMArena Device Spec upgrade
      *   - Top AI Card: Glass Finder AI Consensus (Meibo + NE-Minute + GSMArena)
      *   - Bottom Tab 1: Meibo Catalog API
      *   - Bottom Tab 2: NE-Minute Catalog API
@@ -394,13 +394,14 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
             saveSearchHistoryAsync(q)
         }
 
+        val immediateTopSpec = initialDeviceSpec ?: GsmArenaRepository.buildFallbackDeviceSpec(q)
         val pref = preferenceOverride ?: _uiState.value.aiModelPreference
         val currentCategoryId = _uiState.value.selectedMeiboCategoryId
         _uiState.update {
             it.copy(
                 activeQuery = q,
                 hasSearched = true,
-                activeDeviceSpec = initialDeviceSpec,
+                activeDeviceSpec = immediateTopSpec,
                 aiModelPreference = pref
             )
         }
@@ -450,12 +451,17 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         preferredGsmArenaUrl: String?,
         bypassCache: Boolean
     ) {
-        // Instant local cache hit if previously searched
-        if (!bypassCache && _uiState.value.activeDeviceSpec == null) {
+        // Instant 0ms Room upgrade if this device was previously viewed
+        if (!bypassCache) {
             gsmArenaRepository.findBestLocalSpec(query)?.let { localSpec ->
+                val enrichedLocal = if (localSpec.imageUrl.isBlank()) {
+                    localSpec.copy(imageUrl = GsmArenaRepository.buildFallbackPhotoUrl(localSpec.model))
+                } else {
+                    localSpec
+                }
                 _uiState.update { state ->
                     if (state.activeQuery.equals(query, ignoreCase = true)) {
-                        state.copy(activeDeviceSpec = localSpec)
+                        state.copy(activeDeviceSpec = enrichedLocal)
                     } else {
                         state
                     }
@@ -476,9 +482,14 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         }
 
         if (fetched != null) {
+            val enrichedFetched = if (fetched.imageUrl.isBlank()) {
+                fetched.copy(imageUrl = GsmArenaRepository.buildFallbackPhotoUrl(fetched.model))
+            } else {
+                fetched
+            }
             _uiState.update { state ->
                 if (state.activeQuery.equals(query, ignoreCase = true)) {
-                    state.copy(activeDeviceSpec = fetched)
+                    state.copy(activeDeviceSpec = enrichedFetched)
                 } else {
                     state
                 }
