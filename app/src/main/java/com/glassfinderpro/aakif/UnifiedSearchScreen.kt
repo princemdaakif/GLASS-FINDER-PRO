@@ -2,6 +2,8 @@ package com.glassfinderpro.aakif
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,13 +26,10 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
@@ -45,6 +44,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.TabletAndroid
 import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -78,8 +78,8 @@ import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
-import com.glassfinderpro.aakif.ui.NeoDivider
 import com.glassfinderpro.aakif.ui.NeoCard
+import com.glassfinderpro.aakif.ui.NeoDivider
 import com.glassfinderpro.aakif.ui.NeoHomeReadyCard
 import com.glassfinderpro.aakif.ui.NeoIconButton
 import com.glassfinderpro.aakif.ui.NeoSecondaryButton
@@ -118,15 +118,12 @@ private fun shouldShowFallbackBanner(resolution: SearchResolutionInfo?): Boolean
 }
 
 /**
- * Complete Unified Single-Search Screen ("One Search For All") for Glass Finder by AAKIF.
+ * Professional Two-Tier Unified Search Screen for Glass Finder by AAKIF:
+ *   - Top Section (Always Shown First): Compact Phone/Tablet Spec Card + Glass Finder AI Compatibility Card
+ *   - Bottom Section (Directly Below AI): Instant 0ms Segmented 2-Tab Switcher (`Meibo` | `NE-Minute`)
  *
- * Renders all 3 compatibility engines in one smooth, scrollable vertical feed in exact order:
- *   1. AI Response & Device Spec (Compact Phone Spec Header + Chip Cloud / Bullet Output)
- *   2. Meibo Catalog API Response (with Category Filters & Product Cards)
- *   3. NE-Minute Catalog API Response (with NE-Minute Product Cards)
- *
- * Includes Quick Section Jump Pills (1. AI Response | 2. Meibo API | 3. NE-Minute API)
- * that smoothly scroll to each section, pull-to-refresh, and pinch-to-zoom image lightbox.
+ * All 3 engines run concurrently on every search so switching between Meibo and NE-Minute is 0ms instant
+ * with zero network reloads, smooth 60/120fps LazyColumn scrolling, pull-to-refresh, and pinch-to-zoom photos.
  */
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -137,6 +134,7 @@ fun UnifiedSearchScreen(
     onRetryAi: () -> Unit,
     onRetryMeibo: () -> Unit,
     onRetryNEMinute: () -> Unit,
+    onSelectCatalogTab: (CatalogApiTab) -> Unit,
     onSelectMeiboCategory: (String) -> Unit,
     buildExternalAiPrompt: (String) -> String,
     includeDetailsShare: Boolean,
@@ -190,16 +188,17 @@ fun UnifiedSearchScreen(
 
     fun buildAiSharePayload(resp: AiCompatibilityResponse): String = buildString {
         appendLine("Tempered Glass Match for ${resp.normalizedQuery.uppercase(Locale.ROOT)}")
-        appendLine("Responding AI: ${resp.respondingAiName}")
+        appendLine("Engine: Glass Finder AI (${resp.respondingAiName})")
         resp.heroSpec?.takeIf { it.hasValidDimensions() }?.let { spec ->
             appendLine(
                 String.format(
                     Locale.US,
-                    "Dimensions: %.1f×%.1fmm • %.2f\" (%s)",
+                    "Dimensions: %.1f×%.1fmm • %.2f\" (%s %s)",
                     spec.heightMm,
                     spec.widthMm,
                     spec.displayInches,
-                    if (spec.isCurved) "Curved" else "Flat"
+                    if (spec.isCurved) "Curved" else "Flat",
+                    spec.formattedDeviceTypeLabel()
                 )
             )
         } ?: resp.specSummary?.let { appendLine("Display Spec: $it") }
@@ -296,395 +295,357 @@ fun UnifiedSearchScreen(
         }
     }
 
-    // Compute exact LazyColumn item indices for the 3 Quick Section Jump Pills
-    val aiSectionIndex = 0
-    val aiSectionItemCount = remember(uiState.hasSearched, uiState.aiState) {
-        if (!uiState.hasSearched) {
-            0
-        } else {
-            var count = 1 // Section 1 header
-            when (val s = uiState.aiState) {
-                is AiResponseUiState.Idle -> Unit
-                is AiResponseUiState.Loading -> count += 2
-                is AiResponseUiState.Error -> count += 1
-                is AiResponseUiState.Success -> {
-                    val resp = s.response
-                    val hasSpecHeader = resp.heroSpec != null || resp.masterImageUrl.isNotBlank() || !resp.specSummary.isNullOrBlank()
-                    if (hasSpecHeader) count += 1
-                    count += 1 // AI compatibility output card
-                    if (resp.isFuzzyFallback || resp.matchedModels.isEmpty()) count += 1
-                }
-            }
-            count
-        }
-    }
-
-    val meiboSectionIndex = aiSectionItemCount
-    val meiboSectionItemCount = remember(
-        uiState.meiboCategories,
-        uiState.meiboResolution,
-        uiState.isMeiboLoading,
-        uiState.meiboError,
-        uiState.meiboProducts
-    ) {
-        var count = 1 // Section 2 header
-        if (uiState.meiboCategories.isNotEmpty()) count += 1
-        val hasBanner = shouldShowFallbackBanner(uiState.meiboResolution)
-        if (hasBanner && uiState.meiboProducts.isNotEmpty()) count += 1
-        count += when {
-            uiState.isMeiboLoading && uiState.meiboProducts.isEmpty() -> 2
-            uiState.meiboError != null && uiState.meiboProducts.isEmpty() -> 1
-            uiState.meiboProducts.isEmpty() -> 1
-            else -> uiState.meiboProducts.size
-        }
-        count
-    }
-
-    val neMinuteSectionIndex = meiboSectionIndex + meiboSectionItemCount
-
-    val aiCount = (uiState.aiState as? AiResponseUiState.Success)?.response?.matchedModels?.size ?: 0
-    val isAiLoading = uiState.aiState is AiResponseUiState.Loading
-
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .testTag("unified_search_screen"),
-        horizontalAlignment = Alignment.CenterHorizontally
+        contentAlignment = Alignment.TopCenter
     ) {
-        // Quick Section Jump Pills when results are visible
-        if (uiState.showResultsLayout) {
-            QuickSectionJumpBar(
-                showAiPill = uiState.hasSearched,
-                aiCount = aiCount,
-                isAiLoading = isAiLoading,
-                meiboCount = uiState.meiboProducts.size,
-                isMeiboLoading = uiState.isMeiboLoading,
-                showNEMinutePill = uiState.hasSearched,
-                neMinuteCount = uiState.neMinuteItems.size,
-                isNEMinuteLoading = uiState.isNEMinuteLoading,
-                onJumpAi = {
-                    performConfiguredHaptic(view, uiConfig.hapticStrength)
-                    coroutineScope.launch { listState.animateScrollToItem(aiSectionIndex) }
-                },
-                onJumpMeibo = {
-                    performConfiguredHaptic(view, uiConfig.hapticStrength)
-                    coroutineScope.launch { listState.animateScrollToItem(meiboSectionIndex) }
-                },
-                onJumpNEMinute = {
-                    performConfiguredHaptic(view, uiConfig.hapticStrength)
-                    coroutineScope.launch { listState.animateScrollToItem(neMinuteSectionIndex) }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 600.dp)
-                    .padding(horizontal = NeoDimens.ScreenPadding)
-                    .padding(bottom = 6.dp)
-            )
-        }
-
-        Box(
+        PullToRefreshBox(
+            isRefreshing = uiState.isAnyLoading && uiState.showResultsLayout,
+            onRefresh = onRefreshAll,
             modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-            contentAlignment = Alignment.TopCenter
+                .fillMaxSize()
+                .widthIn(max = 600.dp)
         ) {
-            PullToRefreshBox(
-                isRefreshing = uiState.isAnyLoading && uiState.showResultsLayout,
-                onRefresh = onRefreshAll,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .widthIn(max = 600.dp)
-            ) {
-                if (!uiState.showResultsLayout) {
-                    // Clean Home / Empty State before searching
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(
-                            start = NeoDimens.ScreenPadding,
-                            end = NeoDimens.ScreenPadding,
-                            top = 2.dp,
-                            bottom = navBarBottomPadding + 24.dp
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        if (uiState.meiboCategories.isNotEmpty()) {
-                            item(key = "home_meibo_categories", contentType = "category_row") {
-                                CategoryChipRow(
-                                    categories = uiState.meiboCategories,
-                                    selectedCategoryId = uiState.selectedMeiboCategoryId,
-                                    onCategorySelected = onSelectMeiboCategory
-                                )
-                            }
-                        }
-
-                        item(key = "home_ready_card", contentType = "home_ready") {
-                            NeoHomeReadyCard(
-                                readyStickerText = "AI + MEIBO + NE-MINUTE · READY",
-                                pinnedItems = pinnedItems,
-                                onPinnedClick = { pinned ->
-                                    performConfiguredHaptic(view, uiConfig.hapticStrength)
-                                    onSearchQuery(pinned.searchQuery.ifBlank { pinned.title })
-                                },
-                                onCopyPinnedClick = { pinned ->
-                                    val copyStr = if (pinned.models.isNotEmpty()) {
-                                        "Compatible: ${pinned.models.joinToString(", ")}"
-                                    } else {
-                                        pinned.title
-                                    }
-                                    onCopyText(copyStr)
-                                },
-                                onUnpinClick = onUnpinItem,
-                                onQuickTryClick = { sample ->
-                                    performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
-                                    onSearchQuery(sample)
-                                }
+            if (!uiState.showResultsLayout) {
+                // Clean Home / Empty State before searching
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = NeoDimens.ScreenPadding,
+                        end = NeoDimens.ScreenPadding,
+                        top = 2.dp,
+                        bottom = navBarBottomPadding + 24.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (uiState.meiboCategories.isNotEmpty()) {
+                        item(key = "home_meibo_categories", contentType = "category_row") {
+                            CategoryChipRow(
+                                categories = uiState.meiboCategories,
+                                selectedCategoryId = uiState.selectedMeiboCategoryId,
+                                onCategorySelected = onSelectMeiboCategory
                             )
                         }
                     }
-                } else {
-                    val effectiveCardLayoutMode = if (layoutMode == CatalogLayoutMode.GRID_2_COL) {
-                        CatalogLayoutMode.LIST
-                    } else {
-                        layoutMode
-                    }
 
-                    val meiboHighlight = remember(uiState.activeQuery, uiState.meiboResolution) {
-                        uiState.meiboResolution?.matchedQuery?.takeIf { it.isNotBlank() } ?: uiState.activeQuery
-                    }
-                    val neMinuteHighlight = remember(uiState.activeQuery, uiState.neMinuteResolution) {
-                        uiState.neMinuteResolution?.matchedQuery?.takeIf { it.isNotBlank() } ?: uiState.activeQuery
-                    }
-
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .testTag("unified_results_list"),
-                        contentPadding = PaddingValues(
-                            start = NeoDimens.ScreenPadding,
-                            end = NeoDimens.ScreenPadding,
-                            top = 4.dp,
-                            bottom = navBarBottomPadding + 24.dp
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        // ==============================================================
-                        // SECTION 1: AI RESPONSE & DEVICE SPEC
-                        // ==============================================================
-                        if (uiState.hasSearched) {
-                            item(key = "section_1_ai_header", contentType = "section_header") {
-                                UnifiedSectionHeader(
-                                    stepNumber = "1",
-                                    title = "AI Response & Spec",
-                                    icon = Icons.Default.AutoAwesome,
-                                    countText = if (isAiLoading) "Analyzing..." else "$aiCount models",
-                                    accentColor = colors.accent,
-                                    onActionClick = onRetryAi,
-                                    actionIcon = Icons.Default.Refresh,
-                                    actionContentDescription = "Refresh AI Response",
-                                    modifier = Modifier.testTag("section_header_ai")
-                                )
+                    item(key = "home_ready_card", contentType = "home_ready") {
+                        NeoHomeReadyCard(
+                            readyStickerText = "PHONES & TABLETS · AI + MEIBO + NE-MINUTE",
+                            pinnedItems = pinnedItems,
+                            onPinnedClick = { pinned ->
+                                performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                onSearchQuery(pinned.searchQuery.ifBlank { pinned.title })
+                            },
+                            onCopyPinnedClick = { pinned ->
+                                val copyStr = if (pinned.models.isNotEmpty()) {
+                                    "Compatible: ${pinned.models.joinToString(", ")}"
+                                } else {
+                                    pinned.title
+                                }
+                                onCopyText(copyStr)
+                            },
+                            onUnpinClick = onUnpinItem,
+                            onQuickTryClick = { sample ->
+                                performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
+                                onSearchQuery(sample)
                             }
+                        )
+                    }
+                }
+            } else {
+                val effectiveCardLayoutMode = if (layoutMode == CatalogLayoutMode.GRID_2_COL) {
+                    CatalogLayoutMode.LIST
+                } else {
+                    layoutMode
+                }
 
-                            when (val aiState = uiState.aiState) {
-                                is AiResponseUiState.Idle -> Unit
+                val meiboHighlight = remember(uiState.activeQuery, uiState.meiboResolution) {
+                    uiState.meiboResolution?.matchedQuery?.takeIf { it.isNotBlank() } ?: uiState.activeQuery
+                }
+                val neMinuteHighlight = remember(uiState.activeQuery, uiState.neMinuteResolution) {
+                    uiState.neMinuteResolution?.matchedQuery?.takeIf { it.isNotBlank() } ?: uiState.activeQuery
+                }
+                val activeTab = if (uiState.hasSearched) uiState.selectedCatalogTab else CatalogApiTab.MEIBO
 
-                                is AiResponseUiState.Loading -> {
-                                    item(key = "section_1_ai_loading_banner", contentType = "ai_loading") {
-                                        NeoCard(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .testTag("ai_loading_card"),
-                                            cornerRadius = cardRadius,
-                                            backgroundColor = colors.card,
-                                            contentPadding = PaddingValues(14.dp)
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("unified_results_list"),
+                    contentPadding = PaddingValues(
+                        start = NeoDimens.ScreenPadding,
+                        end = NeoDimens.ScreenPadding,
+                        top = 4.dp,
+                        bottom = navBarBottomPadding + 24.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    // ==============================================================
+                    // TOP SECTION (ALWAYS FIRST): DEVICE SPEC + GLASS FINDER AI
+                    // ==============================================================
+                    if (uiState.hasSearched) {
+                        when (val aiState = uiState.aiState) {
+                            is AiResponseUiState.Idle -> Unit
+
+                            is AiResponseUiState.Loading -> {
+                                item(key = "top_ai_loading_banner", contentType = "ai_loading") {
+                                    NeoCard(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("ai_loading_card"),
+                                        cornerRadius = cardRadius,
+                                        backgroundColor = colors.card,
+                                        contentPadding = PaddingValues(14.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                                         ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                            ) {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier.size(20.dp),
-                                                    strokeWidth = 2.4.dp,
-                                                    color = colors.accent
-                                                )
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = aiState.stageAiName,
-                                                        style = NeoTextStyles.CardTitle.copy(fontSize = 14.5.sp),
-                                                        color = colors.textPrimary
-                                                    )
-                                                    Text(
-                                                        text = aiState.stageSubtitle,
-                                                        style = NeoTextStyles.Body.copy(fontSize = 12.5.sp),
-                                                        color = colors.textSecondary
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                    item(key = "section_1_ai_loading_shimmer", contentType = "shimmer") {
-                                        val shimmerProgress = rememberNeoShimmerProgress()
-                                        NeoSkeletonShimmerCard(shimmerProgress = shimmerProgress)
-                                    }
-                                }
-
-                                is AiResponseUiState.Error -> {
-                                    item(key = "section_1_ai_error", contentType = "error_card") {
-                                        UnifiedSectionEmptyOrErrorCard(
-                                            title = "AI lookup paused",
-                                            subtitle = aiState.message,
-                                            retryLabel = "Retry AI",
-                                            onRetry = onRetryAi
-                                        )
-                                    }
-                                }
-
-                                is AiResponseUiState.Success -> {
-                                    val resp = aiState.response
-                                    val hasSpecHeader = resp.heroSpec != null ||
-                                        resp.masterImageUrl.isNotBlank() ||
-                                        !resp.specSummary.isNullOrBlank()
-
-                                    if (hasSpecHeader) {
-                                        item(key = "section_1_spec_header", contentType = "device_spec_header") {
-                                            CompactDeviceSpecHeaderCard(
-                                                response = resp,
-                                                cardRadius = cardRadius,
-                                                onPhotoClick = { url, title, subtitle ->
-                                                    onOpenImage(url, title, subtitle)
-                                                }
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(20.dp),
+                                                strokeWidth = 2.4.dp,
+                                                color = colors.accent
                                             )
-                                        }
-                                    }
-
-                                    item(key = "section_1_ai_output_card", contentType = "ai_output_card") {
-                                        UnifiedAiOutputCard(
-                                            response = resp,
-                                            displayMode = aiDisplayMode,
-                                            onToggleDisplayMode = {
-                                                performConfiguredHaptic(view, uiConfig.hapticStrength)
-                                                aiDisplayMode = if (aiDisplayMode == AiOutputDisplayMode.CHIP_CLOUD) {
-                                                    AiOutputDisplayMode.BULLET_LIST
-                                                } else {
-                                                    AiOutputDisplayMode.CHIP_CLOUD
-                                                }
-                                            },
-                                            onChipClick = { model ->
-                                                performConfiguredHaptic(view, uiConfig.hapticStrength)
-                                                onSearchQuery(model)
-                                            },
-                                            onCopyList = {
-                                                val bullets = resp.rawText.ifBlank {
-                                                    resp.matchedModels.joinToString("\n") { "- $it" }
-                                                }
-                                                onCopyText(bullets.ifBlank { resp.normalizedQuery })
-                                            },
-                                            onWhatsApp = {
-                                                performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
-                                                shareToWhatsApp(context, buildAiSharePayload(resp))
-                                            },
-                                            onShare = {
-                                                performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
-                                                shareAiSystem(resp)
-                                            },
-                                            cardRadius = cardRadius
-                                        )
-                                    }
-
-                                    if (resp.isFuzzyFallback || resp.matchedModels.isEmpty()) {
-                                        item(key = "section_1_external_ai_fallback", contentType = "external_ai_card") {
-                                            NeoCard(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .testTag("ai_external_fallback_card"),
-                                                cornerRadius = cardRadius,
-                                                backgroundColor = colors.secondaryCard,
-                                                contentPadding = PaddingValues(14.dp)
-                                            ) {
+                                            Column(modifier = Modifier.weight(1f)) {
                                                 Text(
-                                                    text = "Need a second opinion for \"${resp.normalizedQuery}\"?",
-                                                    style = NeoTextStyles.CardTitle.copy(fontSize = 14.sp),
+                                                    text = aiState.stageAiName,
+                                                    style = NeoTextStyles.CardTitle.copy(
+                                                        fontFamily = SpaceGroteskFontFamily,
+                                                        fontSize = 15.sp
+                                                    ),
                                                     color = colors.textPrimary
                                                 )
-                                                Spacer(modifier = Modifier.height(4.dp))
                                                 Text(
-                                                    text = "Tap to open Gemini or ChatGPT with a pre-filled tempered glass prompt.",
+                                                    text = aiState.stageSubtitle,
                                                     style = NeoTextStyles.Body.copy(fontSize = 12.5.sp),
                                                     color = colors.textSecondary
                                                 )
-                                                Spacer(modifier = Modifier.height(10.dp))
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                                ) {
-                                                    NeoSecondaryButton(
-                                                        text = "Ask Gemini",
-                                                        leadingIcon = Icons.AutoMirrored.Filled.OpenInNew,
-                                                        onClick = {
-                                                            performConfiguredHaptic(view, uiConfig.hapticStrength)
-                                                            launchExternalAi("Gemini", "https://gemini.google.com/app?q=", resp.normalizedQuery)
-                                                        },
-                                                        modifier = Modifier
-                                                            .weight(1f)
-                                                            .height(44.dp)
-                                                            .testTag("ai_open_gemini_button"),
-                                                        contentPadding = PaddingValues(horizontal = 8.dp)
-                                                    )
-                                                    NeoSecondaryButton(
-                                                        text = "Ask ChatGPT",
-                                                        leadingIcon = Icons.AutoMirrored.Filled.OpenInNew,
-                                                        onClick = {
-                                                            performConfiguredHaptic(view, uiConfig.hapticStrength)
-                                                            launchExternalAi("ChatGPT", "https://chatgpt.com/?q=", resp.normalizedQuery)
-                                                        },
-                                                        modifier = Modifier
-                                                            .weight(1f)
-                                                            .height(44.dp)
-                                                            .testTag("ai_open_chatgpt_button"),
-                                                        contentPadding = PaddingValues(horizontal = 8.dp)
-                                                    )
-                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                item(key = "top_ai_loading_shimmer", contentType = "shimmer") {
+                                    val shimmerProgress = rememberNeoShimmerProgress()
+                                    NeoSkeletonShimmerCard(shimmerProgress = shimmerProgress)
+                                }
+                            }
+
+                            is AiResponseUiState.Error -> {
+                                item(key = "top_ai_error", contentType = "error_card") {
+                                    UnifiedSectionEmptyOrErrorCard(
+                                        title = "AI lookup paused",
+                                        subtitle = aiState.message,
+                                        retryLabel = "Retry AI",
+                                        onRetry = onRetryAi
+                                    )
+                                }
+                            }
+
+                            is AiResponseUiState.Success -> {
+                                val resp = aiState.response
+                                val hasSpecHeader = resp.heroSpec != null ||
+                                    resp.masterImageUrl.isNotBlank() ||
+                                    !resp.specSummary.isNullOrBlank()
+
+                                if (hasSpecHeader) {
+                                    item(key = "top_device_spec_header", contentType = "device_spec_header") {
+                                        CompactDeviceSpecHeaderCard(
+                                            response = resp,
+                                            cardRadius = cardRadius,
+                                            onPhotoClick = { url, title, subtitle ->
+                                                onOpenImage(url, title, subtitle)
+                                            }
+                                        )
+                                    }
+                                }
+
+                                item(key = "top_ai_output_card", contentType = "ai_output_card") {
+                                    UnifiedAiOutputCard(
+                                        response = resp,
+                                        displayMode = aiDisplayMode,
+                                        onToggleDisplayMode = {
+                                            performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                            aiDisplayMode = if (aiDisplayMode == AiOutputDisplayMode.CHIP_CLOUD) {
+                                                AiOutputDisplayMode.BULLET_LIST
+                                            } else {
+                                                AiOutputDisplayMode.CHIP_CLOUD
+                                            }
+                                        },
+                                        onRefreshAi = {
+                                            performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                            onRetryAi()
+                                        },
+                                        onChipClick = { model ->
+                                            performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                            onSearchQuery(model)
+                                        },
+                                        onCopyList = {
+                                            val bullets = resp.rawText.ifBlank {
+                                                resp.matchedModels.joinToString("\n") { "- $it" }
+                                            }
+                                            onCopyText(bullets.ifBlank { resp.normalizedQuery })
+                                        },
+                                        onWhatsApp = {
+                                            performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
+                                            shareToWhatsApp(context, buildAiSharePayload(resp))
+                                        },
+                                        onShare = {
+                                            performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
+                                            shareAiSystem(resp)
+                                        },
+                                        cardRadius = cardRadius
+                                    )
+                                }
+
+                                if (resp.isFuzzyFallback || resp.matchedModels.isEmpty()) {
+                                    item(key = "top_external_ai_fallback", contentType = "external_ai_card") {
+                                        NeoCard(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("ai_external_fallback_card"),
+                                            cornerRadius = cardRadius,
+                                            backgroundColor = colors.secondaryCard,
+                                            contentPadding = PaddingValues(14.dp)
+                                        ) {
+                                            Text(
+                                                text = "Need a second opinion for \"${resp.normalizedQuery}\"?",
+                                                style = NeoTextStyles.CardTitle.copy(fontSize = 14.sp),
+                                                color = colors.textPrimary
+                                            )
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            Text(
+                                                text = "Open Gemini or ChatGPT with a pre-filled tempered glass prompt.",
+                                                style = NeoTextStyles.Body.copy(fontSize = 12.5.sp),
+                                                color = colors.textSecondary
+                                            )
+                                            Spacer(modifier = Modifier.height(10.dp))
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                NeoSecondaryButton(
+                                                    text = "Ask Gemini",
+                                                    leadingIcon = Icons.AutoMirrored.Filled.OpenInNew,
+                                                    onClick = {
+                                                        performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                                        launchExternalAi("Gemini", "https://gemini.google.com/app?q=", resp.normalizedQuery)
+                                                    },
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(44.dp)
+                                                        .testTag("ai_open_gemini_button"),
+                                                    contentPadding = PaddingValues(horizontal = 8.dp)
+                                                )
+                                                NeoSecondaryButton(
+                                                    text = "Ask ChatGPT",
+                                                    leadingIcon = Icons.AutoMirrored.Filled.OpenInNew,
+                                                    onClick = {
+                                                        performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                                        launchExternalAi("ChatGPT", "https://chatgpt.com/?q=", resp.normalizedQuery)
+                                                    },
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(44.dp)
+                                                        .testTag("ai_open_chatgpt_button"),
+                                                    contentPadding = PaddingValues(horizontal = 8.dp)
+                                                )
                                             }
                                         }
                                     }
                                 }
                             }
                         }
+                    }
 
-                        // ==============================================================
-                        // SECTION 2: MEIBO CATALOG API RESPONSE
-                        // ==============================================================
-                        item(key = "section_2_meibo_header", contentType = "section_header") {
-                            UnifiedSectionHeader(
-                                stepNumber = "2",
-                                title = "Meibo Catalog API",
-                                icon = Icons.Default.Layers,
-                                countText = if (uiState.isMeiboLoading && uiState.meiboProducts.isEmpty()) {
-                                    "Loading..."
-                                } else {
-                                    "${uiState.meiboProducts.size} found"
-                                },
-                                accentColor = colors.accent,
-                                secondaryActionIcon = if (effectiveCardLayoutMode == CatalogLayoutMode.COMPACT) {
-                                    Icons.Default.ViewAgenda
-                                } else {
-                                    Icons.Default.GridView
-                                },
-                                secondaryActionContentDescription = "Switch card density",
-                                onSecondaryActionClick = onCycleLayoutMode,
-                                actionIcon = if (uiState.meiboProducts.isNotEmpty()) Icons.Default.Share else Icons.Default.Refresh,
-                                actionContentDescription = if (uiState.meiboProducts.isNotEmpty()) "Share all Meibo results" else "Retry Meibo",
-                                onActionClick = if (uiState.meiboProducts.isNotEmpty()) onShareAllMeibo else onRetryMeibo,
-                                modifier = Modifier
-                                    .padding(top = if (uiState.hasSearched) 8.dp else 0.dp)
-                                    .testTag("section_header_meibo")
+                    // ==============================================================
+                    // BOTTOM SECTION: SLEEK 2-TAB CATALOG SWITCHER (MEIBO | NE-MINUTE)
+                    // ==============================================================
+                    item(key = "catalog_segmented_switcher", contentType = "catalog_tab_bar") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = if (uiState.hasSearched) 4.dp else 0.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CatalogSegmentedTabBar(
+                                selectedTab = activeTab,
+                                meiboCount = uiState.meiboProducts.size,
+                                isMeiboLoading = uiState.isMeiboLoading,
+                                neMinuteCount = uiState.neMinuteItems.size,
+                                isNEMinuteLoading = uiState.isNEMinuteLoading,
+                                showNEMinuteTab = uiState.hasSearched,
+                                onSelectTab = { tab ->
+                                    performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                    onSelectCatalogTab(tab)
+                                }
                             )
-                        }
 
+                            // Compact utility action row for active catalog tab
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = if (activeTab == CatalogApiTab.MEIBO) {
+                                        "MEIBO FACTORY CATALOG"
+                                    } else {
+                                        "NE-MINUTE FACTORY CATALOG"
+                                    },
+                                    style = NeoTextStyles.MonoSmall.copy(
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.6.sp
+                                    ),
+                                    color = colors.textSecondary
+                                )
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    if (activeTab == CatalogApiTab.MEIBO) {
+                                        NeoIconButton(
+                                            icon = if (effectiveCardLayoutMode == CatalogLayoutMode.COMPACT) {
+                                                Icons.Default.ViewAgenda
+                                            } else {
+                                                Icons.Default.GridView
+                                            },
+                                            contentDescription = "Switch card density",
+                                            onClick = onCycleLayoutMode,
+                                            size = 34.dp,
+                                            iconSize = 16.dp
+                                        )
+                                        NeoIconButton(
+                                            icon = if (uiState.meiboProducts.isNotEmpty()) Icons.Default.Share else Icons.Default.Refresh,
+                                            contentDescription = if (uiState.meiboProducts.isNotEmpty()) "Share all Meibo results" else "Retry Meibo",
+                                            onClick = if (uiState.meiboProducts.isNotEmpty()) onShareAllMeibo else onRetryMeibo,
+                                            size = 34.dp,
+                                            iconSize = 16.dp
+                                        )
+                                    } else {
+                                        NeoIconButton(
+                                            icon = if (uiState.neMinuteItems.isNotEmpty()) Icons.Default.Share else Icons.Default.Refresh,
+                                            contentDescription = if (uiState.neMinuteItems.isNotEmpty()) "Share all NE-Minute results" else "Retry NE-Minute",
+                                            onClick = if (uiState.neMinuteItems.isNotEmpty()) onShareAllNEMinute else onRetryNEMinute,
+                                            size = 34.dp,
+                                            iconSize = 16.dp
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ==============================================================
+                    // ACTIVE CATALOG TAB CONTENT (INSTANT 0ms SWITCH)
+                    // ==============================================================
+                    if (activeTab == CatalogApiTab.MEIBO) {
                         if (uiState.meiboCategories.isNotEmpty()) {
-                            item(key = "section_2_meibo_categories", contentType = "category_row") {
+                            item(key = "tab_meibo_categories", contentType = "category_row") {
                                 CategoryChipRow(
                                     categories = uiState.meiboCategories,
                                     selectedCategoryId = uiState.selectedMeiboCategoryId,
@@ -695,7 +656,7 @@ fun UnifiedSearchScreen(
 
                         if (uiState.meiboProducts.isNotEmpty() && shouldShowFallbackBanner(uiState.meiboResolution)) {
                             uiState.meiboResolution?.let { res ->
-                                item(key = "section_2_meibo_fallback", contentType = "fallback_banner") {
+                                item(key = "tab_meibo_fallback", contentType = "fallback_banner") {
                                     NeoFallbackMatchBanner(
                                         resolution = res,
                                         onQueryChipClick = onSearchQuery
@@ -706,28 +667,28 @@ fun UnifiedSearchScreen(
 
                         when {
                             uiState.isMeiboLoading && uiState.meiboProducts.isEmpty() -> {
-                                item(key = "section_2_meibo_shimmer_1", contentType = "shimmer") {
+                                item(key = "tab_meibo_shimmer_1", contentType = "shimmer") {
                                     val shimmerProgress = rememberNeoShimmerProgress()
                                     NeoSkeletonShimmerCard(shimmerProgress = shimmerProgress)
                                 }
-                                item(key = "section_2_meibo_shimmer_2", contentType = "shimmer") {
+                                item(key = "tab_meibo_shimmer_2", contentType = "shimmer") {
                                     val shimmerProgress = rememberNeoShimmerProgress()
                                     NeoSkeletonShimmerCard(shimmerProgress = shimmerProgress)
                                 }
                             }
 
                             uiState.meiboError != null && uiState.meiboProducts.isEmpty() -> {
-                                item(key = "section_2_meibo_error", contentType = "error_card") {
+                                item(key = "tab_meibo_error", contentType = "error_card") {
                                     AirplaneModeAlertCard(onRetry = onRetryMeibo)
                                 }
                             }
 
                             uiState.meiboProducts.isEmpty() -> {
-                                item(key = "section_2_meibo_empty", contentType = "empty_card") {
+                                item(key = "tab_meibo_empty", contentType = "empty_card") {
                                     UnifiedSectionEmptyOrErrorCard(
                                         title = "No Meibo entry found",
                                         subtitle = if (uiState.activeQuery.isNotBlank()) {
-                                            "No tempered glass matched \"${uiState.activeQuery}\" in Meibo Catalog API."
+                                            "No tempered glass matched \"${uiState.activeQuery}\" in Meibo Catalog."
                                         } else {
                                             "No items found in this Meibo category."
                                         },
@@ -761,120 +722,96 @@ fun UnifiedSearchScreen(
                                 }
                             }
                         }
-
-                        // ==============================================================
-                        // SECTION 3: NE-MINUTE CATALOG API RESPONSE
-                        // ==============================================================
-                        if (uiState.hasSearched) {
-                            item(key = "section_3_neminute_header", contentType = "section_header") {
-                                UnifiedSectionHeader(
-                                    stepNumber = "3",
-                                    title = "NE-Minute Catalog API",
-                                    icon = Icons.Default.Speed,
-                                    countText = if (uiState.isNEMinuteLoading && uiState.neMinuteItems.isEmpty()) {
-                                        "Loading..."
-                                    } else {
-                                        "${uiState.neMinuteItems.size} found"
-                                    },
-                                    accentColor = AccentEmerald,
-                                    actionIcon = if (uiState.neMinuteItems.isNotEmpty()) Icons.Default.Share else Icons.Default.Refresh,
-                                    actionContentDescription = if (uiState.neMinuteItems.isNotEmpty()) "Share all NE-Minute results" else "Retry NE-Minute",
-                                    onActionClick = if (uiState.neMinuteItems.isNotEmpty()) onShareAllNEMinute else onRetryNEMinute,
-                                    modifier = Modifier
-                                        .padding(top = 8.dp)
-                                        .testTag("section_header_neminute")
-                                )
+                    } else {
+                        // TAB 2: NE-MINUTE CATALOG
+                        if (uiState.neMinuteItems.isNotEmpty() && shouldShowFallbackBanner(uiState.neMinuteResolution)) {
+                            uiState.neMinuteResolution?.let { res ->
+                                item(key = "tab_neminute_fallback", contentType = "fallback_banner") {
+                                    NeoFallbackMatchBanner(
+                                        resolution = res,
+                                        onQueryChipClick = onSearchQuery
+                                    )
+                                }
                             }
+                        }
 
-                            if (uiState.neMinuteItems.isNotEmpty() && shouldShowFallbackBanner(uiState.neMinuteResolution)) {
-                                uiState.neMinuteResolution?.let { res ->
-                                    item(key = "section_3_neminute_fallback", contentType = "fallback_banner") {
-                                        NeoFallbackMatchBanner(
-                                            resolution = res,
-                                            onQueryChipClick = onSearchQuery
-                                        )
-                                    }
+                        when {
+                            uiState.isNEMinuteLoading && uiState.neMinuteItems.isEmpty() -> {
+                                item(key = "tab_neminute_shimmer_1", contentType = "shimmer") {
+                                    val shimmerProgress = rememberNeoShimmerProgress()
+                                    NeoSkeletonShimmerCard(shimmerProgress = shimmerProgress)
+                                }
+                                item(key = "tab_neminute_shimmer_2", contentType = "shimmer") {
+                                    val shimmerProgress = rememberNeoShimmerProgress()
+                                    NeoSkeletonShimmerCard(shimmerProgress = shimmerProgress)
                                 }
                             }
 
-                            when {
-                                uiState.isNEMinuteLoading && uiState.neMinuteItems.isEmpty() -> {
-                                    item(key = "section_3_neminute_shimmer_1", contentType = "shimmer") {
-                                        val shimmerProgress = rememberNeoShimmerProgress()
-                                        NeoSkeletonShimmerCard(shimmerProgress = shimmerProgress)
-                                    }
-                                    item(key = "section_3_neminute_shimmer_2", contentType = "shimmer") {
-                                        val shimmerProgress = rememberNeoShimmerProgress()
-                                        NeoSkeletonShimmerCard(shimmerProgress = shimmerProgress)
-                                    }
+                            uiState.neMinuteError != null && uiState.neMinuteItems.isEmpty() -> {
+                                item(key = "tab_neminute_error", contentType = "error_card") {
+                                    AirplaneModeAlertCard(onRetry = onRetryNEMinute)
                                 }
+                            }
 
-                                uiState.neMinuteError != null && uiState.neMinuteItems.isEmpty() -> {
-                                    item(key = "section_3_neminute_error", contentType = "error_card") {
-                                        AirplaneModeAlertCard(onRetry = onRetryNEMinute)
-                                    }
+                            uiState.neMinuteItems.isEmpty() -> {
+                                item(key = "tab_neminute_empty", contentType = "empty_card") {
+                                    UnifiedSectionEmptyOrErrorCard(
+                                        title = "No NE-Minute entry found",
+                                        subtitle = "No tempered glass matched \"${uiState.activeQuery}\" in NE-Minute Catalog.",
+                                        retryLabel = "Retry NE-Minute",
+                                        onRetry = onRetryNEMinute
+                                    )
                                 }
+                            }
 
-                                uiState.neMinuteItems.isEmpty() -> {
-                                    item(key = "section_3_neminute_empty", contentType = "empty_card") {
-                                        UnifiedSectionEmptyOrErrorCard(
-                                            title = "No NE-Minute entry found",
-                                            subtitle = "No tempered glass matched \"${uiState.activeQuery}\" in NE-Minute Catalog API.",
-                                            retryLabel = "Retry NE-Minute",
-                                            onRetry = onRetryNEMinute
-                                        )
-                                    }
-                                }
-
-                                else -> {
-                                    items(
-                                        items = uiState.neMinuteItems,
-                                        key = { item -> "neminute_${item.title}_${item.type}_${item.imageUrl}" },
-                                        contentType = { "neminute_product_card" }
-                                    ) { item ->
-                                        val itemMod = if (!uiConfig.animationsDisabled) Modifier.animateItem() else Modifier
-                                        NEMinuteProductCard(
-                                            item = item,
-                                            searchHighlight = neMinuteHighlight,
-                                            includeDetails = includeDetailsShare,
-                                            shareMethod = shareMethod,
-                                            onCopyClick = onCopyText,
-                                            onShareClick = onNoOpNEMinuteShare,
-                                            onModelSearch = onSearchQuery,
-                                            isPinned = pinnedIds.contains("neminute_${item.title}_${item.type}"),
-                                            onTogglePin = { onTogglePinNEMinute(item) },
-                                            onImageClick = onOpenImage,
-                                            layoutMode = effectiveCardLayoutMode,
-                                            modifier = itemMod
-                                        )
-                                    }
+                            else -> {
+                                items(
+                                    items = uiState.neMinuteItems,
+                                    key = { item -> "neminute_${item.title}_${item.type}_${item.imageUrl}" },
+                                    contentType = { "neminute_product_card" }
+                                ) { item ->
+                                    val itemMod = if (!uiConfig.animationsDisabled) Modifier.animateItem() else Modifier
+                                    NEMinuteProductCard(
+                                        item = item,
+                                        searchHighlight = neMinuteHighlight,
+                                        includeDetails = includeDetailsShare,
+                                        shareMethod = shareMethod,
+                                        onCopyClick = onCopyText,
+                                        onShareClick = onNoOpNEMinuteShare,
+                                        onModelSearch = onSearchQuery,
+                                        isPinned = pinnedIds.contains("neminute_${item.title}_${item.type}"),
+                                        onTogglePin = { onTogglePinNEMinute(item) },
+                                        onImageClick = onOpenImage,
+                                        layoutMode = effectiveCardLayoutMode,
+                                        modifier = itemMod
+                                    )
                                 }
                             }
                         }
                     }
                 }
             }
+        }
 
-            if (showScrollToTop) {
-                NeoIconButton(
-                    icon = Icons.Default.KeyboardArrowUp,
-                    contentDescription = "Scroll to top",
-                    onClick = {
-                        performConfiguredHaptic(view, uiConfig.hapticStrength)
-                        coroutineScope.launch { listState.animateScrollToItem(0) }
-                    },
-                    size = 48.dp,
-                    iconSize = 24.dp,
-                    backgroundColor = colors.accent,
-                    iconTint = colors.onAccent,
-                    cornerRadius = 15.dp,
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .navigationBarsPadding()
-                        .padding(bottom = 16.dp, end = 16.dp)
-                        .testTag("scroll_to_top_button")
-                )
-            }
+        if (showScrollToTop) {
+            NeoIconButton(
+                icon = Icons.Default.KeyboardArrowUp,
+                contentDescription = "Scroll to top",
+                onClick = {
+                    performConfiguredHaptic(view, uiConfig.hapticStrength)
+                    coroutineScope.launch { listState.animateScrollToItem(0) }
+                },
+                size = 48.dp,
+                iconSize = 24.dp,
+                backgroundColor = colors.accent,
+                iconTint = colors.onAccent,
+                cornerRadius = 15.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(bottom = 16.dp, end = 16.dp)
+                    .testTag("scroll_to_top_button")
+            )
         }
     }
 
@@ -889,233 +826,160 @@ fun UnifiedSearchScreen(
 }
 
 /**
- * Full-width 3-column equal-weight jump bar allowing 1-tap smooth scroll to:
- *   AI (N) | Meibo (N) | NE-Minute (N)
- * Never clips or overflows on compact portrait screens.
+ * Sleek Material 3 Segmented 2-Tab Switcher (`Meibo (N)` | `NE-Minute (N)`) rendered directly below
+ * the AI Response card. Switches instantaneously (0ms) with smooth animated color transitions.
  */
 @Composable
-private fun QuickSectionJumpBar(
-    showAiPill: Boolean,
-    aiCount: Int,
-    isAiLoading: Boolean,
+private fun CatalogSegmentedTabBar(
+    selectedTab: CatalogApiTab,
     meiboCount: Int,
     isMeiboLoading: Boolean,
-    showNEMinutePill: Boolean,
     neMinuteCount: Int,
     isNEMinuteLoading: Boolean,
-    onJumpAi: () -> Unit,
-    onJumpMeibo: () -> Unit,
-    onJumpNEMinute: () -> Unit,
+    showNEMinuteTab: Boolean,
+    onSelectTab: (CatalogApiTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = NeoTheme.colors
-    Row(
+    Surface(
         modifier = modifier
             .fillMaxWidth()
-            .testTag("quick_section_jump_bar"),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .testTag("catalog_segmented_tab_bar"),
+        shape = RoundedCornerShape(14.dp),
+        color = colors.secondaryCard,
+        border = BorderStroke(1.dp, colors.border)
     ) {
-        if (showAiPill) {
-            SectionJumpPill(
-                label = if (isAiLoading) "AI (…)" else "AI ($aiCount)",
-                icon = Icons.Default.AutoAwesome,
-                isLoading = isAiLoading,
-                accentColor = colors.accent,
-                onClick = onJumpAi,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("jump_pill_ai")
-            )
-        }
-        SectionJumpPill(
-            label = if (isMeiboLoading && meiboCount == 0) "Meibo (…)" else "Meibo ($meiboCount)",
-            icon = Icons.Default.Layers,
-            isLoading = isMeiboLoading && meiboCount == 0,
-            accentColor = colors.accent,
-            onClick = onJumpMeibo,
+        Row(
             modifier = Modifier
-                .weight(1f)
-                .testTag("jump_pill_meibo")
-        )
-        if (showNEMinutePill) {
-            SectionJumpPill(
-                label = if (isNEMinuteLoading && neMinuteCount == 0) "NE-Minute (…)" else "NE-Minute ($neMinuteCount)",
-                icon = Icons.Default.Speed,
-                isLoading = isNEMinuteLoading && neMinuteCount == 0,
-                accentColor = AccentEmerald,
-                onClick = onJumpNEMinute,
+                .fillMaxWidth()
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            CatalogSegmentTabItem(
+                label = "Meibo",
+                count = meiboCount,
+                isLoading = isMeiboLoading && meiboCount == 0,
+                selected = selectedTab == CatalogApiTab.MEIBO,
+                icon = Icons.Default.Layers,
+                accentColor = colors.accent,
+                onClick = { onSelectTab(CatalogApiTab.MEIBO) },
                 modifier = Modifier
                     .weight(1f)
-                    .testTag("jump_pill_neminute")
+                    .testTag("catalog_tab_meibo")
             )
+
+            if (showNEMinuteTab) {
+                CatalogSegmentTabItem(
+                    label = "NE-Minute",
+                    count = neMinuteCount,
+                    isLoading = isNEMinuteLoading && neMinuteCount == 0,
+                    selected = selectedTab == CatalogApiTab.NE_MINUTE,
+                    icon = Icons.Default.Speed,
+                    accentColor = AccentEmerald,
+                    onClick = { onSelectTab(CatalogApiTab.NE_MINUTE) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("catalog_tab_neminute")
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun SectionJumpPill(
+private fun CatalogSegmentTabItem(
     label: String,
-    icon: ImageVector,
+    count: Int,
     isLoading: Boolean,
+    selected: Boolean,
+    icon: ImageVector,
     accentColor: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = NeoTheme.colors
+    val containerColor by animateColorAsState(
+        targetValue = if (selected) colors.card else Color.Transparent,
+        animationSpec = tween(180),
+        label = "tabContainer"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) accentColor.copy(alpha = 0.45f) else Color.Transparent,
+        animationSpec = tween(180),
+        label = "tabBorder"
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (selected) colors.textPrimary else colors.textSecondary,
+        animationSpec = tween(180),
+        label = "tabText"
+    )
+
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = colors.card,
-        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f)),
-        modifier = modifier.heightIn(min = 38.dp)
+        shape = RoundedCornerShape(11.dp),
+        color = containerColor,
+        shadowElevation = if (selected) 2.dp else 0.dp,
+        border = BorderStroke(1.dp, borderColor),
+        modifier = modifier.heightIn(min = 44.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 7.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
         ) {
-            if (isLoading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(12.dp),
-                    strokeWidth = 1.8.dp,
-                    color = accentColor
-                )
-            } else {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = accentColor,
-                    modifier = Modifier.size(13.dp)
-                )
-            }
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) accentColor else colors.textSecondary,
+                modifier = Modifier.size(15.dp)
+            )
             Text(
                 text = label,
-                style = NeoTextStyles.MonoSmall.copy(
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
+                style = NeoTextStyles.CardTitle.copy(
+                    fontFamily = SpaceGroteskFontFamily,
+                    fontSize = 13.5.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
                 ),
-                color = colors.textPrimary,
+                color = textColor,
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
-        }
-    }
-}
-
-/**
- * Clean numbered section header separating 1. AI Response, 2. Meibo Catalog API, and 3. NE-Minute Catalog API.
- */
-@Composable
-private fun UnifiedSectionHeader(
-    stepNumber: String,
-    title: String,
-    icon: ImageVector,
-    countText: String,
-    accentColor: Color,
-    onActionClick: () -> Unit,
-    actionIcon: ImageVector,
-    actionContentDescription: String,
-    secondaryActionIcon: ImageVector? = null,
-    secondaryActionContentDescription: String = "",
-    onSecondaryActionClick: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
-) {
-    val colors = NeoTheme.colors
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Row(
-            modifier = Modifier.weight(1f),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = accentColor.copy(alpha = 0.14f),
-                border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f))
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+            if (isLoading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(13.dp),
+                    strokeWidth = 1.8.dp,
+                    color = accentColor
+                )
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(7.dp),
+                    color = if (selected) accentColor.copy(alpha = 0.16f) else colors.card.copy(alpha = 0.7f)
                 ) {
                     Text(
-                        text = stepNumber,
-                        style = NeoTextStyles.MonoSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.ExtraBold),
-                        color = accentColor
-                    )
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = accentColor,
-                        modifier = Modifier.size(14.dp)
+                        text = "$count",
+                        style = NeoTextStyles.MonoSmall.copy(
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = if (selected) accentColor else colors.textSecondary,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
             }
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = NeoTextStyles.CardTitle.copy(fontSize = 15.5.sp, fontWeight = FontWeight.Bold),
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = colors.secondaryCard,
-                border = BorderStroke(0.8.dp, colors.border)
-            ) {
-                Text(
-                    text = countText,
-                    style = NeoTextStyles.MonoSmall.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold),
-                    color = colors.textSecondary,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    maxLines = 1
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.width(6.dp))
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            if (secondaryActionIcon != null && onSecondaryActionClick != null) {
-                NeoIconButton(
-                    icon = secondaryActionIcon,
-                    contentDescription = secondaryActionContentDescription,
-                    onClick = onSecondaryActionClick,
-                    size = 36.dp,
-                    iconSize = 17.dp
-                )
-            }
-            NeoIconButton(
-                icon = actionIcon,
-                contentDescription = actionContentDescription,
-                onClick = onActionClick,
-                size = 36.dp,
-                iconSize = 17.dp
-            )
         }
     }
 }
 
 /**
- * Compact GSMArena Phone Spec Header Card:
- * Zoomable phone thumbnail + official model name + display size + Flat/Curved badge +
- * Height × Width, Screen Area, and Body-to-Screen metrics.
+ * Compact Professional Phone/Tablet Spec Header Card:
+ * Zoomable product photo (64×86 dp) + official name + PHONE/TABLET badge + display size +
+ * Flat/Curved badge + clean 3-column metrics (Height × Width | Screen Area | Body Ratio).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -1131,6 +995,9 @@ private fun CompactDeviceSpecHeaderCard(
     val photoUrl = spec?.imageUrl?.takeIf { it.isNotBlank() } ?: response.masterImageUrl
     val isCurved = spec?.isCurved == true ||
         (response.specSummary?.contains("Curved", ignoreCase = true) == true)
+    val isTablet = spec?.isTablet() == true ||
+        DeviceSpecEntity.inferDeviceType(displayTitle) == DeviceSpecEntity.DEVICE_TYPE_TABLET
+    val placeholderIcon = if (isTablet) Icons.Default.TabletAndroid else Icons.Default.Smartphone
 
     NeoCard(
         modifier = Modifier
@@ -1145,10 +1012,10 @@ private fun CompactDeviceSpecHeaderCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Tappable zoomable phone photo (balanced 68x92 dp aspect)
+            // Tappable zoomable phone/tablet photo (64×86 dp)
             Box(
                 modifier = Modifier
-                    .size(width = 68.dp, height = 92.dp)
+                    .size(width = 64.dp, height = 86.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(Color.White)
                     .border(1.dp, colors.border, RoundedCornerShape(12.dp))
@@ -1176,7 +1043,7 @@ private fun CompactDeviceSpecHeaderCard(
                         modifier = Modifier.fillMaxSize(),
                         loading = {
                             Icon(
-                                imageVector = Icons.Default.Smartphone,
+                                imageVector = placeholderIcon,
                                 contentDescription = null,
                                 tint = Color(0xFF94A3B8),
                                 modifier = Modifier.size(26.dp)
@@ -1184,7 +1051,7 @@ private fun CompactDeviceSpecHeaderCard(
                         },
                         error = {
                             Icon(
-                                imageVector = Icons.Default.Smartphone,
+                                imageVector = placeholderIcon,
                                 contentDescription = null,
                                 tint = Color(0xFF94A3B8),
                                 modifier = Modifier.size(26.dp)
@@ -1193,7 +1060,7 @@ private fun CompactDeviceSpecHeaderCard(
                     )
                 } else {
                     Icon(
-                        imageVector = Icons.Default.Smartphone,
+                        imageVector = placeholderIcon,
                         contentDescription = null,
                         tint = Color(0xFF94A3B8),
                         modifier = Modifier.size(26.dp)
@@ -1217,11 +1084,18 @@ private fun CompactDeviceSpecHeaderCard(
                     overflow = TextOverflow.Ellipsis
                 )
 
-                // 3 crisp inline spec badges: 6.77" | Flat/Curved | Punch-Hole
+                // Inline badges: PHONE/TABLET | Display Inches | Flat/Curved | Cutout
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
+                    NeoStickerLabel(
+                        text = if (isTablet) "TABLET" else "PHONE",
+                        backgroundColor = colors.secondaryCard,
+                        textColor = colors.textPrimary,
+                        icon = placeholderIcon
+                    )
+
                     if (spec != null && spec.displayInches > 4.0) {
                         val inchText = String.format(Locale.US, "%.2f\"", spec.displayInches)
                             .replace(".00\"", "\"")
@@ -1239,7 +1113,7 @@ private fun CompactDeviceSpecHeaderCard(
                         textColor = edgeColor
                     )
 
-                    if (spec != null && spec.cutoutType.isNotBlank()) {
+                    if (spec != null && spec.cutoutType.isNotBlank() && !isTablet) {
                         NeoStickerLabel(
                             text = spec.formattedCutoutLabel(),
                             backgroundColor = colors.secondaryCard,
@@ -1269,23 +1143,23 @@ private fun CompactDeviceSpecHeaderCard(
             ) {
                 if (spec.hasValidDimensions()) {
                     SpecMetricCell(
-                        label = "DIMENSIONS",
+                        label = "HEIGHT × WIDTH",
                         value = String.format(Locale.US, "%.1f × %.1f mm", spec.heightMm, spec.widthMm),
-                        modifier = Modifier.weight(1.3f)
+                        modifier = Modifier.weight(1.35f)
                     )
                 }
                 if (spec.screenAreaCm2 > 10.0) {
                     SpecMetricCell(
-                        label = "AREA",
+                        label = "SCREEN AREA",
                         value = String.format(Locale.US, "%.1f cm²", spec.screenAreaCm2),
                         modifier = Modifier.weight(0.95f)
                     )
                 }
                 if (spec.bodyToScreenPct > 10.0) {
                     SpecMetricCell(
-                        label = "SCREEN RATIO",
+                        label = "BODY RATIO",
                         value = String.format(Locale.US, "%.1f%%", spec.bodyToScreenPct),
-                        modifier = Modifier.weight(0.95f)
+                        modifier = Modifier.weight(0.9f)
                     )
                 }
             }
@@ -1310,7 +1184,7 @@ private fun SpecMetricCell(
         Text(
             text = label,
             style = NeoTextStyles.MonoSmall.copy(
-                fontSize = 9.sp,
+                fontSize = 8.5.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 0.4.sp
             ),
@@ -1333,8 +1207,8 @@ private fun SpecMetricCell(
 
 /**
  * Clean Two-Line Executive AI Compatibility Output Card:
- * - Row 1: Sparkle icon + Glass Finder AI + concise consensus subtitle + Chips/Bullets toggle pill
- * - Row 2: Searched model banner (★ <MODEL NAME>) + crisp VERIFIED MATCHES count badge
+ * - Row 1: Sparkle icon + Glass Finder AI + concise consensus subtitle + Refresh + Chips/Bullets toggle pill
+ * - Row 2: Searched device banner (★ <DEVICE NAME>) + crisp MATCHES count badge
  * - Spacious Space Grotesk 14.sp SemiBold chip cloud (or `- Model Name` bullet list)
  * - 1-tap Copy List / WhatsApp / Share action row
  */
@@ -1344,6 +1218,7 @@ private fun UnifiedAiOutputCard(
     response: AiCompatibilityResponse,
     displayMode: AiOutputDisplayMode,
     onToggleDisplayMode: () -> Unit,
+    onRefreshAi: () -> Unit,
     onChipClick: (String) -> Unit,
     onCopyList: () -> Unit,
     onWhatsApp: () -> Unit,
@@ -1355,8 +1230,8 @@ private fun UnifiedAiOutputCard(
     val matchCount = response.matchedModels.size
     val matchCountLabel = when (matchCount) {
         0 -> "0 MATCHES"
-        1 -> "1 VERIFIED MATCH"
-        else -> "$matchCount VERIFIED MATCHES"
+        1 -> "1 MATCH"
+        else -> "$matchCount MATCHES"
     }
 
     NeoCard(
@@ -1376,7 +1251,7 @@ private fun UnifiedAiOutputCard(
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(end = 10.dp)
+                    .padding(end = 8.dp)
                     .testTag("ai_responder_name_badge"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1425,51 +1300,65 @@ private fun UnifiedAiOutputCard(
                 }
             }
 
-            Surface(
-                onClick = onToggleDisplayMode,
-                shape = RoundedCornerShape(10.dp),
-                color = colors.secondaryCard,
-                border = BorderStroke(1.dp, colors.border),
-                modifier = Modifier
-                    .heightIn(min = 36.dp)
-                    .testTag("ai_toggle_view_mode")
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                NeoIconButton(
+                    icon = Icons.Default.Refresh,
+                    contentDescription = "Refresh AI Response",
+                    onClick = onRefreshAi,
+                    size = 36.dp,
+                    iconSize = 16.dp,
+                    modifier = Modifier.testTag("ai_refresh_button")
+                )
+
+                Surface(
+                    onClick = onToggleDisplayMode,
+                    shape = RoundedCornerShape(10.dp),
+                    color = colors.secondaryCard,
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier
+                        .heightIn(min = 36.dp)
+                        .testTag("ai_toggle_view_mode")
                 ) {
-                    Icon(
-                        imageVector = if (displayMode == AiOutputDisplayMode.CHIP_CLOUD) {
-                            Icons.AutoMirrored.Filled.FormatListBulleted
-                        } else {
-                            Icons.Default.GridView
-                        },
-                        contentDescription = if (displayMode == AiOutputDisplayMode.CHIP_CLOUD) {
-                            "Switch to bullet list"
-                        } else {
-                            "Switch to chips"
-                        },
-                        tint = colors.textPrimary,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = if (displayMode == AiOutputDisplayMode.CHIP_CLOUD) "Bullets" else "Chips",
-                        style = NeoTextStyles.MonoSmall.copy(
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = colors.textPrimary,
-                        maxLines = 1,
-                        softWrap = false
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (displayMode == AiOutputDisplayMode.CHIP_CLOUD) {
+                                Icons.AutoMirrored.Filled.FormatListBulleted
+                            } else {
+                                Icons.Default.GridView
+                            },
+                            contentDescription = if (displayMode == AiOutputDisplayMode.CHIP_CLOUD) {
+                                "Switch to bullet list"
+                            } else {
+                                "Switch to chips"
+                            },
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = if (displayMode == AiOutputDisplayMode.CHIP_CLOUD) "Bullets" else "Chips",
+                            style = NeoTextStyles.MonoSmall.copy(
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
         }
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Row 2: Searched model banner (★ <MODEL NAME>) + crisp VERIFIED MATCHES count badge
+        // Row 2: Searched device banner (★ <DEVICE NAME>) + crisp MATCHES pill
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = colors.secondaryCard,
@@ -1528,7 +1417,7 @@ private fun UnifiedAiOutputCard(
         // Compatible Models Output (Chip Cloud or Bullet List)
         if (response.matchedModels.isEmpty()) {
             Text(
-                text = "No verified direct tempered glass twin found for \"${response.normalizedQuery}\". Check Meibo and NE-Minute catalog results below.",
+                text = "No verified direct tempered glass twin found for \"${response.normalizedQuery}\". Switch between Meibo and NE-Minute tabs below.",
                 style = NeoTextStyles.Body.copy(fontSize = 13.5.sp),
                 color = colors.textSecondary
             )

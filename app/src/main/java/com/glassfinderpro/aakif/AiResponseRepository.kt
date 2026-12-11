@@ -31,14 +31,14 @@ private val SLASH_SPLIT_REGEX = Regex("""\s*[/|,;、+]+\s*""")
 private val GLASS_NOISE_REGEX = Regex(
     """(?i)\b(tempered|glass|screen|protector|guard|full\s*glue|uv|5d|6d|9d|11d|21d|hd\s*clear|matte|privacy|anti[- ]?glare|anti[- ]?spy|esd|super\s*d|og|borderless|clear|black\s*border|curved\s*glass|ceramic|0\.\d+\s*mm)\b"""
 )
-private val DISPLAY_INCH_REGEX = Regex("""(?i)\b([567]\.\d{1,2})\s*(?:-?\s*inch(?:es)?|["”″])""")
+private val DISPLAY_INCH_REGEX = Regex("""(?i)\b([5-9]|1[0-5])\.\d{1,2}\s*(?:-?\s*inch(?:es)?|["”″])""")
 private val CURVED_HINT_REGEX = Regex("""(?i)\b(curved|3d\s+curved|quad[- ]?curved|waterfall|edge\s+display|dual[- ]?edge)\b""")
 private val DYNAMIC_ISLAND_REGEX = Regex("""(?i)\b(dynamic\s+island|pill[- ]?shaped\s+cutout|capsule\s+cutout)\b""")
 private val WATERDROP_REGEX = Regex("""(?i)\b(waterdrop|dewdrop|v[- ]?notch|u[- ]?notch|teardrop|infinity[- ]?v|infinity[- ]?u|mini[- ]?drop)\b""")
 private val PUNCH_HOLE_REGEX = Regex("""(?i)\b(punch[- ]?hole|hole[- ]?punch|infinity[- ]?o|dotdisplay|o[- ]?display|centered\s+punch|in[- ]?display\s+camera)\b""")
 private val MULTI_SPACE_REGEX = Regex("""\s+""")
 private val RETAIL_PHONE_MENTION_REGEX = Regex(
-    """(?i)\b((?:Nothing\s+Phone|Nothing\s+CMF\s+Phone|CMF\s+Phone|Samsung\s+Galaxy|Galaxy|Redmi\s+Note|Redmi|POCO|Xiaomi|OnePlus\s+Nord|OnePlus|Realme\s+Narzo|Realme|OPPO\s+Reno|OPPO|Vivo|iQOO|Motorola\s+Edge|Moto|Tecno\s+Spark|Tecno\s+Camon|Tecno\s+Pova|Tecno|Infinix\s+Hot|Infinix\s+Note|Infinix\s+Smart|Infinix\s+Zero|Infinix|Itel|Honor|Huawei|iPhone|Google\s+Pixel|Pixel|Lava|Nokia)\s+[A-Za-z0-9][A-Za-z0-9\+\-]*(?:\s+(?:Pro\s*Max|Pro\+|Pro\s*Plus|Pro|Ultra|Plus|Lite|Neo|Mini|Max|Air|Prime|Turbo|Play|Smart|Power|Edge|Fusion|FE|SE|GT|CE|5G|4G|[0-9]{1,3}[A-Za-z]?)){0,3})\b"""
+    """(?i)\b((?:Nothing\s+Phone|Nothing\s+CMF\s+Phone|CMF\s+Phone|Samsung\s+Galaxy\s+Tab|Galaxy\s+Tab|Samsung\s+Galaxy|Galaxy|Redmi\s+Note|Redmi\s+Pad|Redmi|POCO\s+Pad|POCO|Xiaomi\s+Pad|Xiaomi|OnePlus\s+Nord|OnePlus\s+Pad|OnePlus|Realme\s+Narzo|Realme\s+Pad|Realme|OPPO\s+Reno|OPPO\s+Find|OPPO\s+Pad|OPPO|Vivo\s+Pad|Vivo|iQOO|Motorola\s+Edge|Moto|Tecno\s+Spark|Tecno\s+Camon|Tecno\s+Pova|Tecno|Infinix\s+Hot|Infinix\s+Note|Infinix\s+Smart|Infinix\s+Zero|Infinix|Itel|Honor\s+Pad|Honor|Huawei\s+MatePad|Huawei|Lenovo\s+Tab|iPad\s+Pro|iPad\s+Air|iPad\s+Mini|iPad|iPhone|Google\s+Pixel|Pixel|Lava|Nokia)\s+[A-Za-z0-9][A-Za-z0-9\+\-\.]*(?:\s+(?:Pro\s*Max|Pro\+|Pro\s*Plus|Pro|Ultra|Plus|Lite|Neo|Mini|Max|Air|Prime|Turbo|Play|Smart|Power|Edge|Fusion|FE\+|FE|SE|GT|CE|Go|Tablet|5G|4G|\(202[0-6]\)|[0-9]{1,2}(?:\.[0-9])?|[0-9]{1,3}[A-Za-z]?)){0,3})\b"""
 )
 
 enum class AiModelPreference(

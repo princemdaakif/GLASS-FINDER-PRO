@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -20,10 +21,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Smartphone
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.filled.TabletAndroid
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -45,14 +47,20 @@ import coil.request.ImageRequest
 import com.glassfinderpro.aakif.ui.theme.AccentEmerald
 import com.glassfinderpro.aakif.ui.theme.NeoTextStyles
 import com.glassfinderpro.aakif.ui.theme.NeoTheme
+import com.glassfinderpro.aakif.ui.theme.SpaceGroteskFontFamily
 
 /**
- * Elevated Material 3 live autocomplete phone selector dropdown rendered directly below PillSearchBar.
- * Displays instant 0ms offline Room matches fused with live GSMArena suggestions (up to 8 items).
+ * Elevated Material 3 continuous Phone & Tablet autocomplete dropdown rendered directly below PillSearchBar.
+ * - Immediately displays 0ms offline Room matches while live GSMArena hits stream in seamlessly
+ * - Animates a subtle 2.dp LinearProgressIndicator along the top border while live search runs
+ * - Interactive All / Phones / Tablets filter chips with counts
+ * - Shows up to 25 scrollable devices with thumbnail, screen size, dimensions, and OFFLINE / LIVE badge
  */
 @Composable
 fun SearchAutocompleteDropdown(
     suggestions: List<AutocompletePhoneItem>,
+    selectedFilter: DeviceTypeFilter,
+    onFilterChange: (DeviceTypeFilter) -> Unit,
     isLiveSearching: Boolean,
     onSelect: (AutocompletePhoneItem) -> Unit,
     onDismiss: () -> Unit,
@@ -60,6 +68,16 @@ fun SearchAutocompleteDropdown(
 ) {
     val colors = NeoTheme.colors
     val context = LocalContext.current
+
+    val phoneCount = remember(suggestions) { suggestions.count { !it.isTablet() } }
+    val tabletCount = remember(suggestions) { suggestions.count { it.isTablet() } }
+    val visibleSuggestions = remember(suggestions, selectedFilter) {
+        when (selectedFilter) {
+            DeviceTypeFilter.ALL -> suggestions
+            DeviceTypeFilter.PHONE -> suggestions.filter { !it.isTablet() }
+            DeviceTypeFilter.TABLET -> suggestions.filter { it.isTablet() }
+        }.take(25)
+    }
 
     Surface(
         modifier = modifier
@@ -72,41 +90,43 @@ fun SearchAutocompleteDropdown(
         border = BorderStroke(1.dp, colors.border)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            val visibleSuggestions = remember(suggestions) { suggestions.take(20) }
-            // Compact status bar
+            // Subtle 2.dp top linear progress indicator while live GSMArena results stream in
+            if (isLiveSearching) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .testTag("autocomplete_live_progress"),
+                    color = colors.accent,
+                    trackColor = colors.accent.copy(alpha = 0.14f)
+                )
+            }
+
+            // Compact header bar with total count + close button
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(colors.secondaryCard)
-                    .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    .padding(start = 12.dp, end = 4.dp, top = 5.dp, bottom = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = if (visibleSuggestions.isNotEmpty()) {
-                            "SELECT PHONE • ${visibleSuggestions.size}"
-                        } else {
-                            "SEARCHING GSMArena..."
-                        },
-                        style = NeoTextStyles.MonoSmall.copy(
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.5.sp
-                        ),
-                        color = colors.textSecondary
-                    )
-                    if (isLiveSearching) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(12.dp),
-                            strokeWidth = 1.8.dp,
-                            color = colors.accent
-                        )
-                    }
-                }
+                Text(
+                    text = when {
+                        visibleSuggestions.isNotEmpty() -> "SELECT DEVICE • ${visibleSuggestions.size}"
+                        isLiveSearching -> "FINDING MODELS..."
+                        else -> "NO ${selectedFilter.label.uppercase()} MATCHED"
+                    },
+                    style = NeoTextStyles.MonoSmall.copy(
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.5.sp
+                    ),
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
 
                 IconButton(
                     onClick = onDismiss,
@@ -123,16 +143,51 @@ fun SearchAutocompleteDropdown(
                 }
             }
 
+            // Interactive Filter Pills: All | Phones | Tablets
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.secondaryCard)
+                    .padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                DeviceFilterPill(
+                    label = "All (${suggestions.size})",
+                    selected = selectedFilter == DeviceTypeFilter.ALL,
+                    onClick = { onFilterChange(DeviceTypeFilter.ALL) },
+                    modifier = Modifier.testTag("autocomplete_filter_all")
+                )
+                DeviceFilterPill(
+                    label = "Phones ($phoneCount)",
+                    selected = selectedFilter == DeviceTypeFilter.PHONE,
+                    onClick = { onFilterChange(DeviceTypeFilter.PHONE) },
+                    modifier = Modifier.testTag("autocomplete_filter_phones")
+                )
+                DeviceFilterPill(
+                    label = "Tablets ($tabletCount)",
+                    selected = selectedFilter == DeviceTypeFilter.TABLET,
+                    onClick = { onFilterChange(DeviceTypeFilter.TABLET) },
+                    modifier = Modifier.testTag("autocomplete_filter_tablets")
+                )
+            }
+
+            HorizontalDivider(thickness = 0.8.dp, color = colors.border.copy(alpha = 0.7f))
+
             if (visibleSuggestions.isNotEmpty()) {
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 340.dp)
+                        .heightIn(max = 360.dp)
                 ) {
                     itemsIndexed(
                         items = visibleSuggestions,
-                        key = { _, item -> "${item.modelKey}_${item.isOffline}" }
+                        key = { _, item -> "${item.modelKey}_${item.isOffline}" },
+                        contentType = { _, _ -> "autocomplete_device_row" }
                     ) { index, item ->
+                        val isTablet = item.isTablet()
+                        val placeholderIcon = if (isTablet) Icons.Default.TabletAndroid else Icons.Default.Smartphone
+
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -164,7 +219,7 @@ fun SearchAutocompleteDropdown(
                                         modifier = Modifier.fillMaxSize(),
                                         loading = {
                                             Icon(
-                                                imageVector = Icons.Default.Smartphone,
+                                                imageVector = placeholderIcon,
                                                 contentDescription = null,
                                                 tint = Color(0xFF94A3B8),
                                                 modifier = Modifier.size(20.dp)
@@ -172,7 +227,7 @@ fun SearchAutocompleteDropdown(
                                         },
                                         error = {
                                             Icon(
-                                                imageVector = Icons.Default.Smartphone,
+                                                imageVector = placeholderIcon,
                                                 contentDescription = null,
                                                 tint = Color(0xFF94A3B8),
                                                 modifier = Modifier.size(20.dp)
@@ -181,7 +236,7 @@ fun SearchAutocompleteDropdown(
                                     )
                                 } else {
                                     Icon(
-                                        imageVector = Icons.Default.Smartphone,
+                                        imageVector = placeholderIcon,
                                         contentDescription = null,
                                         tint = Color(0xFF94A3B8),
                                         modifier = Modifier.size(20.dp)
@@ -193,27 +248,52 @@ fun SearchAutocompleteDropdown(
 
                             Column(
                                 modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
-                                Text(
-                                    text = item.model,
-                                    style = NeoTextStyles.Body.copy(
-                                        fontSize = 14.5.sp,
-                                        fontWeight = FontWeight.Bold
-                                    ),
-                                    color = colors.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = item.model,
+                                        style = NeoTextStyles.Body.copy(
+                                            fontFamily = SpaceGroteskFontFamily,
+                                            fontSize = 14.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (isTablet) {
+                                        Surface(
+                                            shape = RoundedCornerShape(5.dp),
+                                            color = colors.accentContainer
+                                        ) {
+                                            Text(
+                                                text = "TAB",
+                                                style = NeoTextStyles.MonoSmall.copy(
+                                                    fontSize = 8.5.sp,
+                                                    fontWeight = FontWeight.ExtraBold
+                                                ),
+                                                color = colors.onAccentContainer,
+                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Text(
                                         text = item.brand,
-                                        style = NeoTextStyles.Subtitle.copy(fontSize = 12.sp),
+                                        style = NeoTextStyles.Subtitle.copy(fontSize = 11.5.sp),
                                         color = colors.textSecondary,
-                                        maxLines = 1
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                     val specText = item.specPillLabel()
                                     if (specText.isNotBlank()) {
@@ -229,6 +309,7 @@ fun SearchAutocompleteDropdown(
                                                 ),
                                                 color = colors.textPrimary,
                                                 maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                             )
                                         }
@@ -266,7 +347,56 @@ fun SearchAutocompleteDropdown(
                         }
                     }
                 }
+            } else if (!isLiveSearching && suggestions.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "No ${selectedFilter.label.lowercase()} matched — tap \"All\" to view ${suggestions.size} device(s).",
+                        style = NeoTextStyles.Subtitle.copy(fontSize = 12.sp),
+                        color = colors.textSecondary
+                    )
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun DeviceFilterPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = NeoTheme.colors
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(9.dp),
+        color = if (selected) colors.accent else colors.card,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (selected) colors.accent else colors.border
+        ),
+        modifier = modifier.heightIn(min = 30.dp)
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                style = NeoTextStyles.MonoSmall.copy(
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold
+                ),
+                color = if (selected) colors.onAccent else colors.textPrimary,
+                maxLines = 1,
+                softWrap = false
+            )
         }
     }
 }

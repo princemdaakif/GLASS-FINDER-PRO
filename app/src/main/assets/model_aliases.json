@@ -207,6 +207,24 @@
     ["honor x6b", "honor x6a", "honor x5 plus", "honor x5b"],
     ["honor 90", "honor 200"],
     ["honor x9b", "honor x9c"],
-    ["nokia g42", "nokia g21", "nokia g22", "nokia c32"]
+    ["nokia g42", "nokia g21", "nokia g22", "nokia c32"],
+    ["ipad pro 13 2024", "ipad pro 13 m4"],
+    ["ipad pro 11 2024", "ipad pro 11 m4"],
+    ["ipad pro 12.9 2022", "ipad pro 12.9 2021", "ipad air 13 2024"],
+    ["ipad pro 11 2022", "ipad air 11 2024", "ipad air 10.9 2022"],
+    ["ipad 10.9 10th gen", "ipad 10th gen", "ipad 10.9"],
+    ["ipad 10.2 9th gen", "ipad 9th gen", "ipad 10.2"],
+    ["ipad mini 7 2024", "ipad mini 6 8.3", "ipad mini 6", "ipad mini 7"],
+    ["galaxy tab s10 ultra", "galaxy tab s9 ultra", "galaxy tab s8 ultra"],
+    ["galaxy tab s10+", "galaxy tab s9+", "galaxy tab s8+"],
+    ["galaxy tab s9", "galaxy tab s9 fe", "galaxy tab s8"],
+    ["galaxy tab s9 fe+", "galaxy tab s9+"],
+    ["galaxy tab a9+", "galaxy tab a9 plus"],
+    ["xiaomi pad 7", "xiaomi pad 7 pro"],
+    ["redmi pad pro", "poco pad"],
+    ["oneplus pad", "oppo pad 2"],
+    ["oneplus pad 2", "oppo pad 3 pro"],
+    ["realme pad 2", "oppo pad air 2"],
+    ["honor pad 9", "honor pad x9 pro"]
   ]
 }

@@ -758,7 +758,7 @@ class MainActivity : ComponentActivity() {
                                                 didYouMeanSuggestions = emptyList()
                                                 executeUnifiedSearch(searchInputText)
                                             },
-                                            placeholderText = "Search phone model, e.g. vivo T5",
+                                            placeholderText = "Search phone or tablet, e.g. iPad Air, vivo T5",
                                             recentSearches = recentSearches,
                                             onRecentSearchClick = { query ->
                                                 didYouMeanSuggestions = emptyList()
@@ -821,6 +821,10 @@ class MainActivity : ComponentActivity() {
                                         ) {
                                             SearchAutocompleteDropdown(
                                                 suggestions = unifiedUiState.autocompleteSuggestions,
+                                                selectedFilter = unifiedUiState.autocompleteDeviceFilter,
+                                                onFilterChange = { filter ->
+                                                    unifiedSearchViewModel.setAutocompleteDeviceFilter(filter)
+                                                },
                                                 isLiveSearching = unifiedUiState.isLiveAutocompleteLoading,
                                                 onSelect = { selectedItem ->
                                                     didYouMeanSuggestions = emptyList()
@@ -867,6 +871,9 @@ class MainActivity : ComponentActivity() {
                                             onRetryAi = { unifiedSearchViewModel.retryAi() },
                                             onRetryMeibo = { unifiedSearchViewModel.retryMeibo() },
                                             onRetryNEMinute = { unifiedSearchViewModel.retryNEMinute() },
+                                            onSelectCatalogTab = { tab ->
+                                                unifiedSearchViewModel.selectCatalogTab(tab)
+                                            },
                                             onSelectMeiboCategory = { categoryId ->
                                                 unifiedSearchViewModel.selectMeiboCategory(categoryId)
                                             },

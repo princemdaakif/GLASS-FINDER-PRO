@@ -8,9 +8,9 @@ import org.json.JSONArray
 import java.util.Locale
 
 /**
- * Room-cached GSMArena & Offline Device Specification entity.
- * Stores exact body dimensions, display metrics, product photo URL, verified rebrand aliases,
- * technician fit feedback votes, and user-excluded sibling models.
+ * Room-cached GSMArena & Offline Device Specification entity supporting BOTH Phones and Tablets.
+ * Stores exact body dimensions, display metrics, product photo URL, deviceType ("PHONE" / "TABLET"),
+ * verified rebrand aliases, technician fit feedback votes, and user-excluded sibling models.
  */
 @Immutable
 @Entity(
@@ -18,6 +18,7 @@ import java.util.Locale
     indices = [
         Index(value = ["brand"]),
         Index(value = ["model"]),
+        Index(value = ["deviceType"]),
         Index(value = ["heightMm", "widthMm"])
     ]
 )
@@ -26,6 +27,7 @@ data class DeviceSpecEntity(
     val modelKey: String,
     val model: String,
     val brand: String,
+    val deviceType: String = DEVICE_TYPE_PHONE,
     val heightMm: Double = 0.0,
     val widthMm: Double = 0.0,
     val screenAreaCm2: Double = 0.0,
@@ -42,6 +44,13 @@ data class DeviceSpecEntity(
     val excludedModelsJson: String = "[]",
     val isOfflineSeed: Boolean = false
 ) {
+    fun isTablet(): Boolean =
+        deviceType.equals(DEVICE_TYPE_TABLET, ignoreCase = true) ||
+            displayInches >= 7.8 ||
+            inferDeviceType(model, displayInches) == DEVICE_TYPE_TABLET
+
+    fun formattedDeviceTypeLabel(): String = if (isTablet()) DEVICE_TYPE_TABLET else DEVICE_TYPE_PHONE
+
     fun knownAsList(): List<String> = parseStringListJson(knownAsJson)
 
     fun excludedModelKeys(): Set<String> = parseStringListJson(excludedModelsJson)
@@ -49,7 +58,11 @@ data class DeviceSpecEntity(
         .filter { it.isNotEmpty() }
         .toSet()
 
-    fun hasValidDimensions(): Boolean = heightMm in 110.0..200.0 && widthMm in 50.0..100.0
+    fun hasValidDimensions(): Boolean = if (isTablet()) {
+        heightMm in 180.0..360.0 && widthMm in 110.0..260.0
+    } else {
+        heightMm in 110.0..205.0 && widthMm in 50.0..105.0
+    }
 
     fun formattedDimensionsBadge(): String {
         val parts = ArrayList<String>(2)
@@ -66,10 +79,31 @@ data class DeviceSpecEntity(
         "waterdrop" -> "Waterdrop"
         "pill" -> "Pill / Island"
         "notch" -> "Notch"
-        else -> "Punch-Hole"
+        "bezel", "none" -> "Bezel"
+        else -> if (isTablet()) "Bezel" else "Punch-Hole"
     }
 
     companion object {
+        const val DEVICE_TYPE_PHONE = "PHONE"
+        const val DEVICE_TYPE_TABLET = "TABLET"
+
+        private val TABLET_NAME_REGEX = Regex(
+            """(?i)\b(ipad|tablet|matepad|mediapad|pad\s+[a-z0-9]|pad$|tab\s+[a-z0-9]|tab$|yoga\s+tab|galaxy\s+tab|redmi\s+pad|xiaomi\s+pad|poco\s+pad|oneplus\s+pad|oppo\s+pad|realme\s+pad|vivo\s+pad|honor\s+pad|lenovo\s+tab)\b"""
+        )
+
+        fun inferDeviceType(model: String, displayInches: Double = 0.0, explicitType: String? = null): String {
+            if (!explicitType.isNullOrBlank()) {
+                return if (explicitType.trim().equals(DEVICE_TYPE_TABLET, ignoreCase = true)) {
+                    DEVICE_TYPE_TABLET
+                } else {
+                    DEVICE_TYPE_PHONE
+                }
+            }
+            if (displayInches >= 7.8) return DEVICE_TYPE_TABLET
+            if (TABLET_NAME_REGEX.containsMatchIn(model)) return DEVICE_TYPE_TABLET
+            return DEVICE_TYPE_PHONE
+        }
+
         fun encodeStringListJson(items: Collection<String>): String {
             val arr = JSONArray()
             items.distinct().forEach { if (it.isNotBlank()) arr.put(it.trim()) }

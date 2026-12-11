@@ -53,7 +53,35 @@ interface DeviceSpecDao {
     suspend fun searchDevices(
         query: String,
         compactKey: String,
-        limit: Int = 80
+        limit: Int = 100
+    ): List<DeviceSpecEntity>
+
+    @Query(
+        """
+        SELECT * FROM device_specs
+        WHERE deviceType = :deviceType
+          AND (
+              model LIKE '%' || :query || '%'
+              OR brand LIKE '%' || :query || '%'
+              OR knownAsJson LIKE '%' || :query || '%'
+              OR modelKey LIKE '%' || :compactKey || '%'
+          )
+        ORDER BY
+            CASE
+                WHEN LOWER(model) = LOWER(:query) THEN 0
+                WHEN LOWER(model) LIKE LOWER(:query) || '%' THEN 1
+                WHEN modelKey LIKE :compactKey || '%' THEN 2
+                ELSE 3
+            END,
+            LENGTH(model) ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun searchDevicesByType(
+        query: String,
+        compactKey: String,
+        deviceType: String,
+        limit: Int = 100
     ): List<DeviceSpecEntity>
 
     @Query(
@@ -61,6 +89,7 @@ interface DeviceSpecDao {
         SELECT * FROM device_specs
         WHERE heightMm > 0
           AND widthMm > 0
+          AND deviceType = :deviceType
           AND heightMm BETWEEN :minHeight AND :maxHeight
           AND widthMm BETWEEN :minWidth AND :maxWidth
           AND isCurved = :isCurved
@@ -79,6 +108,7 @@ interface DeviceSpecDao {
         maxWidth: Double,
         isCurved: Boolean,
         cutoutType: String,
+        deviceType: String,
         excludeKey: String,
         limit: Int = 20
     ): List<DeviceSpecEntity>
