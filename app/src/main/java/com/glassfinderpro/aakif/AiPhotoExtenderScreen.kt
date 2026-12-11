@@ -1304,13 +1304,12 @@ fun NeoFlatSlider(
 
         // Thumb
         val thumbSize = 22.dp
-        val thumbOffsetDp = with(LocalDensity.current) {
-            val usablePx = (trackWidthPx - thumbSize.toPx()).coerceAtLeast(0f)
-            (usablePx * clamped).toDp()
-        }
         Box(
             modifier = Modifier
-                .offset(x = thumbOffsetDp)
+                .offset {
+                    val usablePx = (trackWidthPx - thumbSize.toPx()).coerceAtLeast(0f)
+                    androidx.compose.ui.unit.IntOffset((usablePx * clamped).roundToInt(), 0)
+                }
                 .size(thumbSize)
                 .clip(RoundedCornerShape(7.dp))
                 .background(colors.card)

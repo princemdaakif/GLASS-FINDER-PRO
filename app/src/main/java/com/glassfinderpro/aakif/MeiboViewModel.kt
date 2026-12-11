@@ -14,11 +14,11 @@ import kotlinx.coroutines.launch
 
 class MeiboViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
-    private val repository = WeilitelRepository()
+    private val repository by lazy { WeilitelRepository() }
     private val searchCache = object : LruCache<String, SearchResolutionResult<ProductItem>>(48) {}
     val indexedModels = java.util.concurrent.CopyOnWriteArraySet<String>()
 
-    private val _categories = MutableStateFlow<List<CategoryItem>>(repository.getCachedCategories() ?: emptyList())
+    private val _categories = MutableStateFlow<List<CategoryItem>>(emptyList())
     val categories: StateFlow<List<CategoryItem>> = _categories.asStateFlow()
 
     private val _products = MutableStateFlow<List<ProductItem>>(emptyList())
@@ -65,12 +65,18 @@ class MeiboViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun hydrateCacheThenRefreshInBackground() {
-        viewModelScope.launch(Dispatchers.IO) {
+        val safeHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> }
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
             coroutineScope {
                 val diskCatsJob = async {
-                    val cachedCats = repository.loadCategoriesFromDisk(appContext)
-                    if (cachedCats.isNotEmpty() && _categories.value.isEmpty()) {
-                        _categories.value = cachedCats
+                    val memCats = repository.getCachedCategories()
+                    if (!memCats.isNullOrEmpty()) {
+                        _categories.value = memCats
+                    } else {
+                        val cachedCats = repository.loadCategoriesFromDisk(appContext)
+                        if (cachedCats.isNotEmpty() && _categories.value.isEmpty()) {
+                            _categories.value = cachedCats
+                        }
                     }
                 }
                 val diskProductsJob = async {

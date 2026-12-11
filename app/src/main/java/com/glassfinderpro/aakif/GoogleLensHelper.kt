@@ -14,6 +14,8 @@ import java.io.File
 
 object GoogleLensHelper {
 
+    private val WHITESPACE_REGEX = Regex("\\s+")
+
     /**
      * Creates a temporary image file Uri for Camera capture via FileProvider.
      */
@@ -42,7 +44,7 @@ object GoogleLensHelper {
         val filtered = noLineBreaks.filter { ch ->
             ch.isLetterOrDigit() || ch == ' ' || ch == '-' || ch == '+'
         }
-        val collapsed = filtered.replace(Regex("\\s+"), " ").trim()
+        val collapsed = filtered.replace(WHITESPACE_REGEX, " ").trim()
         return if (collapsed.length > 30) collapsed.substring(0, 30).trim() else collapsed
     }
 
@@ -200,6 +202,11 @@ object GoogleLensHelper {
                 }
                 .addOnFailureListener {
                     onResult("")
+                }
+                .addOnCompleteListener {
+                    try {
+                        recognizer.close()
+                    } catch (_: Throwable) {}
                 }
         } catch (_: Exception) {
             onResult("")

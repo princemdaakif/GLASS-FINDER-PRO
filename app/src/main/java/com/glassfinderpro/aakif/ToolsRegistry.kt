@@ -98,13 +98,13 @@ object AppToolsRegistry {
         // Smart Search
         ToolMenuItem(
             id = "scan_model_name",
-            title = "Scan IMEI / Model",
-            subtitle = "Camera barcode & Lens OCR",
+            title = "Smart Scanner",
+            subtitle = "Auto IMEI, Model Code & Lens",
             icon = Icons.Default.CameraAlt,
             category = ToolCategory.SEARCH,
             action = ToolAction.OpenScanner,
             model = null,
-            staticStatus = "LIVE"
+            staticStatus = "ALL-IN-ONE"
         ),
         ToolMenuItem(
             id = "model_code_ocr",

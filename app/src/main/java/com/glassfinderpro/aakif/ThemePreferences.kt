@@ -220,7 +220,9 @@ class ThemePreferences(private val context: Context) {
             else -> CatalogLayoutMode.LIST
         }
 
-        mirrorBootPrefs(prefs)
+        if (!bootPrefs.contains("theme_mode")) {
+            mirrorBootPrefs(prefs)
+        }
 
         AppUiConfig(
             themeMode = AppThemeMode.normalizeKey(prefs[THEME_MODE_KEY]),

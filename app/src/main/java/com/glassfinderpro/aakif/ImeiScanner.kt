@@ -103,14 +103,14 @@ data class PhonecheckResult(
     val error: String? = null
 )
 
+private val IMEI_SCAN_DIGITS_REGEX = Regex("""\d+""")
+private val IMEI_SCAN_15_REGEX = Regex("""\b\d{15}\b""")
+
 /**
- * Fetches phone make & model from Phonecheck API.
+ * Fetches phone make & model from Phonecheck API using the shared lazy OkHttpClient.
  */
 suspend fun fetchPhonecheckReport(imei: String): PhonecheckResult = withContext(Dispatchers.IO) {
-    val client = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
-        .build()
+    val client = NetworkHelper.sharedClient()
     try {
         val json = JSONObject().apply { put("imei", imei) }.toString()
         val mediaType = "application/json; charset=utf-8".toMediaType()
@@ -332,9 +332,12 @@ fun ImeiCameraScanner(
         }
     }
 
+    var cameraProviderRef by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+
     DisposableEffect(Unit) {
         onDispose {
             try {
+                cameraProviderRef?.unbindAll()
                 barcodeScanner.close()
                 textRecognizer.close()
                 cameraExecutor.shutdown()
@@ -369,6 +372,7 @@ fun ImeiCameraScanner(
                             cameraProviderFuture.addListener({
                                 try {
                                     val cameraProvider = cameraProviderFuture.get()
+                                    cameraProviderRef = cameraProvider
                                     val preview = Preview.Builder().build().also {
                                         it.setSurfaceProvider(previewView.surfaceProvider)
                                     }
@@ -395,13 +399,13 @@ fun ImeiCameraScanner(
                                                     var candidateFound = false
                                                     for (barcode in barcodes) {
                                                         val raw = barcode.rawValue ?: continue
-                                                        val digitMatch = Regex("""\d+""").findAll(raw).map { it.value }.maxByOrNull { it.length }
+                                                        val digitMatch = IMEI_SCAN_DIGITS_REGEX.findAll(raw).map { it.value }.maxByOrNull { it.length }
                                                         if (digitMatch != null) {
                                                             scope.launch(Dispatchers.Main) {
                                                                 detectedDigitsCount = digitMatch.length.coerceAtMost(15)
                                                             }
                                                         }
-                                                        val match = Regex("""\b\d{15}\b""").find(raw)
+                                                        val match = IMEI_SCAN_15_REGEX.find(raw)
                                                         if (match != null) {
                                                             val imeiCandidate = match.value
                                                             candidateFound = true
@@ -429,13 +433,13 @@ fun ImeiCameraScanner(
                                                         textRecognizer.process(inputImage)
                                                             .addOnSuccessListener { visionText ->
                                                                 for (block in visionText.textBlocks) {
-                                                                    val digitMatch = Regex("""\d+""").findAll(block.text).map { it.value }.maxByOrNull { it.length }
+                                                                    val digitMatch = IMEI_SCAN_DIGITS_REGEX.findAll(block.text).map { it.value }.maxByOrNull { it.length }
                                                                     if (digitMatch != null) {
                                                                         scope.launch(Dispatchers.Main) {
                                                                             detectedDigitsCount = digitMatch.length.coerceAtMost(15)
                                                                         }
                                                                     }
-                                                                    val match = Regex("""\b\d{15}\b""").find(block.text)
+                                                                    val match = IMEI_SCAN_15_REGEX.find(block.text)
                                                                     if (match != null) {
                                                                         val imeiCandidate = match.value
                                                                         if (isValidImei(imeiCandidate)) {

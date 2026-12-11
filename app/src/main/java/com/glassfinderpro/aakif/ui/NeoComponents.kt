@@ -53,6 +53,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
@@ -63,6 +64,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -617,7 +619,7 @@ fun NeoSwitch(
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
-                    .offset(x = thumbOffset)
+                    .offset { IntOffset(thumbOffset.roundToPx(), 0) }
                     .size(knobSize)
                     .clip(CircleShape)
                     .background(if (checked) colors.onAccent else colors.switchKnob)
@@ -668,14 +670,17 @@ fun NeoSkeletonShimmerCard(
     } else {
         Modifier.drawWithCache {
             val width = size.width.coerceAtLeast(1f)
-            val startX = (shimmerProgress * 2f - 0.5f) * width
             val brush = Brush.linearGradient(
                 colors = listOf(baseColor, highlightColor, baseColor),
-                start = Offset(startX, 0f),
-                end = Offset(startX + width * 0.65f, size.height)
+                start = Offset(0f, 0f),
+                end = Offset(width * 0.65f, size.height)
             )
             onDrawBehind {
-                drawRect(brush = brush)
+                drawRect(color = baseColor)
+                val shiftX = (shimmerProgress * 2f - 0.5f) * width
+                translate(left = shiftX) {
+                    drawRect(brush = brush)
+                }
             }
         }
     }

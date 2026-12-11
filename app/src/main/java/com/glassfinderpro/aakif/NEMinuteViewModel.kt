@@ -12,7 +12,7 @@ import kotlinx.coroutines.launch
 
 class NEMinuteViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
-    private val scraper = NEMinuteScraper(appContext)
+    private val scraper by lazy { NEMinuteScraper(appContext) }
     private val searchCache = object : LruCache<String, SearchResolutionResult<NEMinuteItem>>(48) {}
     val indexedDevices = java.util.concurrent.CopyOnWriteArraySet<String>()
 

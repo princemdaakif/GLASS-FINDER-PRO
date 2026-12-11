@@ -23,7 +23,7 @@ class GlassFinderApp : Application(), ImageLoaderFactory {
                     .build()
             }
             .bitmapConfig(Bitmap.Config.RGB_565)
-            .crossfade(true)
+            .crossfade(false)
             .respectCacheHeaders(false)
             .diskCache {
                 DiskCache.Builder()

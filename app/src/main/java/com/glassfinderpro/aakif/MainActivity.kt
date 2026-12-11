@@ -71,8 +71,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        val themePreferences = ThemePreferences(applicationContext)
-        val pinnedStorage = PinnedGlassStorage(applicationContext)
+        val themePreferences by lazy { ThemePreferences(applicationContext) }
+        val pinnedStorage by lazy { PinnedGlassStorage(applicationContext) }
         val database by lazy { AppDatabase.getDatabase(applicationContext) }
 
         setContent {
@@ -133,6 +133,7 @@ class MainActivity : ComponentActivity() {
             }
             val pinnedItems by pinnedStorage.pinnedItems.collectAsStateWithLifecycle(initialValue = emptyList())
             val pinnedIds by pinnedStorage.pinnedIds.collectAsStateWithLifecycle(initialValue = emptySet())
+            val recentScans by themePreferences.scanHistory.collectAsStateWithLifecycle(initialValue = emptyList())
 
             val reduceAnimations = appUiConfig.animationsDisabled
 
@@ -185,8 +186,9 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Defer all background startup I/O off the main thread after first frame
+                // Staged post-frame background initialization: let Frame 1 & cached catalog render first
                 LaunchedEffect(Unit) {
+                    delay(400L)
                     val appCtx = applicationContext
                     val startupExceptionHandler = CoroutineExceptionHandler { _, _ -> }
                     launch(Dispatchers.IO + startupExceptionHandler) {
@@ -284,8 +286,9 @@ class MainActivity : ComponentActivity() {
                 var currentLensPhotoUri by remember { mutableStateOf<Uri?>(null) }
                 var lastDetectedOcrText by remember { mutableStateOf("") }
 
-                // Camera Scanner States
-                var showCameraScanner by remember { mutableStateOf(false) }
+                // Unified Smart Scanner Studio States
+                var showSmartScanner by remember { mutableStateOf(false) }
+                var smartScannerInitialMode by remember { mutableStateOf(SmartScannerMode.AUTO) }
                 var showManualImeiDialog by remember { mutableStateOf(false) }
                 var isImeiLoading by remember { mutableStateOf(false) }
                 var loadingImeiNumber by remember { mutableStateOf("") }
@@ -336,7 +339,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 fun handleValidImei(imei: String) {
-                    showCameraScanner = false
+                    showSmartScanner = false
                     showManualImeiDialog = false
                     isImeiLoading = true
                     loadingImeiNumber = imei
@@ -582,6 +585,11 @@ class MainActivity : ComponentActivity() {
                                                     snackbarHostState.showSnackbar("Search reset")
                                                 }
                                             },
+                                            onScanClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                smartScannerInitialMode = SmartScannerMode.AUTO
+                                                showSmartScanner = true
+                                            },
                                             onRefreshClick = {
                                                 if (currentTab == 0) {
                                                     val q = meiboSearchText.trim()
@@ -615,10 +623,6 @@ class MainActivity : ComponentActivity() {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 currentTab = target
                                             }
-                                        },
-                                        onQuickScanClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            showCameraScanner = true
                                         }
                                     )
                                 }
@@ -651,6 +655,22 @@ class MainActivity : ComponentActivity() {
                                             ModelCodeScannerScreen(
                                                 defaultFlashlight = scannerFlashlight,
                                                 hapticFeedbackEnabled = scannerFeedback,
+                                                recentScans = recentScans,
+                                                onSaveScanRecord = { rec ->
+                                                    scope.launch { themePreferences.addScanHistoryRecord(rec) }
+                                                },
+                                                onLaunchGoogleLens = {
+                                                    activeTool = null
+                                                    val hasCam = ContextCompat.checkSelfPermission(
+                                                        context,
+                                                        Manifest.permission.CAMERA
+                                                    ) == PackageManager.PERMISSION_GRANTED
+                                                    if (hasCam) {
+                                                        launchCameraForLens()
+                                                    } else {
+                                                        lensCameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                                    }
+                                                },
                                                 onSearchModel = { resolvedModel ->
                                                     activeTool = null
                                                     executeSearchForCurrentTab(resolvedModel)
@@ -778,7 +798,10 @@ class MainActivity : ComponentActivity() {
                                             onDismissSuggestions = {
                                                 didYouMeanSuggestions = emptyList()
                                             },
-                                            onScanClick = { showCameraScanner = true },
+                                            onScanClick = {
+                                                smartScannerInitialMode = SmartScannerMode.AUTO
+                                                showSmartScanner = true
+                                            },
                                             clipboardHint = clipboardHint,
                                             onPasteClipboardClick = {
                                                 clipboardHint?.let { clip ->
@@ -908,31 +931,39 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        if (showCameraScanner) {
-                            ImeiCameraScanner(
-                                initialTorchOn = scannerFlashlight,
-                                vibrateOnScan = scannerFeedback,
-                                onValidImeiScanned = { validImei ->
-                                    handleValidImei(validImei)
+                        if (showSmartScanner) {
+                            SmartScannerScreen(
+                                initialMode = smartScannerInitialMode,
+                                defaultFlashlight = scannerFlashlight,
+                                hapticFeedbackEnabled = scannerFeedback,
+                                autoSearchAfterScan = autoSearchAfterScan,
+                                saveScanHistory = saveScanHistory,
+                                recentScans = recentScans,
+                                onSaveScanRecord = { record ->
+                                    scope.launch {
+                                        themePreferences.addScanHistoryRecord(record)
+                                    }
                                 },
-                                onDismiss = { showCameraScanner = false },
-                                onOpenManualEntry = {
-                                    showCameraScanner = false
-                                    showManualImeiDialog = true
+                                onSearchModel = { resolvedModel ->
+                                    showSmartScanner = false
+                                    executeSearchForCurrentTab(resolvedModel)
                                 },
-                                onGoogleScanClick = {
-                                    showCameraScanner = false
+                                onLaunchGoogleLens = {
+                                    showSmartScanner = false
                                     val hasCam = ContextCompat.checkSelfPermission(
                                         context,
                                         Manifest.permission.CAMERA
                                     ) == PackageManager.PERMISSION_GRANTED
-
                                     if (hasCam) {
                                         launchCameraForLens()
                                     } else {
                                         lensCameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                                     }
-                                }
+                                },
+                                showSnackbar = { msg ->
+                                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                                },
+                                onDismiss = { showSmartScanner = false }
                             )
                         }
 
@@ -978,14 +1009,20 @@ class MainActivity : ComponentActivity() {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     when (action) {
                                         ToolAction.OpenScanner -> {
-                                            showCameraScanner = true
+                                            smartScannerInitialMode = SmartScannerMode.AUTO
+                                            showSmartScanner = true
                                         }
                                         ToolAction.OpenSettings -> {
                                             settingsInitialPage = SettingsPage.HOME
                                             showSettings = true
                                         }
                                         is ToolAction.OpenToolScreen -> {
-                                            activeTool = action.toolId
+                                            if (action.toolId == AppToolId.MODEL_CODE_OCR) {
+                                                smartScannerInitialMode = SmartScannerMode.MODEL_CODE
+                                                showSmartScanner = true
+                                            } else {
+                                                activeTool = action.toolId
+                                            }
                                         }
                                     }
                                 },
@@ -1054,16 +1091,20 @@ fun NeoSnackbar(message: String) {
 }
 
 /**
- * Clean Material 3 Home Header with Tools menu, App Brand + Active Catalog indicator, and Refresh action.
+ * Clean Material 3 Home Header with Tools menu, App Brand + Active Catalog indicator,
+ * prominent Smart Scanner pill button, and Refresh action.
  */
 @Composable
 fun OptInTopBar(
     currentTab: Int,
     onToolsClick: () -> Unit,
     onTitleClick: () -> Unit,
+    onScanClick: () -> Unit,
     onRefreshClick: () -> Unit
 ) {
     val colors = NeoTheme.colors
+    val uiConfig = NeoTheme.uiConfig
+    val view = LocalView.current
     val iconShape = RoundedCornerShape(12.dp)
     val catalogLabel = if (currentTab == 0) "Meibo Catalog" else "NE-Minute Catalog"
 
@@ -1083,7 +1124,7 @@ fun OptInTopBar(
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(end = 10.dp),
+                    .padding(end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -1129,10 +1170,10 @@ fun OptInTopBar(
                         Text(
                             text = "Glass Finder",
                             style = NeoTextStyles.ScreenTitle.copy(
-                                fontSize = 17.sp,
+                                fontSize = 16.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 0.sp,
-                                lineHeight = 20.sp
+                                lineHeight = 19.sp
                             ),
                             color = colors.textPrimary,
                             maxLines = 1,
@@ -1154,27 +1195,67 @@ fun OptInTopBar(
                 }
             }
 
-            NeoIconButton(
-                icon = Icons.Default.Refresh,
-                contentDescription = "Refresh search results",
-                onClick = onRefreshClick,
-                size = 42.dp,
-                iconSize = 20.dp,
-                modifier = Modifier.testTag("refresh_action_button")
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // Prominent Smart Scanner Pill Button
+                Surface(
+                    onClick = {
+                        performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
+                        onScanClick()
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.accentContainer,
+                    border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.4f)),
+                    modifier = Modifier
+                        .height(42.dp)
+                        .testTag("top_bar_scan_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.QrCodeScanner,
+                            contentDescription = "Open Smart Scanner",
+                            tint = colors.onAccentContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Scan",
+                            style = NeoTextStyles.MonoSmall.copy(
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = colors.onAccentContainer,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                NeoIconButton(
+                    icon = Icons.Default.Refresh,
+                    contentDescription = "Refresh search results",
+                    onClick = onRefreshClick,
+                    size = 42.dp,
+                    iconSize = 20.dp,
+                    modifier = Modifier.testTag("refresh_action_button")
+                )
+            }
         }
         NeoDivider()
     }
 }
 
 /**
- * Clean Material 3 NavigationBar for switching between Meibo, NE-Minute, and Quick IMEI Scan.
+ * Clean 2-tab Material 3 NavigationBar for switching between Meibo and NE-Minute catalogs.
  */
 @Composable
 fun NeoBottomNavigationBar(
     currentTab: Int,
-    onTabSelected: (Int) -> Unit,
-    onQuickScanClick: (() -> Unit)? = null
+    onTabSelected: (Int) -> Unit
 ) {
     val colors = NeoTheme.colors
     val uiConfig = NeoTheme.uiConfig
@@ -1250,37 +1331,6 @@ fun NeoBottomNavigationBar(
                 ),
                 modifier = Modifier.testTag("tab_ne_minute")
             )
-
-            if (onQuickScanClick != null) {
-                NavigationBarItem(
-                    selected = false,
-                    onClick = {
-                        performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
-                        onQuickScanClick()
-                    },
-                    icon = {
-                        Icon(
-                            imageVector = Icons.Default.QrCodeScanner,
-                            contentDescription = "Scan IMEI"
-                        )
-                    },
-                    label = {
-                        Text(
-                            text = "Scan",
-                            style = NeoTextStyles.MonoSmall.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
-                            maxLines = 1
-                        )
-                    },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = colors.onAccentContainer,
-                        selectedTextColor = colors.accent,
-                        indicatorColor = colors.accentContainer,
-                        unselectedIconColor = colors.accent,
-                        unselectedTextColor = colors.accent
-                    ),
-                    modifier = Modifier.testTag("dock_scan_button")
-                )
-            }
         }
     }
 }
