@@ -52,6 +52,7 @@ enum class SettingsPage {
 fun SettingsScreen(
     themePreferences: ThemePreferences,
     showSnackbar: (String) -> Unit,
+    initialPage: SettingsPage = SettingsPage.HOME,
     onUpdateFound: ((AppReleaseInfo) -> Unit)? = null,
     onBackClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -59,7 +60,7 @@ fun SettingsScreen(
     val coroutineScope = rememberCoroutineScope()
     val view = LocalView.current
 
-    var currentPage by remember { mutableStateOf(SettingsPage.HOME) }
+    var currentPage by remember(initialPage) { mutableStateOf(initialPage) }
 
     val initialUiConfig = remember { themePreferences.getInitialUiConfig() }
     val uiConfig by themePreferences.appUiConfigFlow.collectAsStateWithLifecycle(initialValue = initialUiConfig)
@@ -208,6 +209,7 @@ fun SettingsScreen(
                         themePreferences = themePreferences,
                         showSnackbar = showSnackbar,
                         onUpdateFound = onUpdateFound,
+                        onOpenBackupSettings = { currentPage = SettingsPage.BACKUP },
                         onBackClick = { currentPage = SettingsPage.HOME }
                     )
                 }

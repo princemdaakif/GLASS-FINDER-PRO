@@ -23,7 +23,7 @@ permissions:
 
 jobs:
   build-and-release:
-    name: Build APK & Publish Release
+    name: Build Signed APK & Publish Release
     runs-on: ubuntu-latest
 
     steps:
@@ -55,43 +55,68 @@ jobs:
           fi
 
           RUN_NUM="${{ github.run_number }}"
+          VERSION_CODE=$((100 + RUN_NUM))
           FULL_VER="${BASE_VER}.${RUN_NUM}"
           TAG_NAME="v${FULL_VER}"
 
           echo "full_ver=$FULL_VER" >> "$GITHUB_OUTPUT"
-          echo "version_code=$RUN_NUM" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
           echo "tag_name=$TAG_NAME" >> "$GITHUB_OUTPUT"
-          echo "Resolved release version: v${FULL_VER} (versionCode=${RUN_NUM})"
+          echo "Resolved release version: v${FULL_VER} (versionCode=${VERSION_CODE})"
 
-      - name: Detect signing keystore secrets
-        id: signing
+      - name: Detect GitHub Secrets signing keystore
+        id: signing_secret
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
-            echo "$KEYSTORE_BASE64" | base64 --decode > "${{ github.workspace }}/my-upload-key.jks"
-            if [ -s "${{ github.workspace }}/my-upload-key.jks" ]; then
-              echo "has_keystore=true" >> "$GITHUB_OUTPUT"
-              echo "Decoded release keystore for signed Release APK build."
+            echo "$KEYSTORE_BASE64" | base64 --decode > "${{ github.workspace }}/app/release-keystore.jks"
+            if [ -s "${{ github.workspace }}/app/release-keystore.jks" ]; then
+              echo "has_secret_keystore=true" >> "$GITHUB_OUTPUT"
+              echo "Decoded release keystore from GitHub Secrets."
             else
-              echo "has_keystore=false" >> "$GITHUB_OUTPUT"
-              echo "::warning::Decoded keystore was empty; falling back to Debug APK."
+              echo "has_secret_keystore=false" >> "$GITHUB_OUTPUT"
+              echo "::warning::Decoded KEYSTORE_BASE64 was empty; using cached consistent CI keystore."
             fi
           else
-            echo "has_keystore=false" >> "$GITHUB_OUTPUT"
-            echo "No release keystore secrets configured; building auto-signed Debug APK fallback."
+            echo "has_secret_keystore=false" >> "$GITHUB_OUTPUT"
+            echo "No KEYSTORE_BASE64 secret configured; using cached consistent CI keystore."
           fi
 
-      - name: Build Signed Release APK
-        if: steps.signing.outputs.has_keystore == 'true'
+      - name: Restore cached consistent CI keystore
+        if: steps.signing_secret.outputs.has_secret_keystore != 'true'
+        id: ci_keystore_cache
+        uses: actions/cache@v4
+        with:
+          path: app/glassfinder-ci.jks
+          key: glassfinder-ci-keystore-v1
+
+      - name: Ensure consistent CI signing keystore exists
+        if: steps.signing_secret.outputs.has_secret_keystore != 'true'
+        run: |
+          if [ ! -s "${{ github.workspace }}/app/glassfinder-ci.jks" ]; then
+            echo "Generating persistent CI signing keystore (app/glassfinder-ci.jks) once for future cache reuse..."
+            keytool -genkeypair -noprompt \
+              -keystore "${{ github.workspace }}/app/glassfinder-ci.jks" \
+              -storepass "glassfinder-ci-release-2026" \
+              -alias "upload" \
+              -keypass "glassfinder-ci-release-2026" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Glass Finder by AAKIF,O=AAKIF,C=IN"
+          else
+            echo "Restored consistent CI signing keystore from cache."
+          fi
+
+      - name: Build Signed Release APK (GitHub Secrets Keystore)
+        if: steps.signing_secret.outputs.has_secret_keystore == 'true'
         env:
           GRADLE_OPTS: "-Djava.awt.headless=true"
-          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          KEYSTORE_PATH: ${{ github.workspace }}/app/release-keystore.jks
           STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -o pipefail
@@ -106,34 +131,20 @@ jobs:
             --stacktrace \
             --no-daemon 2>&1 | tee build.log
 
-      - name: Build Debug APK Fallback
-        if: steps.signing.outputs.has_keystore != 'true'
+      - name: Build Signed Release APK (Consistent Cached CI Keystore)
+        if: steps.signing_secret.outputs.has_secret_keystore != 'true'
         env:
           GRADLE_OPTS: "-Djava.awt.headless=true"
+          KEYSTORE_PATH: ${{ github.workspace }}/app/glassfinder-ci.jks
+          STORE_PASSWORD: glassfinder-ci-release-2026
+          KEY_PASSWORD: glassfinder-ci-release-2026
         run: |
           set -o pipefail
           if [ ! -f .env.example ]; then
             touch .env.example
           fi
-          if [ ! -s debug.keystore ]; then
-            if [ -s debug.keystore.base64 ]; then
-              base64 -d debug.keystore.base64 > debug.keystore
-            fi
-          fi
-          if [ ! -s debug.keystore ]; then
-            echo "Generating ephemeral debug.keystore for CI debug signing..."
-            keytool -genkeypair -noprompt \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-          fi
           chmod +x gradlew
-          ./gradlew assembleDebug \
+          ./gradlew assembleRelease \
             -PversionName="${{ steps.version.outputs.full_ver }}" \
             -PversionCode="${{ steps.version.outputs.version_code }}" \
             --console=plain \
@@ -154,22 +165,17 @@ jobs:
             echo "::error::Gradle build failed before build.log was created."
           fi
 
-      - name: Package APK & compute SHA-256 checksum
+      - name: Package APK & compute separate SHA-256 checksum asset
         id: artifact
         run: |
           FULL_VER="${{ steps.version.outputs.full_ver }}"
           mkdir -p release_out
 
-          if [ "${{ steps.signing.outputs.has_keystore }}" = "true" ]; then
-            APK_SOURCE=$(find app/build/outputs/apk/release -name "*.apk" | head -n1)
-            FINAL_NAME="Glass-Finder-v${FULL_VER}.apk"
-          else
-            APK_SOURCE=$(find app/build/outputs/apk/debug -name "*.apk" | head -n1)
-            FINAL_NAME="Glass-Finder-v${FULL_VER}-debug.apk"
-          fi
+          APK_SOURCE=$(find app/build/outputs/apk/release -name "*.apk" | head -n1)
+          FINAL_NAME="Glass-Finder-v${FULL_VER}.apk"
 
           if [ -z "$APK_SOURCE" ] || [ ! -f "$APK_SOURCE" ]; then
-            echo "::error::APK build output was not found!"
+            echo "::error::Signed Release APK output was not found!"
             exit 1
           fi
 
@@ -181,7 +187,7 @@ jobs:
           ls -lh release_out/
           cat release_out/checksums.txt
 
-      - name: Generate CHANGELOG.md
+      - name: Generate clean commit CHANGELOG.md
         run: |
           FULL_VER="${{ steps.version.outputs.full_ver }}"
           CUSTOM_NOTES="${{ github.event.inputs.release_notes }}"
@@ -194,18 +200,19 @@ jobs:
               echo "$CUSTOM_NOTES"
             else
               echo "### Changes"
+              COMMITS=""
               if [ -n "$PREV_TAG" ]; then
-                git log "${PREV_TAG}..HEAD" --pretty=format:"- %s" --no-merges || true
-              else
-                git log -n 10 --pretty=format:"- %s" --no-merges || true
+                COMMITS=$(git log "${PREV_TAG}..HEAD" --pretty=format:"- %s" --no-merges || true)
               fi
-              echo ""
+              if [ -z "$COMMITS" ]; then
+                COMMITS=$(git log -n 10 --pretty=format:"- %s" --no-merges || true)
+              fi
+              if [ -n "$COMMITS" ]; then
+                echo "$COMMITS"
+              else
+                echo "- Performance improvements, UI refinements, and stability fixes."
+              fi
             fi
-            echo ""
-            echo "### Verification (SHA-256)"
-            echo '```'
-            cat release_out/checksums.txt
-            echo '```'
           } > CHANGELOG.md
           cat CHANGELOG.md
 
@@ -221,7 +228,7 @@ jobs:
             ${{ steps.artifact.outputs.apk_path }}
             ${{ steps.artifact.outputs.checksum_path }}
 
-      - name: Clean up temporary keystore
+      - name: Clean up temporary secret keystore
         if: always()
         run: |
-          rm -f "${{ github.workspace }}/my-upload-key.jks"
+          rm -f "${{ github.workspace }}/app/release-keystore.jks"

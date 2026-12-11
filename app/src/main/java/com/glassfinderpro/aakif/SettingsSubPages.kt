@@ -1654,6 +1654,7 @@ fun AboutSettingsPage(
     themePreferences: ThemePreferences,
     showSnackbar: (String) -> Unit,
     onUpdateFound: ((AppReleaseInfo) -> Unit)? = null,
+    onOpenBackupSettings: (() -> Unit)? = null,
     onBackClick: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1958,7 +1959,13 @@ fun AboutSettingsPage(
         AppUpdateDialog(
             release = release,
             onDismiss = { localUpdateRelease = null },
-            showSnackbar = showSnackbar
+            showSnackbar = showSnackbar,
+            onOpenBackupSettings = onOpenBackupSettings?.let { openBackup ->
+                {
+                    localUpdateRelease = null
+                    openBackup()
+                }
+            }
         )
     }
 }

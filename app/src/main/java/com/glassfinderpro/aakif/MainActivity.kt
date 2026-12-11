@@ -270,6 +270,7 @@ class MainActivity : ComponentActivity() {
                 val snackbarHostState = remember { SnackbarHostState() }
                 var currentTab by remember { mutableStateOf(0) }
                 var showSettings by remember { mutableStateOf(false) }
+                var settingsInitialPage by remember { mutableStateOf(SettingsPage.HOME) }
                 var showToolsMenu by remember { mutableStateOf(false) }
                 var activeTool by remember { mutableStateOf<AppToolId?>(null) }
                 var meiboSearchText by remember { mutableStateOf("") }
@@ -696,17 +697,20 @@ class MainActivity : ComponentActivity() {
                                 } else if (showSettings) {
                                     androidx.activity.compose.BackHandler {
                                         showSettings = false
+                                        settingsInitialPage = SettingsPage.HOME
                                     }
                                     SettingsScreen(
                                         themePreferences = themePreferences,
                                         showSnackbar = { msg ->
                                             scope.launch { snackbarHostState.showSnackbar(msg) }
                                         },
+                                        initialPage = settingsInitialPage,
                                         onUpdateFound = { release ->
                                             pendingUpdateRelease = release
                                         },
                                         onBackClick = {
                                             showSettings = false
+                                            settingsInitialPage = SettingsPage.HOME
                                         }
                                     )
                                 } else {
@@ -977,6 +981,7 @@ class MainActivity : ComponentActivity() {
                                             showCameraScanner = true
                                         }
                                         ToolAction.OpenSettings -> {
+                                            settingsInitialPage = SettingsPage.HOME
                                             showSettings = true
                                         }
                                         is ToolAction.OpenToolScreen -> {
@@ -1006,6 +1011,11 @@ class MainActivity : ComponentActivity() {
                                 },
                                 showSnackbar = { msg ->
                                     scope.launch { snackbarHostState.showSnackbar(msg) }
+                                },
+                                onOpenBackupSettings = {
+                                    pendingUpdateRelease = null
+                                    settingsInitialPage = SettingsPage.BACKUP
+                                    showSettings = true
                                 }
                             )
                         }

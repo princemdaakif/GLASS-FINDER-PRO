@@ -1,7 +1,9 @@
 package com.glassfinderpro.aakif
 
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInstaller
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -14,10 +16,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.Locale
@@ -57,13 +63,25 @@ sealed class UpdateDownloadState {
     data class Error(val message: String) : UpdateDownloadState()
 }
 
+sealed class InstallState {
+    data object Idle : InstallState()
+    data class Installing(val versionName: String) : InstallState()
+    data class PendingUserConfirmation(val versionName: String) : InstallState()
+    data class Success(val versionName: String) : InstallState()
+    data class SignatureConflict(val rawMessage: String) : InstallState()
+    data class Failed(val message: String) : InstallState()
+}
+
 /**
  * Unrestricted in-app GitHub Releases self-updater for Glass Finder by AAKIF.
  *
  * - No multi-hour cooldown or permanent skip-version blocking.
  * - Uses conditional ETag / If-Modified-Since headers so GitHub 304 Not Modified responses
  *   consume zero unauthenticated API quota across unlimited app launches.
- * - Guards only against simultaneous duplicate in-flight network checks via [isCheckInFlight].
+ * - Sanitizes GitHub release changelogs to strip any accidental SHA-256 hash lines.
+ * - Installs APKs automatically via Android's PackageInstaller.Session API (supporting silent
+ *   Android 12+ updates when Glass Finder is the update owner, and automatic confirmation prompt
+ *   plus guided signature-conflict recovery otherwise).
  */
 object AppUpdateManager {
     const val GITHUB_OWNER = "princemdaakif"
@@ -72,9 +90,18 @@ object AppUpdateManager {
     private const val LATEST_RELEASE_API_URL =
         "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
 
+    private const val DEFAULT_FALLBACK_CHANGELOG =
+        "Bug fixes, stability improvements, and performance upgrades."
+
     private val NON_DIGIT_SPLIT_REGEX = Regex("""[^0-9]+""")
     private val VERSION_CLEAN_REGEX = Regex("""^[vV]+""")
+    private val SHA256_LINE_REGEX = Regex("""(?i)\b[0-9a-f]{64}\b""")
+    private val VERIFICATION_HEADING_REGEX = Regex("""(?i)^#{1,4}\s*verification.*sha-?256.*$""")
+
     private val isCheckInFlight = AtomicBoolean(false)
+
+    private val _installState = MutableStateFlow<InstallState>(InstallState.Idle)
+    val installState: StateFlow<InstallState> = _installState.asStateFlow()
 
     val BUNDLED_V3_6_RELEASE_NOTES = """
         ## What's New in Glass Finder v${BuildConfig.VERSION_NAME}
@@ -88,9 +115,85 @@ object AppUpdateManager {
         - **Progressive 7-Step Fallback & Twin Aliases**: Cross-matches identical screen sizes across Vivo/iQOO, Redmi/POCO, and Narzo/Realme with zero API keys.
         - **Professional Material 3 Theme System**: 7 curated themes, 10 accent palettes, and ultra-fast cold-start hydration.
 
-        ### Unrestricted Auto Self-Updater
-        - **Live GitHub Release Checks**: Automatic update detection on every launch using ETag-cached conditional requests, full scrollable changelog log, and 1-tap APK install.
+        ### Automatic Self-Updater
+        - **Instant PackageInstaller Updates**: Automatic update checks on every launch using ETag-cached requests, clean commit changelogs, and automatic silent-capable installation at 100% download.
     """.trimIndent()
+
+    fun resetInstallState() {
+        _installState.value = InstallState.Idle
+    }
+
+    internal fun reportPendingUserAction(versionName: String) {
+        _installState.value = InstallState.PendingUserConfirmation(versionName)
+    }
+
+    internal fun reportInstallSuccess(versionName: String) {
+        _installState.value = InstallState.Success(versionName)
+    }
+
+    internal fun reportSignatureConflict(rawMessage: String) {
+        _installState.value = InstallState.SignatureConflict(rawMessage)
+    }
+
+    internal fun reportInstallFailure(message: String) {
+        _installState.value = InstallState.Failed(message)
+    }
+
+    /**
+     * Strips accidental 64-char SHA-256 checksum blocks/lines from GitHub release bodies so
+     * "What's New" always shows clean, readable user-facing commit notes.
+     */
+    fun sanitizeReleaseChangelog(rawBody: String): String {
+        if (rawBody.isBlank()) return DEFAULT_FALLBACK_CHANGELOG
+
+        val rawLines = rawBody.lines()
+        val cleaned = ArrayList<String>(rawLines.size)
+        var inVerificationSection = false
+        var inCodeFence = false
+
+        for (line in rawLines) {
+            val trimmed = line.trim()
+
+            if (VERIFICATION_HEADING_REGEX.matches(trimmed)) {
+                inVerificationSection = true
+                continue
+            }
+
+            if (inVerificationSection) {
+                if (trimmed.startsWith("#")) {
+                    inVerificationSection = false
+                } else {
+                    continue
+                }
+            }
+
+            if (trimmed.startsWith("```")) {
+                inCodeFence = !inCodeFence
+                continue
+            }
+
+            if (SHA256_LINE_REGEX.containsMatchIn(trimmed)) {
+                continue
+            }
+
+            if (inCodeFence && trimmed.endsWith(".apk", ignoreCase = true)) {
+                continue
+            }
+
+            cleaned.add(line)
+        }
+
+        val result = cleaned
+            .joinToString("\n")
+            .trim()
+
+        val hasReadableContent = result.lines().any { l ->
+            val t = l.trim()
+            t.isNotEmpty() && !t.startsWith("#") && t != "---"
+        }
+
+        return if (hasReadableContent) result else DEFAULT_FALLBACK_CHANGELOG
+    }
 
     fun isNetworkConnected(context: Context): Boolean {
         return try {
@@ -245,7 +348,6 @@ object AppUpdateManager {
                     }
 
                     else -> {
-                        // Rate limit (403/429) or transient HTTP error: fall back cleanly to cached release
                         val errMsg = if (response.code == 403 || response.code == 429) {
                             "GitHub API rate limit reached. Please retry in a few minutes."
                         } else {
@@ -326,7 +428,8 @@ object AppUpdateManager {
             if (versionName.isEmpty()) return null
 
             val releaseName = json.optString("name", "v$versionName").trim()
-            val changelog = json.optString("body", "").trim()
+            val rawBody = json.optString("body", "").trim()
+            val cleanChangelog = sanitizeReleaseChangelog(rawBody)
             val publishedAt = json.optString("published_at", "").trim()
             val htmlUrl = json.optString("html_url", "").trim()
 
@@ -349,7 +452,7 @@ object AppUpdateManager {
                 versionName = versionName,
                 tagName = tagName.ifEmpty { "v$versionName" },
                 releaseName = releaseName,
-                changelog = changelog.ifBlank { "Bug fixes, stability improvements, and performance upgrades." },
+                changelog = cleanChangelog,
                 publishedAt = publishedAt,
                 downloadUrl = apkUrl,
                 apkSizeBytes = apkSize,
@@ -373,7 +476,9 @@ object AppUpdateManager {
         val partFile = File(updatesDir, "Glass-Finder-v${release.versionName}.apk.part")
 
         try {
-            if (finalFile.exists() && release.apkSizeBytes > 0L && finalFile.length() == release.apkSizeBytes) {
+            if (finalFile.exists() && finalFile.length() > 0L &&
+                (release.apkSizeBytes <= 0L || finalFile.length() == release.apkSizeBytes)
+            ) {
                 onProgress(UpdateDownloadState.ReadyToInstall(finalFile))
                 return@withContext Result.success(finalFile)
             }
@@ -423,9 +528,17 @@ object AppUpdateManager {
                 }
             }
 
+            if (!partFile.exists() || partFile.length() <= 0L) {
+                throw IOException("Downloaded APK file is empty.")
+            }
+
             if (!partFile.renameTo(finalFile)) {
                 partFile.copyTo(finalFile, overwrite = true)
                 partFile.delete()
+            }
+
+            if (!finalFile.exists() || finalFile.length() <= 0L) {
+                throw IOException("Verified APK file is missing or empty.")
             }
 
             onProgress(UpdateDownloadState.ReadyToInstall(finalFile))
@@ -439,6 +552,118 @@ object AppUpdateManager {
             val msg = e.localizedMessage ?: "Download failed"
             onProgress(UpdateDownloadState.Error(msg))
             Result.failure(e)
+        }
+    }
+
+    /**
+     * Immediately commits the downloaded APK using Android's PackageInstaller.Session API.
+     *
+     * - Sets USER_ACTION_NOT_REQUIRED on Android 12+ (API 31+) for silent self-updates when
+     *   Glass Finder is the installer/update owner of itself.
+     * - Sets setRequestUpdateOwnership(true) on Android 14+ (API 34+) to claim update ownership.
+     * - Streams APK bytes safely off the main thread and commits to [UpdateInstallReceiver].
+     */
+    suspend fun installApkAutomatically(
+        context: Context,
+        apkFile: File,
+        versionName: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        if (!apkFile.exists() || apkFile.length() <= 0L) {
+            _installState.value = InstallState.Failed("Downloaded APK file is missing or empty.")
+            return@withContext false
+        }
+
+        _installState.value = InstallState.Installing(versionName)
+        val packageInstaller = appCtx.packageManager.packageInstaller
+        var sessionId = -1
+        var session: PackageInstaller.Session? = null
+
+        try {
+            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+                setAppPackageName(appCtx.packageName)
+                setSize(apkFile.length())
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    setRequestUpdateOwnership(true)
+                }
+            }
+
+            sessionId = packageInstaller.createSession(params)
+            session = packageInstaller.openSession(sessionId)
+
+            val apkLength = apkFile.length()
+            session.openWrite("glass_finder_update.apk", 0L, apkLength).use { outStream ->
+                FileInputStream(apkFile).use { inStream ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val read = inStream.read(buffer)
+                        if (read == -1) break
+                        outStream.write(buffer, 0, read)
+                    }
+                }
+                session.fsync(outStream)
+            }
+
+            // Explicit component Intent satisfies Android 14+ mutable PendingIntent security rules
+            val callbackIntent = Intent(appCtx, UpdateInstallReceiver::class.java).apply {
+                action = UpdateInstallReceiver.ACTION_INSTALL_STATUS
+                putExtra(UpdateInstallReceiver.EXTRA_VERSION_NAME, versionName)
+                putExtra(UpdateInstallReceiver.EXTRA_APK_PATH, apkFile.absolutePath)
+            }
+            val pendingIntentFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val statusReceiverIntent = PendingIntent.getBroadcast(
+                appCtx,
+                sessionId,
+                callbackIntent,
+                pendingIntentFlags
+            )
+
+            session.commit(statusReceiverIntent.intentSender)
+            session.close()
+            session = null
+            true
+        } catch (ce: CancellationException) {
+            abandonSessionSafely(packageInstaller, session, sessionId)
+            _installState.value = InstallState.Idle
+            throw ce
+        } catch (se: SecurityException) {
+            abandonSessionSafely(packageInstaller, session, sessionId)
+            _installState.value = InstallState.Failed(
+                "Install permission is required. Allow 'Install unknown apps' for Glass Finder."
+            )
+            false
+        } catch (e: Exception) {
+            abandonSessionSafely(packageInstaller, session, sessionId)
+            _installState.value = InstallState.Failed(
+                e.localizedMessage ?: "Failed to start automatic installation."
+            )
+            false
+        }
+    }
+
+    private fun abandonSessionSafely(
+        installer: PackageInstaller,
+        session: PackageInstaller.Session?,
+        sessionId: Int
+    ) {
+        try {
+            session?.abandon()
+        } catch (_: Exception) {}
+        try {
+            session?.close()
+        } catch (_: Exception) {}
+        if (sessionId >= 0) {
+            try {
+                installer.abandonSession(sessionId)
+            } catch (_: Exception) {}
         }
     }
 
@@ -461,6 +686,12 @@ object AppUpdateManager {
             }
         } else {
             Intent(Settings.ACTION_SECURITY_SETTINGS)
+        }
+    }
+
+    fun createUninstallCurrentAppIntent(context: Context): Intent {
+        return Intent(Intent.ACTION_DELETE, Uri.parse("package:${context.packageName}")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
     }
 

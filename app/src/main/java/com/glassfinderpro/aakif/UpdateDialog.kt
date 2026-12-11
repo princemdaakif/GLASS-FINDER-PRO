@@ -10,6 +10,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -27,8 +29,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.glassfinderpro.aakif.ui.*
 import com.glassfinderpro.aakif.ui.theme.AccentAmber
+import com.glassfinderpro.aakif.ui.theme.AccentEmerald
 import com.glassfinderpro.aakif.ui.theme.NeoTextStyles
 import com.glassfinderpro.aakif.ui.theme.NeoTheme
 import kotlinx.coroutines.Job
@@ -36,82 +43,148 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 /**
- * Professional Material 3 in-app auto-updater dialog with full scrollable GitHub changelog log,
- * live segmented APK download progress bar, Android 8+ install permission resume flow,
- * primary Update Now button, and session-only Later dismissal.
+ * Professional Material 3 in-app auto-updater dialog with:
+ * - Sanitized GitHub commit changelog (no SHA-256 hash clutter)
+ * - Android 8+ "Install unknown apps" permission check BEFORE downloading with ON_RESUME auto-start
+ * - Live segmented APK download progress bar
+ * - Immediate automatic installation at 100% download via PackageInstaller.Session (no second tap)
+ * - Guided recovery UI for signature conflicts (Open Backup Settings + Uninstall Old Build)
  */
 @Composable
 fun AppUpdateDialog(
     release: AppReleaseInfo,
     onDismiss: () -> Unit,
-    showSnackbar: (String) -> Unit
+    showSnackbar: (String) -> Unit,
+    onOpenBackupSettings: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val colors = NeoTheme.colors
+
+    val installState by AppUpdateManager.installState.collectAsStateWithLifecycle()
 
     var downloadState by remember { mutableStateOf<UpdateDownloadState>(UpdateDownloadState.Idle) }
     var downloadJob by remember { mutableStateOf<Job?>(null) }
-    var pendingInstallFile by remember { mutableStateOf<File?>(null) }
-    var needsInstallPermissionPrompt by remember { mutableStateOf(false) }
+    var installJob by remember { mutableStateOf<Job?>(null) }
+    var downloadedApkFile by remember { mutableStateOf<File?>(null) }
+    var waitingForInstallPermission by remember { mutableStateOf(false) }
+    var permissionDeniedHint by remember { mutableStateOf(false) }
 
-    val unknownSourcesLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) {
-        val file = pendingInstallFile
-        if (file != null && AppUpdateManager.canInstallUnknownApps(context)) {
-            needsInstallPermissionPrompt = false
-            val launched = AppUpdateManager.installApk(context, file)
-            if (!launched) {
-                showSnackbar("Unable to launch APK installer")
-            }
-        } else if (file != null) {
-            needsInstallPermissionPrompt = true
+    // Ensure clean install state when opening/closing the dialog for a release
+    DisposableEffect(release.versionName) {
+        AppUpdateManager.resetInstallState()
+        onDispose {
+            downloadJob?.cancel()
+            installJob?.cancel()
+            AppUpdateManager.resetInstallState()
         }
     }
 
-    fun triggerInstall(apkFile: File) {
-        pendingInstallFile = apkFile
-        if (AppUpdateManager.canInstallUnknownApps(context)) {
-            needsInstallPermissionPrompt = false
-            val launched = AppUpdateManager.installApk(context, apkFile)
-            if (!launched) {
-                showSnackbar("Unable to open APK installer")
-            }
-        } else {
-            needsInstallPermissionPrompt = true
-            try {
-                unknownSourcesLauncher.launch(AppUpdateManager.createUnknownAppSourcesIntent(context))
-            } catch (_: Exception) {
-                showSnackbar("Enable 'Install unknown apps' in Android Settings")
-            }
+    fun startAutomaticInstall(apkFile: File) {
+        installJob?.cancel()
+        installJob = scope.launch {
+            AppUpdateManager.installApkAutomatically(
+                context = context,
+                apkFile = apkFile,
+                versionName = release.versionName
+            )
         }
     }
 
-    fun startDownload() {
+    fun startDownloadAndAutoInstall() {
         downloadJob?.cancel()
+        installJob?.cancel()
+        permissionDeniedHint = false
+        AppUpdateManager.resetInstallState()
+
         downloadJob = scope.launch {
             val res = AppUpdateManager.downloadApk(context, release) { st ->
                 downloadState = st
             }
             res.onSuccess { file ->
-                triggerInstall(file)
+                downloadedApkFile = file
+                startAutomaticInstall(file)
+            }
+        }
+    }
+
+    fun resumeAfterPermissionSettings() {
+        if (!waitingForInstallPermission) return
+        waitingForInstallPermission = false
+        if (AppUpdateManager.canInstallUnknownApps(context)) {
+            permissionDeniedHint = false
+            val existingFile = downloadedApkFile
+            if (existingFile != null && existingFile.exists() && existingFile.length() > 0L) {
+                startAutomaticInstall(existingFile)
+            } else {
+                startDownloadAndAutoInstall()
+            }
+        } else {
+            permissionDeniedHint = true
+        }
+    }
+
+    val unknownSourcesLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        resumeAfterPermissionSettings()
+    }
+
+    // Automatically resume downloading/installing when the user returns from Android Settings
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && waitingForInstallPermission) {
+                resumeAfterPermissionSettings()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    fun requestPermissionThenStartUpdate() {
+        if (AppUpdateManager.canInstallUnknownApps(context)) {
+            val existingFile = downloadedApkFile
+            if (existingFile != null && existingFile.exists() && existingFile.length() > 0L &&
+                (installState is InstallState.Failed || installState is InstallState.PendingUserConfirmation)
+            ) {
+                startAutomaticInstall(existingFile)
+            } else {
+                startDownloadAndAutoInstall()
+            }
+        } else {
+            permissionDeniedHint = false
+            waitingForInstallPermission = true
+            try {
+                unknownSourcesLauncher.launch(AppUpdateManager.createUnknownAppSourcesIntent(context))
+            } catch (_: Exception) {
+                waitingForInstallPermission = false
+                permissionDeniedHint = true
+                showSnackbar("Enable 'Install unknown apps' for Glass Finder in Android Settings")
             }
         }
     }
 
     val isDownloading = downloadState is UpdateDownloadState.Downloading
+    val isInstalling = installState is InstallState.Installing
+    val isBusy = isDownloading || isInstalling
+
+    val sanitizedChangelog = remember(release.changelog) {
+        AppUpdateManager.sanitizeReleaseChangelog(release.changelog)
+    }
 
     NeoDialogContainer(
         onDismissRequest = {
-            if (!isDownloading) onDismiss()
+            if (!isBusy) onDismiss()
         },
         title = "New Update Available",
         badgeText = "v${BuildConfig.VERSION_NAME} → v${release.versionName}",
         icon = Icons.Default.SystemUpdate,
-        dismissOnBackPress = !isDownloading,
-        dismissOnClickOutside = !isDownloading
+        dismissOnBackPress = !isBusy,
+        dismissOnClickOutside = !isBusy
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -141,22 +214,50 @@ fun AppUpdateDialog(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 80.dp, max = 250.dp)
+                .heightIn(min = 76.dp, max = 210.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .background(colors.secondaryCard)
                 .border(1.dp, colors.border, RoundedCornerShape(12.dp))
                 .padding(12.dp)
         ) {
             MarkdownChangelogContent(
-                markdown = release.changelog.ifBlank {
-                    "Bug fixes, stability improvements, and performance upgrades."
-                },
+                markdown = sanitizedChangelog,
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
             )
         }
 
+        if (permissionDeniedHint && !isBusy && installState is InstallState.Idle) {
+            Spacer(modifier = Modifier.height(12.dp))
+            NeoCard(
+                modifier = Modifier.fillMaxWidth(),
+                cornerRadius = 12.dp,
+                backgroundColor = AccentAmber.copy(alpha = 0.14f),
+                borderColor = AccentAmber.copy(alpha = 0.55f),
+                contentPadding = PaddingValues(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.SecurityUpdateWarning,
+                        contentDescription = "Install permission required",
+                        tint = AccentAmber,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Allow 'Install unknown apps' for Glass Finder in Android Settings, then tap Update Now to download and install automatically.",
+                        style = NeoTextStyles.Subtitle.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                        color = colors.textPrimary
+                    )
+                }
+            }
+        }
+
+        // Download progress / download error area (shown while downloading or failed before install)
         when (val st = downloadState) {
             is UpdateDownloadState.Downloading -> {
                 val pct = (st.progress * 100f).toInt().coerceIn(0, 100)
@@ -184,40 +285,198 @@ fun AppUpdateDialog(
                     segmentHeight = 10.dp
                 )
             }
-            is UpdateDownloadState.ReadyToInstall -> {
+            is UpdateDownloadState.Error -> {
+                Spacer(modifier = Modifier.height(12.dp))
+                NeoCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = 12.dp,
+                    backgroundColor = colors.error.copy(alpha = 0.12f),
+                    borderColor = colors.error.copy(alpha = 0.45f),
+                    contentPadding = PaddingValues(12.dp)
+                ) {
+                    Text(
+                        text = "Download failed: ${st.message}",
+                        style = NeoTextStyles.Subtitle.copy(fontSize = 12.5.sp),
+                        color = colors.error
+                    )
+                }
+            }
+            else -> Unit
+        }
+
+        // Automatic PackageInstaller session status area
+        when (val ist = installState) {
+            is InstallState.Installing -> {
                 Spacer(modifier = Modifier.height(14.dp))
-                if (needsInstallPermissionPrompt) {
-                    NeoCard(
+                NeoCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = 12.dp,
+                    backgroundColor = colors.accentContainer,
+                    borderColor = colors.accent.copy(alpha = 0.45f),
+                    contentPadding = PaddingValues(12.dp)
+                ) {
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        cornerRadius = 12.dp,
-                        backgroundColor = AccentAmber.copy(alpha = 0.16f),
-                        borderColor = AccentAmber.copy(alpha = 0.55f),
-                        contentPadding = PaddingValues(12.dp)
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.5.dp,
+                            color = colors.accent
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Installing update automatically...",
+                                style = NeoTextStyles.Subtitle.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = "Committing Glass Finder v${ist.versionName}",
+                                style = NeoTextStyles.MonoSmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+                }
+            }
+
+            is InstallState.PendingUserConfirmation -> {
+                Spacer(modifier = Modifier.height(14.dp))
+                NeoCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = 12.dp,
+                    backgroundColor = colors.accentContainer,
+                    borderColor = colors.accent.copy(alpha = 0.45f),
+                    contentPadding = PaddingValues(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.5.dp,
+                            color = colors.accent
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Opening system installer confirmation...",
+                                style = NeoTextStyles.Subtitle.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = "Confirm the Android prompt to finish installing v${ist.versionName}.",
+                                style = NeoTextStyles.Subtitle.copy(fontSize = 12.sp),
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+                }
+            }
+
+            is InstallState.Success -> {
+                Spacer(modifier = Modifier.height(14.dp))
+                NeoCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = 12.dp,
+                    backgroundColor = AccentEmerald.copy(alpha = 0.14f),
+                    borderColor = AccentEmerald.copy(alpha = 0.5f),
+                    contentPadding = PaddingValues(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = "Update installed",
+                            tint = AccentEmerald,
+                            modifier = Modifier.size(20.dp)
+                        )
                         Text(
-                            text = "Allow 'Install unknown apps' in Android Settings, then return here to finish installing v${release.versionName}.",
-                            style = NeoTextStyles.Subtitle.copy(fontWeight = FontWeight.Medium),
+                            text = "Glass Finder v${ist.versionName} installed successfully!",
+                            style = NeoTextStyles.Subtitle.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.textPrimary
                         )
                     }
-                    Spacer(modifier = Modifier.height(10.dp))
                 }
             }
-            is UpdateDownloadState.Error -> {
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    text = "Error: ${st.message}",
-                    style = NeoTextStyles.Subtitle,
-                    color = colors.error
-                )
+
+            is InstallState.SignatureConflict -> {
+                Spacer(modifier = Modifier.height(14.dp))
+                NeoCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = 12.dp,
+                    backgroundColor = AccentAmber.copy(alpha = 0.15f),
+                    borderColor = AccentAmber.copy(alpha = 0.6f),
+                    contentPadding = PaddingValues(12.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.WarningAmber,
+                                contentDescription = "Signature conflict",
+                                tint = AccentAmber,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Existing Build Signature Mismatch",
+                                style = NeoTextStyles.Subtitle.copy(fontWeight = FontWeight.Bold),
+                                color = colors.textPrimary
+                            )
+                        }
+                        Text(
+                            text = "This update is signed with a new release certificate that differs from the older version on your phone. Export your settings in Settings → Backup, uninstall the old build once, and install this update — all future updates will install automatically.",
+                            style = NeoTextStyles.Subtitle.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                            color = colors.textPrimary
+                        )
+                    }
+                }
             }
-            UpdateDownloadState.Idle -> Unit
+
+            is InstallState.Failed -> {
+                Spacer(modifier = Modifier.height(14.dp))
+                NeoCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = 12.dp,
+                    backgroundColor = colors.error.copy(alpha = 0.12f),
+                    borderColor = colors.error.copy(alpha = 0.45f),
+                    contentPadding = PaddingValues(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ErrorOutline,
+                            contentDescription = "Install failed",
+                            tint = colors.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = ist.message,
+                            style = NeoTextStyles.Subtitle.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                            color = colors.error
+                        )
+                    }
+                }
+            }
+
+            InstallState.Idle -> Unit
         }
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        when (val st = downloadState) {
-            is UpdateDownloadState.Downloading -> {
+        // Action buttons driven by combined download + PackageInstaller state
+        when {
+            isDownloading -> {
                 NeoSecondaryButton(
                     text = "Cancel Download",
                     leadingIcon = Icons.Default.Close,
@@ -234,40 +493,124 @@ fun AppUpdateDialog(
                         .testTag("cancel_update_download_button")
                 )
             }
-            is UpdateDownloadState.ReadyToInstall -> {
+
+            installState is InstallState.Installing -> {
+                // Non-interactive status footer while PackageInstaller session streams & commits
+                NeoSecondaryButton(
+                    text = "Installing v${release.versionName}...",
+                    leadingIcon = Icons.Default.InstallMobile,
+                    backgroundColor = colors.secondaryCard,
+                    textColor = colors.textSecondary,
+                    onClick = {},
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("installing_update_status_button")
+                )
+            }
+
+            installState is InstallState.Success -> {
+                NeoPrimaryButton(
+                    text = "Close",
+                    leadingIcon = Icons.Default.Check,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onDismiss()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("close_update_success_button")
+                )
+            }
+
+            installState is InstallState.SignatureConflict -> {
+                if (onOpenBackupSettings != null) {
+                    NeoPrimaryButton(
+                        text = "Open Backup Settings",
+                        leadingIcon = Icons.Default.Backup,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenBackupSettings()
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("conflict_open_backup_button")
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
+                NeoSecondaryButton(
+                    text = "Uninstall Old Build",
+                    leadingIcon = Icons.Default.DeleteForever,
+                    backgroundColor = colors.error,
+                    textColor = Color.White,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        try {
+                            context.startActivity(AppUpdateManager.createUninstallCurrentAppIntent(context))
+                        } catch (_: Exception) {
+                            showSnackbar("Uninstall Glass Finder from Android Settings → Apps")
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("conflict_uninstall_old_build_button")
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                NeoSecondaryButton(
+                    text = "Later",
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onDismiss()
+                    },
+                    backgroundColor = colors.secondaryCard,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dismiss_update_dialog_button")
+                )
+            }
+
+            installState is InstallState.Failed || installState is InstallState.PendingUserConfirmation -> {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     NeoSecondaryButton(
                         text = "Later",
-                        onClick = onDismiss,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onDismiss()
+                        },
                         backgroundColor = colors.secondaryCard,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("dismiss_update_dialog_button")
                     )
                     NeoPrimaryButton(
-                        text = "Install APK",
-                        leadingIcon = Icons.Default.InstallMobile,
+                        text = "Retry Install",
+                        leadingIcon = Icons.Default.Refresh,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            triggerInstall(st.apkFile)
+                            requestPermissionThenStartUpdate()
                         },
                         modifier = Modifier
                             .weight(1.4f)
-                            .testTag("install_downloaded_apk_button")
+                            .testTag("retry_install_update_button")
                     )
                 }
             }
+
             else -> {
+                val primaryLabel = when {
+                    downloadState is UpdateDownloadState.Error -> "Retry Update"
+                    permissionDeniedHint -> "Grant & Update Now"
+                    else -> "Update Now"
+                }
                 NeoPrimaryButton(
-                    text = if (st is UpdateDownloadState.Error) "Retry Update" else "Update Now",
-                    leadingIcon = Icons.Default.Download,
+                    text = primaryLabel,
+                    leadingIcon = Icons.Default.SystemUpdate,
                     showChevron = true,
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        startDownload()
+                        requestPermissionThenStartUpdate()
                     },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -300,6 +643,10 @@ fun WhatsNewChangelogDialog(
     onDismiss: () -> Unit
 ) {
     val colors = NeoTheme.colors
+    val cleanNotes = remember(markdownNotes) {
+        AppUpdateManager.sanitizeReleaseChangelog(markdownNotes)
+    }
+
     NeoDialogContainer(
         onDismissRequest = onDismiss,
         title = "What's New in v$versionName",
@@ -316,7 +663,7 @@ fun WhatsNewChangelogDialog(
                 .padding(12.dp)
         ) {
             MarkdownChangelogContent(
-                markdown = markdownNotes,
+                markdown = cleanNotes,
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
