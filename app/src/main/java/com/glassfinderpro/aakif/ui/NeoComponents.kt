@@ -1,9 +1,19 @@
 package com.glassfinderpro.aakif.ui
 
-import android.graphics.Bitmap
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.InfiniteTransition
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,98 +27,71 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Brightness2
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.Forest
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.NightsStay
+import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.runtime.*
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.ImageShader
-import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.TileMode
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.glassfinderpro.aakif.ui.theme.*
 
-private object GrainTileCache {
-    @Volatile
-    private var darkBrush: androidx.compose.ui.graphics.Brush? = null
-    @Volatile
-    private var lightBrush: androidx.compose.ui.graphics.Brush? = null
-
-    fun getBrush(isDark: Boolean): androidx.compose.ui.graphics.Brush {
-        val existing = if (isDark) darkBrush else lightBrush
-        if (existing != null) return existing
-        synchronized(this) {
-            val recheck = if (isDark) darkBrush else lightBrush
-            if (recheck != null) return recheck
-            val brush: androidx.compose.ui.graphics.Brush = try {
-                val tile = generateGrainTileBitmap(isDark = isDark)
-                ShaderBrush(ImageShader(tile, TileMode.Repeated, TileMode.Repeated))
-            } catch (_: Throwable) {
-                SolidColor(Color.Transparent)
-            }
-            if (isDark) darkBrush = brush else lightBrush = brush
-            return brush
-        }
+@Composable
+fun rememberNeoPressProgress(isPressed: Boolean): State<Float> {
+    val uiConfig = NeoTheme.uiConfig
+    if (uiConfig.animationsDisabled) {
+        return remember(isPressed) { mutableFloatStateOf(if (isPressed) 1f else 0f) }
     }
+    val spec = when (uiConfig.motionProfile) {
+        MotionProfile.ULTRA_SMOOTH -> spring<Float>(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMedium
+        )
+        MotionProfile.SNAPPY_FAST -> tween<Float>(durationMillis = 90)
+        MotionProfile.ZERO_MOTION -> snap()
+    }
+    return animateFloatAsState(
+        targetValue = if (isPressed) 1f else 0f,
+        animationSpec = spec,
+        label = "PressScale"
+    )
 }
 
 /**
- * Generates a deterministic paper/grain noise tile in code (no external image).
- */
-private fun generateGrainTileBitmap(isDark: Boolean, sizePx: Int = 128): ImageBitmap {
-    val safeSize = sizePx.coerceAtLeast(1)
-    val bmp = Bitmap.createBitmap(safeSize, safeSize, Bitmap.Config.ARGB_8888)
-    val pixels = IntArray(safeSize * safeSize)
-    var seed = if (isDark) 0x5EED1234L else 0x5EED4321L
-    val darkDot = if (isDark) Color(0xFF000000).copy(alpha = 0.16f).toArgb() else Color(0xFF1A1A1A).copy(alpha = 0.065f).toArgb()
-    val lightDot = if (isDark) Color(0xFFF2EBDD).copy(alpha = 0.045f).toArgb() else Color(0xFFFFFFFF).copy(alpha = 0.11f).toArgb()
-    val warmFiber = if (isDark) Color(0xFFC9BFA5).copy(alpha = 0.03f).toArgb() else Color(0xFF5C5648).copy(alpha = 0.045f).toArgb()
-
-    for (i in pixels.indices) {
-        seed = (seed * 1103515245L + 12345L) and 0x7FFFFFFFL
-        val roll = (seed ushr 16) and 0xFFL
-        pixels[i] = when {
-            roll < 18L -> darkDot
-            roll < 30L -> lightDot
-            roll < 36L -> warmFiber
-            else -> 0x00000000
-        }
-    }
-    bmp.setPixels(pixels, 0, safeSize, 0, 0, safeSize, safeSize)
-    return bmp.asImageBitmap()
-}
-
-/**
- * Full-screen Neo-Brutalist paper background with cached ShaderBrush noise/grain overlay (single drawRect).
+ * Clean Material 3 surface canvas with zero procedural noise or extra bitmap overdraw.
  */
 @Composable
 fun NeoGrainBackground(
@@ -116,140 +99,168 @@ fun NeoGrainBackground(
     backgroundColor: Color = NeoTheme.colors.background,
     content: @Composable BoxScope.() -> Unit
 ) {
-    val isDark = NeoTheme.colors.isDark
-    val grainBrush = remember(isDark) { GrainTileCache.getBrush(isDark = isDark) }
-
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(backgroundColor)
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            if (size.width <= 0f || size.height <= 0f) return@Canvas
-            drawRect(brush = grainBrush)
-        }
         content()
     }
 }
 
 /**
- * Draws a crisp, zero-blur hard offset shadow behind a rounded rectangle.
+ * Legacy modifier kept as zero-overdraw no-op so existing screens stay fast & clean Material 3.
  */
+@Suppress("UNUSED_PARAMETER")
 fun Modifier.neoHardShadow(
     cornerRadius: Dp,
     shadowColor: Color,
-    offsetX: Dp = NeoDimens.ShadowOffsetX,
-    offsetY: Dp = NeoDimens.ShadowOffsetY,
-    visible: Boolean = true
-): Modifier = this.drawBehind {
-    if (!visible || size.width <= 0f || size.height <= 0f) return@drawBehind
-    val cr = cornerRadius.toPx()
-    drawRoundRect(
-        color = shadowColor,
-        topLeft = Offset(offsetX.toPx(), offsetY.toPx()),
-        size = Size(size.width, size.height),
-        cornerRadius = CornerRadius(cr, cr)
-    )
-}
+    offsetX: Dp = 0.dp,
+    offsetY: Dp = 0.dp,
+    visible: Boolean = false
+): Modifier = this
 
 /**
- * Reusable Neo-Brutalist Card with thick 2.5dp border, flat solid color, and hard offset shadow (3, 4).
+ * Modern Material 3 Card supporting Elevated Soft, Clean Outlined (1dp), and Tonal Flat presets.
  */
 @Composable
-fun NeoCard(
+fun NeoPressableCard(
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = NeoDimens.CardRadius,
+    cornerRadius: Dp = NeoTheme.uiConfig.cornerRadiusDp.coerceIn(8, 24).dp,
     backgroundColor: Color = NeoTheme.colors.card,
     borderColor: Color = NeoTheme.colors.border,
     shadowColor: Color = NeoTheme.colors.shadow,
-    borderWidth: Dp = NeoDimens.BorderWidth,
-    shadowOffsetX: Dp = NeoDimens.ShadowOffsetX,
-    shadowOffsetY: Dp = NeoDimens.ShadowOffsetY,
+    borderWidth: Dp = NeoTheme.uiConfig.borderWidth,
+    shadowOffsetX: Dp = 0.dp,
+    shadowOffsetY: Dp = 0.dp,
     contentPadding: PaddingValues = PaddingValues(NeoDimens.CardInnerPadding),
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val uiConfig = NeoTheme.uiConfig
+    val view = LocalView.current
     val shape = RoundedCornerShape(cornerRadius)
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val pressed = onClick != null && isPressed
+    val pressProgress by rememberNeoPressProgress(pressed)
 
-    Box(
-        modifier = modifier
-            .padding(end = shadowOffsetX, bottom = shadowOffsetY)
-            .neoHardShadow(
-                cornerRadius = cornerRadius,
-                shadowColor = shadowColor,
-                offsetX = shadowOffsetX,
-                offsetY = shadowOffsetY,
-                visible = !pressed
-            )
-            .graphicsLayer {
-                if (pressed) {
-                    translationX = shadowOffsetX.toPx()
-                    translationY = shadowOffsetY.toPx()
-                }
+    val effectiveBorderWidth = when (uiConfig.neoStylePreset) {
+        NeoStylePreset.CLEAN_FLAT -> 0.dp
+        NeoStylePreset.BOLD_BRUTAL -> if (borderWidth > 1.dp) 0.5.dp else borderWidth
+        NeoStylePreset.SLEEK_MODERN -> borderWidth.coerceAtMost(1.2.dp)
+    }
+    val effectiveElevation = if (uiConfig.neoStylePreset == NeoStylePreset.BOLD_BRUTAL && !NeoTheme.colors.isAmoled) {
+        2.dp
+    } else {
+        0.dp
+    }
+    val stroke = if (effectiveBorderWidth > 0.dp) BorderStroke(effectiveBorderWidth, borderColor) else null
+
+    val cardModifier = modifier
+        .graphicsLayer {
+            if (pressProgress > 0f) {
+                val s = 1f - (0.012f * pressProgress)
+                scaleX = s
+                scaleY = s
             }
-            .clip(shape)
-            .background(backgroundColor)
-            .border(borderWidth, borderColor, shape)
-            .then(
-                if (onClick != null) {
-                    Modifier.clickable(
-                        interactionSource = interactionSource,
-                        indication = null,
-                        onClick = onClick
-                    )
-                } else {
-                    Modifier
-                }
+        }
+
+    if (onClick != null) {
+        Surface(
+            onClick = {
+                performConfiguredHaptic(view, uiConfig.hapticStrength)
+                onClick()
+            },
+            modifier = cardModifier,
+            shape = shape,
+            color = backgroundColor,
+            contentColor = NeoTheme.colors.textPrimary,
+            border = stroke,
+            shadowElevation = effectiveElevation,
+            interactionSource = interactionSource
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(contentPadding),
+                content = content
             )
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(contentPadding),
-            content = content
-        )
+        }
+    } else {
+        Surface(
+            modifier = cardModifier,
+            shape = shape,
+            color = backgroundColor,
+            contentColor = NeoTheme.colors.textPrimary,
+            border = stroke,
+            shadowElevation = effectiveElevation
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(contentPadding),
+                content = content
+            )
+        }
     }
 }
 
+@Composable
+fun NeoCard(
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = NeoTheme.uiConfig.cornerRadiusDp.coerceIn(8, 24).dp,
+    backgroundColor: Color = NeoTheme.colors.card,
+    borderColor: Color = NeoTheme.colors.border,
+    shadowColor: Color = NeoTheme.colors.shadow,
+    borderWidth: Dp = NeoTheme.uiConfig.borderWidth,
+    shadowOffsetX: Dp = 0.dp,
+    shadowOffsetY: Dp = 0.dp,
+    contentPadding: PaddingValues = PaddingValues(NeoDimens.CardInnerPadding),
+    onClick: (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    NeoPressableCard(
+        modifier = modifier,
+        cornerRadius = cornerRadius,
+        backgroundColor = backgroundColor,
+        borderColor = borderColor,
+        shadowColor = shadowColor,
+        borderWidth = borderWidth,
+        shadowOffsetX = shadowOffsetX,
+        shadowOffsetY = shadowOffsetY,
+        contentPadding = contentPadding,
+        onClick = onClick,
+        content = content
+    )
+}
+
 /**
- * Small rotated sticker pill for section labels (-2°) and badges (+2°).
+ * Clean 0-degree Material 3 tonal status/badge pill.
  */
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun NeoStickerLabel(
     text: String,
     modifier: Modifier = Modifier,
-    rotationDegrees: Float = -2f,
-    backgroundColor: Color = NeoTheme.colors.card,
-    textColor: Color = NeoTheme.colors.textPrimary,
+    rotationDegrees: Float = 0f,
+    backgroundColor: Color = NeoTheme.colors.accentContainer,
+    textColor: Color = NeoTheme.colors.onAccentContainer,
     borderColor: Color = NeoTheme.colors.border,
-    shadowColor: Color = NeoTheme.colors.shadow,
+    shadowColor: Color = Color.Transparent,
     icon: ImageVector? = null
 ) {
     val shape = RoundedCornerShape(NeoDimens.StickerRadius)
-    val offsetX = 2.5.dp
-    val offsetY = 3.dp
-
-    Box(
-        modifier = modifier
-            .graphicsLayer { rotationZ = rotationDegrees }
-            .padding(end = offsetX, bottom = offsetY)
-            .neoHardShadow(
-                cornerRadius = NeoDimens.StickerRadius,
-                shadowColor = shadowColor,
-                offsetX = offsetX,
-                offsetY = offsetY
-            )
-            .clip(shape)
-            .background(backgroundColor)
-            .border(NeoDimens.BorderWidth, borderColor, shape)
-            .padding(horizontal = 12.dp, vertical = 5.dp)
+    Surface(
+        modifier = modifier,
+        shape = shape,
+        color = backgroundColor,
+        contentColor = textColor
     ) {
         Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             if (icon != null) {
                 Icon(
@@ -260,7 +271,7 @@ fun NeoStickerLabel(
                 )
             }
             Text(
-                text = text.uppercase(),
+                text = text,
                 style = NeoTextStyles.StickerLabel,
                 color = textColor,
                 maxLines = 1,
@@ -271,12 +282,10 @@ fun NeoStickerLabel(
 }
 
 /**
- * Primary Neo-Brutalist Button: accent fill, 2.5dp border, hard shadow (3, 4),
- * bold uppercase dark text, optional leading icon and trailing chevron,
- * translates (3, 4) and hides shadow when pressed.
+ * Material 3 rounded action button with native ripple, subtle press feedback, and >=48dp touch height.
  */
 @Composable
-fun NeoPrimaryButton(
+fun NeoActionButton(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -289,42 +298,41 @@ fun NeoPrimaryButton(
     contentPadding: PaddingValues = PaddingValues(horizontal = 18.dp, vertical = 12.dp)
 ) {
     val colors = NeoTheme.colors
+    val uiConfig = NeoTheme.uiConfig
+    val view = LocalView.current
     val shape = RoundedCornerShape(cornerRadius)
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    val pressed = enabled && isPressed
-    val fill = if (enabled) backgroundColor else colors.switchOffTrack
-    val fg = if (enabled) textColor else colors.textSecondary
+    val pressProgress by rememberNeoPressProgress(enabled && isPressed)
 
-    Box(
+    val fill = if (enabled) backgroundColor else colors.switchOffTrack.copy(alpha = 0.6f)
+    val fg = if (enabled) textColor else colors.textSecondary
+    val needsOutline = backgroundColor == colors.card || backgroundColor == colors.secondaryCard
+    val stroke = if (needsOutline) BorderStroke(1.dp, colors.border) else null
+
+    Surface(
+        onClick = {
+            performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
+            onClick()
+        },
+        enabled = enabled,
         modifier = modifier
             .defaultMinSize(minHeight = 48.dp)
-            .padding(end = NeoDimens.ShadowOffsetX, bottom = NeoDimens.ShadowOffsetY)
-            .neoHardShadow(
-                cornerRadius = cornerRadius,
-                shadowColor = colors.shadow,
-                visible = !pressed && enabled
-            )
             .graphicsLayer {
-                if (pressed) {
-                    translationX = NeoDimens.ShadowOffsetX.toPx()
-                    translationY = NeoDimens.ShadowOffsetY.toPx()
+                if (pressProgress > 0f) {
+                    val s = 1f - (0.015f * pressProgress)
+                    scaleX = s
+                    scaleY = s
                 }
-            }
-            .clip(shape)
-            .background(fill)
-            .border(NeoDimens.BorderWidth, colors.border, shape)
-            .clickable(
-                enabled = enabled,
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Button,
-                onClick = onClick
-            )
-            .padding(contentPadding),
-        contentAlignment = Alignment.Center
+            },
+        shape = shape,
+        color = fill,
+        contentColor = fg,
+        border = stroke,
+        interactionSource = interactionSource
     ) {
         Row(
+            modifier = Modifier.padding(contentPadding),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
@@ -338,7 +346,7 @@ fun NeoPrimaryButton(
                 Spacer(modifier = Modifier.width(8.dp))
             }
             Text(
-                text = text.uppercase(),
+                text = text,
                 style = NeoTextStyles.Button,
                 color = fg,
                 maxLines = 1,
@@ -357,9 +365,33 @@ fun NeoPrimaryButton(
     }
 }
 
-/**
- * Secondary Neo-Brutalist Button: card fill (or tinted fill), 2.5dp border, hard shadow (3, 4), press translation.
- */
+@Composable
+fun NeoPrimaryButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    leadingIcon: ImageVector? = null,
+    showChevron: Boolean = false,
+    backgroundColor: Color = NeoTheme.colors.accent,
+    textColor: Color = NeoTheme.colors.onAccent,
+    cornerRadius: Dp = NeoDimens.ButtonRadius,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 18.dp, vertical = 12.dp)
+) {
+    NeoActionButton(
+        text = text,
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        leadingIcon = leadingIcon,
+        showChevron = showChevron,
+        backgroundColor = backgroundColor,
+        textColor = textColor,
+        cornerRadius = cornerRadius,
+        contentPadding = contentPadding
+    )
+}
+
 @Composable
 fun NeoSecondaryButton(
     text: String,
@@ -368,12 +400,12 @@ fun NeoSecondaryButton(
     enabled: Boolean = true,
     leadingIcon: ImageVector? = null,
     showChevron: Boolean = false,
-    backgroundColor: Color = NeoTheme.colors.card,
+    backgroundColor: Color = NeoTheme.colors.secondaryCard,
     textColor: Color = NeoTheme.colors.textPrimary,
     cornerRadius: Dp = NeoDimens.ButtonRadius,
     contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
 ) {
-    NeoPrimaryButton(
+    NeoActionButton(
         text = text,
         onClick = onClick,
         modifier = modifier,
@@ -388,8 +420,7 @@ fun NeoSecondaryButton(
 }
 
 /**
- * Square rounded Neo-Brutalist Icon Button (back, settings, camera, refresh, etc.)
- * with 2.5dp border, hard (3, 4) shadow, and press translation.
+ * Clean Material 3 Icon Button with >=48dp minimum interactive touch target and hairline outline when needed.
  */
 @Composable
 fun NeoIconButton(
@@ -398,56 +429,45 @@ fun NeoIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    size: Dp = 44.dp,
+    size: Dp = 42.dp,
     iconSize: Dp = 20.dp,
-    backgroundColor: Color = NeoTheme.colors.card,
+    backgroundColor: Color = NeoTheme.colors.secondaryCard,
     iconTint: Color = NeoTheme.colors.textPrimary,
     cornerRadius: Dp = NeoDimens.IconBoxRadius
 ) {
     val colors = NeoTheme.colors
+    val uiConfig = NeoTheme.uiConfig
+    val view = LocalView.current
     val shape = RoundedCornerShape(cornerRadius)
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val pressed = enabled && isPressed
+    val needsBorder = backgroundColor == colors.card || backgroundColor == colors.secondaryCard
 
-    Box(
+    Surface(
+        onClick = {
+            performConfiguredHaptic(view, uiConfig.hapticStrength)
+            onClick()
+        },
+        enabled = enabled,
         modifier = modifier
-            .padding(end = NeoDimens.ShadowOffsetX, bottom = NeoDimens.ShadowOffsetY)
-            .size(size)
-            .neoHardShadow(
-                cornerRadius = cornerRadius,
-                shadowColor = colors.shadow,
-                visible = !pressed && enabled
-            )
-            .graphicsLayer {
-                if (pressed) {
-                    translationX = NeoDimens.ShadowOffsetX.toPx()
-                    translationY = NeoDimens.ShadowOffsetY.toPx()
-                }
-            }
-            .clip(shape)
-            .background(if (enabled) backgroundColor else colors.switchOffTrack)
-            .border(NeoDimens.BorderWidth, colors.border, shape)
-            .clickable(
-                enabled = enabled,
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Button,
-                onClick = onClick
-            ),
-        contentAlignment = Alignment.Center
+            .minimumInteractiveComponentSize()
+            .size(size),
+        shape = shape,
+        color = if (enabled) backgroundColor else colors.switchOffTrack.copy(alpha = 0.5f),
+        contentColor = if (enabled) iconTint else colors.textSecondary,
+        border = if (needsBorder) BorderStroke(1.dp, colors.border.copy(alpha = 0.85f)) else null
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = if (enabled) iconTint else colors.textSecondary,
-            modifier = Modifier.size(iconSize)
-        )
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (enabled) iconTint else colors.textSecondary,
+                modifier = Modifier.size(iconSize)
+            )
+        }
     }
 }
 
 /**
- * Small tinted square container with thick border used as leading icon in cards & list rows.
+ * Rounded tonal icon badge used as leading icon in cards & list rows.
  */
 @Composable
 fun NeoLeadingIconSquare(
@@ -456,18 +476,15 @@ fun NeoLeadingIconSquare(
     modifier: Modifier = Modifier,
     size: Dp = 40.dp,
     iconSize: Dp = 20.dp,
-    tintColor: Color = NeoTheme.colors.accent,
-    iconColor: Color = NeoTheme.colors.onAccent
+    tintColor: Color = NeoTheme.colors.accentContainer,
+    iconColor: Color = NeoTheme.colors.onAccentContainer
 ) {
-    val colors = NeoTheme.colors
     val shape = RoundedCornerShape(NeoDimens.LeadingIconRadius)
-
     Box(
         modifier = modifier
             .size(size)
             .clip(shape)
-            .background(tintColor)
-            .border(2.dp, colors.border, shape),
+            .background(tintColor),
         contentAlignment = Alignment.Center
     ) {
         Icon(
@@ -480,9 +497,7 @@ fun NeoLeadingIconSquare(
 }
 
 /**
- * Selectable Neo-Brutalist Chip / Segmented Selector.
- * Unselected = card fill + border + hard shadow.
- * Selected = inverted fill (Light: #1A1A1A/#FFFFFF, Dark: #DDD5BF/#1A1613) + border.
+ * Material 3 Filter / Segmented Chip.
  */
 @Composable
 fun NeoChip(
@@ -496,41 +511,31 @@ fun NeoChip(
     contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
 ) {
     val colors = NeoTheme.colors
+    val uiConfig = NeoTheme.uiConfig
+    val view = LocalView.current
     val shape = RoundedCornerShape(cornerRadius)
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val showShadow = !selected && !isPressed
 
-    val bg = if (selected) colors.selectedChipBg else colors.card
-    val fg = if (selected) colors.selectedChipText else colors.textPrimary
+    val bg by animateColorAsState(
+        targetValue = if (selected) colors.accent else colors.card,
+        animationSpec = if (uiConfig.animationsDisabled) snap() else tween(140),
+        label = "ChipBg"
+    )
+    val fg = if (selected) colors.onAccent else colors.textPrimary
+    val stroke = if (selected) null else BorderStroke(1.dp, colors.border)
 
-    Box(
-        modifier = modifier
-            .defaultMinSize(minHeight = 40.dp)
-            .padding(end = NeoDimens.ShadowOffsetX, bottom = NeoDimens.ShadowOffsetY)
-            .neoHardShadow(
-                cornerRadius = cornerRadius,
-                shadowColor = colors.shadow,
-                visible = showShadow
-            )
-            .graphicsLayer {
-                if (isPressed) {
-                    translationX = NeoDimens.ShadowOffsetX.toPx()
-                    translationY = NeoDimens.ShadowOffsetY.toPx()
-                }
-            }
-            .clip(shape)
-            .background(bg)
-            .border(NeoDimens.BorderWidth, colors.border, shape)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick
-            )
-            .padding(contentPadding),
-        contentAlignment = Alignment.Center
+    Surface(
+        onClick = {
+            performConfiguredHaptic(view, uiConfig.hapticStrength)
+            onClick()
+        },
+        modifier = modifier.defaultMinSize(minHeight = 38.dp),
+        shape = shape,
+        color = bg,
+        contentColor = fg,
+        border = stroke
     ) {
         Row(
+            modifier = Modifier.padding(contentPadding),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
@@ -539,15 +544,16 @@ fun NeoChip(
                     imageVector = leadingIcon,
                     contentDescription = null,
                     tint = fg,
-                    modifier = Modifier.size(14.dp)
+                    modifier = Modifier.size(15.dp)
                 )
-                Spacer(modifier = Modifier.width(5.dp))
+                Spacer(modifier = Modifier.width(6.dp))
             }
             Text(
                 text = label,
                 style = NeoTextStyles.MonoSmall.copy(
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Bold
+                    fontSize = 12.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    letterSpacing = 0.2.sp
                 ),
                 color = fg,
                 maxLines = 1,
@@ -562,8 +568,7 @@ fun NeoChip(
 }
 
 /**
- * Pill-shaped Neo-Brutalist Switch with thick 2.5dp border, solid bordered knob,
- * accent track when ON, and muted gray track when OFF.
+ * Sleek Material 3 Switch with smooth thumb animation and 48dp accessible hit area.
  */
 @Composable
 fun NeoSwitch(
@@ -572,24 +577,34 @@ fun NeoSwitch(
     modifier: Modifier = Modifier
 ) {
     val colors = NeoTheme.colors
-    val trackWidth = 56.dp
-    val trackHeight = 32.dp
-    val knobSize = 22.dp
+    val uiConfig = NeoTheme.uiConfig
+    val view = LocalView.current
+    val trackWidth = 52.dp
+    val trackHeight = 30.dp
+    val knobSize = if (checked) 22.dp else 18.dp
+
     val thumbOffset by animateDpAsState(
-        targetValue = if (checked) trackWidth - knobSize - 5.dp else 5.dp,
-        animationSpec = tween(durationMillis = 150),
-        label = "NeoSwitchThumb"
+        targetValue = if (checked) trackWidth - 22.dp - 4.dp else 6.dp,
+        animationSpec = if (uiConfig.animationsDisabled) snap() else tween(durationMillis = 150),
+        label = "SwitchThumb"
     )
-    val trackColor = if (checked) colors.accent else colors.switchOffTrack
+    val trackColor by animateColorAsState(
+        targetValue = if (checked) colors.accent else colors.switchOffTrack,
+        animationSpec = if (uiConfig.animationsDisabled) snap() else tween(durationMillis = 150),
+        label = "SwitchTrack"
+    )
 
     Box(
         modifier = modifier
-            .defaultMinSize(minWidth = 56.dp, minHeight = 48.dp)
+            .defaultMinSize(minWidth = 52.dp, minHeight = 48.dp)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 role = Role.Switch,
-                onClick = { onCheckedChange(!checked) }
+                onClick = {
+                    performConfiguredHaptic(view, uiConfig.hapticStrength)
+                    onCheckedChange(!checked)
+                }
             ),
         contentAlignment = Alignment.Center
     ) {
@@ -598,7 +613,6 @@ fun NeoSwitch(
                 .size(width = trackWidth, height = trackHeight)
                 .clip(CircleShape)
                 .background(trackColor)
-                .border(NeoDimens.BorderWidth, colors.border, CircleShape)
         ) {
             Box(
                 modifier = Modifier
@@ -606,22 +620,18 @@ fun NeoSwitch(
                     .offset(x = thumbOffset)
                     .size(knobSize)
                     .clip(CircleShape)
-                    .background(if (checked) Color.White else colors.switchKnob)
-                    .border(2.dp, colors.border, CircleShape)
+                    .background(if (checked) colors.onAccent else colors.switchKnob)
             )
         }
     }
 }
 
-/**
- * Segmented Pill Progress Bar where filled segments use the user's accent color.
- */
 @Composable
 fun NeoProgressSegments(
     totalSegments: Int,
     filledSegments: Int,
     modifier: Modifier = Modifier,
-    segmentHeight: Dp = 12.dp,
+    segmentHeight: Dp = 8.dp,
     spacing: Dp = 6.dp
 ) {
     val colors = NeoTheme.colors
@@ -637,16 +647,108 @@ fun NeoProgressSegments(
                     .weight(1f)
                     .height(segmentHeight)
                     .clip(CircleShape)
-                    .background(if (isFilled) colors.accent else colors.switchOffTrack)
-                    .border(2.dp, colors.border, CircleShape)
+                    .background(if (isFilled) colors.accent else colors.surfaceContainerHigh)
             )
         }
     }
 }
 
-/**
- * Crisp thin divider line inside cards between rows.
- */
+@Composable
+fun NeoSkeletonShimmerCard(
+    shimmerProgress: Float,
+    modifier: Modifier = Modifier
+) {
+    val colors = NeoTheme.colors
+    val uiConfig = NeoTheme.uiConfig
+    val baseColor = colors.secondaryCard
+    val highlightColor = colors.surfaceContainerHigh
+
+    val shimmerModifier = if (uiConfig.animationsDisabled) {
+        Modifier.background(baseColor)
+    } else {
+        Modifier.drawWithCache {
+            val width = size.width.coerceAtLeast(1f)
+            val startX = (shimmerProgress * 2f - 0.5f) * width
+            val brush = Brush.linearGradient(
+                colors = listOf(baseColor, highlightColor, baseColor),
+                start = Offset(startX, 0f),
+                end = Offset(startX + width * 0.65f, size.height)
+            )
+            onDrawBehind {
+                drawRect(brush = brush)
+            }
+        }
+    }
+
+    NeoCard(
+        modifier = modifier.fillMaxWidth(),
+        cornerRadius = uiConfig.cornerRadiusDp.coerceIn(8, 24).dp,
+        backgroundColor = colors.card,
+        contentPadding = PaddingValues(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .then(shimmerModifier)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.72f)
+                        .height(16.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .then(shimmerModifier)
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.45f)
+                        .height(12.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .then(shimmerModifier)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(14.dp))
+        NeoDivider()
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            repeat(3) {
+                Box(
+                    modifier = Modifier
+                        .width(76.dp)
+                        .height(28.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .then(shimmerModifier)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun rememberNeoShimmerProgress(): Float {
+    val uiConfig = NeoTheme.uiConfig
+    if (uiConfig.animationsDisabled) return 0f
+    val transition: InfiniteTransition = rememberInfiniteTransition(label = "Shimmer")
+    val anim by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "ShimmerOffset"
+    )
+    return anim
+}
+
 @Composable
 fun NeoDivider(
     modifier: Modifier = Modifier
@@ -659,9 +761,6 @@ fun NeoDivider(
     )
 }
 
-/**
- * Flat Neo-Brutalist text input box with thick border and hard shadow.
- */
 @Composable
 fun NeoTextField(
     value: String,
@@ -685,7 +784,7 @@ fun NeoTextField(
     Column(modifier = modifier.fillMaxWidth()) {
         if (!label.isNullOrBlank()) {
             Text(
-                text = label.uppercase(),
+                text = label,
                 style = NeoTextStyles.MonoSmall,
                 color = if (isError) colors.error else colors.textSecondary,
                 modifier = Modifier.padding(bottom = 6.dp)
@@ -695,14 +794,9 @@ fun NeoTextField(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(end = NeoDimens.ShadowOffsetX, bottom = NeoDimens.ShadowOffsetY)
-                .neoHardShadow(
-                    cornerRadius = NeoDimens.ButtonRadius,
-                    shadowColor = colors.shadow
-                )
                 .clip(shape)
                 .background(colors.secondaryCard)
-                .border(NeoDimens.BorderWidth, borderColor, shape)
+                .border(1.dp, borderColor, shape)
                 .padding(horizontal = 14.dp, vertical = 12.dp)
         ) {
             Row(
@@ -726,7 +820,7 @@ fun NeoTextField(
                         maxLines = maxLines,
                         textStyle = NeoTextStyles.Body.copy(
                             color = colors.textPrimary,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.Medium
                         ),
                         cursorBrush = SolidColor(colors.accent),
                         visualTransformation = visualTransformation,
@@ -744,8 +838,8 @@ fun NeoTextField(
 
         if (!supportingText.isNullOrBlank()) {
             Text(
-                text = supportingText.uppercase(),
-                style = NeoTextStyles.MonoSmall.copy(fontSize = 10.sp),
+                text = supportingText,
+                style = NeoTextStyles.MonoSmall.copy(fontSize = 11.sp),
                 color = if (isError) colors.error else colors.textSecondary,
                 modifier = Modifier.padding(top = 4.dp, start = 2.dp)
             )
@@ -753,9 +847,6 @@ fun NeoTextField(
     }
 }
 
-/**
- * Centered bold screen title header with square Neo-Brutalist back button on the left.
- */
 @Composable
 fun NeoTopHeader(
     title: String,
@@ -766,138 +857,219 @@ fun NeoTopHeader(
     modifier: Modifier = Modifier
 ) {
     val colors = NeoTheme.colors
-    Box(
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(horizontal = NeoDimens.ScreenPadding, vertical = 12.dp)
+            .background(colors.background)
     ) {
-        if (onBackClick != null) {
-            NeoIconButton(
-                icon = Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = "Back",
-                onClick = onBackClick,
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .testTag(backButtonTestTag)
-            )
-        }
-
-        Column(
+        Box(
             modifier = Modifier
-                .align(Alignment.Center)
-                .padding(horizontal = 56.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = NeoDimens.ScreenPadding, vertical = 10.dp)
         ) {
-            Text(
-                text = title,
-                style = NeoTextStyles.ScreenTitle,
-                color = colors.textPrimary,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (!subtitle.isNullOrBlank()) {
+            if (onBackClick != null) {
+                NeoIconButton(
+                    icon = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back",
+                    onClick = onBackClick,
+                    size = 40.dp,
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .testTag(backButtonTestTag)
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 56.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
                 Text(
-                    text = subtitle.uppercase(),
-                    style = NeoTextStyles.MonoSmall.copy(fontSize = 9.5.sp),
-                    color = colors.textSecondary,
+                    text = title,
+                    style = NeoTextStyles.ScreenTitle.copy(fontSize = 19.sp),
+                    color = colors.textPrimary,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = NeoTextStyles.MonoSmall.copy(fontSize = 10.5.sp),
+                        color = colors.textSecondary,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (trailingContent != null) {
+                Row(
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    content = trailingContent
+                )
             }
         }
-
-        if (trailingContent != null) {
-            Row(
-                modifier = Modifier.align(Alignment.CenterEnd),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                content = trailingContent
-            )
-        }
+        NeoDivider()
     }
 }
 
+private data class ThemePaletteTile(
+    val mode: AppThemeMode,
+    val previewBg: Color,
+    val previewCard: Color,
+    val previewText: Color,
+    val icon: ImageVector
+)
+
 /**
- * 3-tile Neo-Brutalist Theme Switcher: System (monitor), Light (sun), Dark (moon).
+ * 7-Palette Professional Material 3 Theme Switcher with live miniature UI swatches.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun NeoThemeSwitcher(
     currentThemeMode: String,
     onThemeSelected: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val normalized = when (currentThemeMode.lowercase()) {
-        "light" -> "light"
-        "dark", "amoled" -> "dark"
-        else -> "system"
+    val activeMode = AppThemeMode.fromKey(currentThemeMode)
+    val colors = NeoTheme.colors
+    val uiConfig = NeoTheme.uiConfig
+    val view = LocalView.current
+
+    val options = remember {
+        listOf(
+            ThemePaletteTile(AppThemeMode.SYSTEM, PureLightBackground, ProDarkCard, PureLightTextPrimary, Icons.Default.DesktopWindows),
+            ThemePaletteTile(AppThemeMode.PURE_LIGHT, PureLightBackground, PureLightCard, PureLightTextPrimary, Icons.Default.LightMode),
+            ThemePaletteTile(AppThemeMode.WARM_PAPER, WarmPaperBackground, WarmPaperCard, WarmPaperTextPrimary, Icons.Default.WbSunny),
+            ThemePaletteTile(AppThemeMode.PRO_DARK, ProDarkBackground, ProDarkCard, ProDarkTextPrimary, Icons.Default.DarkMode),
+            ThemePaletteTile(AppThemeMode.AMOLED, AmoledBackground, AmoledCard, AmoledTextPrimary, Icons.Default.Brightness2),
+            ThemePaletteTile(AppThemeMode.MIDNIGHT_NAVY, MidnightNavyBackground, MidnightNavyCard, MidnightNavyTextPrimary, Icons.Default.NightsStay),
+            ThemePaletteTile(AppThemeMode.FOREST_SLATE, ForestSlateBackground, ForestSlateCard, ForestSlateTextPrimary, Icons.Default.Forest)
+        )
     }
 
-    val options = listOf(
-        Triple("system", "SYSTEM", Icons.Default.DesktopWindows),
-        Triple("light", "LIGHT", Icons.Default.LightMode),
-        Triple("dark", "DARK", Icons.Default.DarkMode)
-    )
-
-    Row(
+    FlowRow(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        maxItemsInEachRow = 2
     ) {
-        options.forEach { (key, label, icon) ->
-            val selected = normalized == key
-            val colors = NeoTheme.colors
-            val shape = RoundedCornerShape(18.dp)
-            val interactionSource = remember { MutableInteractionSource() }
-            val isPressed by interactionSource.collectIsPressedAsState()
-            val showShadow = !selected && !isPressed
+        options.forEach { opt ->
+            val selected = activeMode == opt.mode
+            val shape = RoundedCornerShape(14.dp)
+            val borderStroke = if (selected) {
+                BorderStroke(2.dp, colors.accent)
+            } else {
+                BorderStroke(1.dp, colors.border)
+            }
 
-            val bg = if (selected) colors.selectedChipBg else colors.secondaryCard
-            val fg = if (selected) colors.selectedChipText else colors.textPrimary
-
-            Box(
+            Surface(
+                onClick = {
+                    performConfiguredHaptic(view, uiConfig.hapticStrength)
+                    onThemeSelected(opt.mode.key)
+                },
                 modifier = Modifier
                     .weight(1f)
-                    .padding(end = NeoDimens.ShadowOffsetX, bottom = NeoDimens.ShadowOffsetY)
-                    .height(82.dp)
-                    .neoHardShadow(
-                        cornerRadius = 18.dp,
-                        shadowColor = colors.shadow,
-                        visible = showShadow
-                    )
-                    .graphicsLayer {
-                        if (isPressed) {
-                            translationX = NeoDimens.ShadowOffsetX.toPx()
-                            translationY = NeoDimens.ShadowOffsetY.toPx()
-                        }
-                    }
-                    .clip(shape)
-                    .background(bg)
-                    .border(NeoDimens.BorderWidth, colors.border, shape)
-                    .clickable(
-                        interactionSource = interactionSource,
-                        indication = null,
-                        onClick = { onThemeSelected(key) }
-                    )
-                    .testTag("theme_tile_$key"),
-                contentAlignment = Alignment.Center
+                    .widthIn(min = 136.dp)
+                    .testTag("theme_tile_${opt.mode.key}"),
+                shape = shape,
+                color = if (selected) colors.accentContainer else colors.secondaryCard,
+                border = borderStroke
             ) {
                 Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = label,
-                        tint = if (selected) colors.accent else fg,
-                        modifier = Modifier.size(24.dp)
-                    )
-                    Text(
-                        text = label,
-                        style = NeoTextStyles.MonoSmall,
-                        color = fg
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // Miniature 2-tone UI preview swatch
+                        Box(
+                            modifier = Modifier
+                                .width(56.dp)
+                                .height(30.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(opt.previewBg)
+                                .border(1.dp, colors.border.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                                .padding(4.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(opt.previewCard)
+                                    .padding(horizontal = 4.dp, vertical = 3.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.accent)
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .height(3.dp)
+                                            .weight(1f)
+                                            .clip(CircleShape)
+                                            .background(opt.previewText.copy(alpha = 0.35f))
+                                    )
+                                }
+                            }
+                        }
+
+                        if (selected) {
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.accent),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = "${opt.mode.label} selected",
+                                    tint = colors.onAccent,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        } else {
+                            Icon(
+                                imageVector = opt.icon,
+                                contentDescription = opt.mode.label,
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    Column {
+                        Text(
+                            text = opt.mode.label,
+                            style = NeoTextStyles.RowTitle.copy(fontSize = 13.sp),
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = opt.mode.subtitle,
+                            style = NeoTextStyles.Subtitle.copy(fontSize = 11.sp),
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }
@@ -905,8 +1077,7 @@ fun NeoThemeSwitcher(
 }
 
 /**
- * 5x2 grid of 10 Neo-Brutalist accent color circles with thick 2.5dp borders.
- * Selected circle displays a white checkmark and an outer ring.
+ * 5x2 grid of 10 curated Material 3 executive accent swatches.
  */
 @Composable
 fun NeoAccentColorGrid(
@@ -915,6 +1086,8 @@ fun NeoAccentColorGrid(
     modifier: Modifier = Modifier
 ) {
     val colors = NeoTheme.colors
+    val uiConfig = NeoTheme.uiConfig
+    val view = LocalView.current
     val activeAccent = NeoAccent.fromKey(currentAccentKey)
     val rows = remember { NeoAccent.entries.chunked(5) }
 
@@ -930,14 +1103,19 @@ fun NeoAccentColorGrid(
             ) {
                 rowItems.forEach { accent ->
                     val isSelected = accent == activeAccent
+                    val checkTint = remember(accent.color) { contrastOnAccent(accent.color) }
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
                             .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
-                                onClick = { onAccentSelected(accent.key) }
+                                onClick = {
+                                    performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                    onAccentSelected(accent.key)
+                                }
                             )
                             .testTag("accent_circle_${accent.key}")
                     ) {
@@ -946,7 +1124,7 @@ fun NeoAccentColorGrid(
                                 .size(46.dp)
                                 .then(
                                     if (isSelected) {
-                                        Modifier.border(2.5.dp, colors.border, CircleShape)
+                                        Modifier.border(2.dp, accent.color, CircleShape)
                                     } else {
                                         Modifier
                                     }
@@ -958,15 +1136,14 @@ fun NeoAccentColorGrid(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .clip(CircleShape)
-                                    .background(accent.color)
-                                    .border(NeoDimens.BorderWidth, colors.border, CircleShape),
+                                    .background(accent.color),
                                 contentAlignment = Alignment.Center
                             ) {
                                 if (isSelected) {
                                     Icon(
                                         imageVector = Icons.Default.Check,
                                         contentDescription = "${accent.displayName} selected",
-                                        tint = Color.White,
+                                        tint = checkTint,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
@@ -974,8 +1151,11 @@ fun NeoAccentColorGrid(
                         }
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = accent.displayName.uppercase(),
-                            style = NeoTextStyles.MonoSmall.copy(fontSize = 9.sp, letterSpacing = 0.5.sp),
+                            text = accent.displayName,
+                            style = NeoTextStyles.Subtitle.copy(
+                                fontSize = 10.5.sp,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                            ),
                             color = if (isSelected) colors.textPrimary else colors.textSecondary,
                             maxLines = 1
                         )
@@ -986,9 +1166,6 @@ fun NeoAccentColorGrid(
     }
 }
 
-/**
- * Reusable Neo-Brutalist Dialog container matching the global style.
- */
 @Composable
 fun NeoDialogContainer(
     onDismissRequest: () -> Unit,
@@ -1011,21 +1188,21 @@ fun NeoDialogContainer(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .widthIn(max = 520.dp)
                 .padding(horizontal = NeoDimens.ScreenPadding)
         ) {
             NeoCard(
                 modifier = Modifier.fillMaxWidth(),
-                cornerRadius = NeoDimens.CardRadius,
+                cornerRadius = 20.dp,
                 backgroundColor = colors.card,
                 contentPadding = PaddingValues(20.dp)
             ) {
                 if (!badgeText.isNullOrBlank()) {
                     NeoStickerLabel(
                         text = badgeText,
-                        rotationDegrees = 2f,
-                        backgroundColor = colors.accent,
-                        textColor = colors.onAccent,
-                        modifier = Modifier.padding(bottom = 12.dp)
+                        backgroundColor = colors.accentContainer,
+                        textColor = colors.onAccentContainer,
+                        modifier = Modifier.padding(bottom = 10.dp)
                     )
                 }
 

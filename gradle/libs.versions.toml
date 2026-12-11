@@ -41,6 +41,7 @@ secretsGradlePlugin = "2.0.1"
 jsoup = "1.16.1"
 onnxruntimeAndroid = "1.20.0"
 profileinstaller = "1.4.1"
+coreSplashscreen = "1.0.1"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -93,6 +94,7 @@ firebase-ai = { group = "com.google.firebase", name = "firebase-ai" }
 jsoup = { group = "org.jsoup", name = "jsoup", version.ref = "jsoup" }
 onnxruntime-android = { group = "com.microsoft.onnxruntime", name = "onnxruntime-android", version.ref = "onnxruntimeAndroid" }
 androidx-profileinstaller = { group = "androidx.profileinstaller", name = "profileinstaller", version.ref = "profileinstaller" }
+androidx-core-splashscreen = { group = "androidx.core", name = "core-splashscreen", version.ref = "coreSplashscreen" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

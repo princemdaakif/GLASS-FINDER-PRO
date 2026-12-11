@@ -11,7 +11,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -28,10 +27,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.glassfinderpro.aakif.ui.*
 import com.glassfinderpro.aakif.ui.theme.*
 import kotlinx.coroutines.launch
@@ -58,17 +57,15 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val coroutineScope = rememberCoroutineScope()
-    val haptic = LocalHapticFeedback.current
+    val view = LocalView.current
 
     var currentPage by remember { mutableStateOf(SettingsPage.HOME) }
 
-    // Collect preferences used for home subtitles & transition preferences
-    val currentThemeMode by themePreferences.themeMode.collectAsState(initial = "system")
-    val currentAccentColor by themePreferences.accentColor.collectAsState(initial = "coral")
+    val initialUiConfig = remember { themePreferences.getInitialUiConfig() }
+    val uiConfig by themePreferences.appUiConfigFlow.collectAsStateWithLifecycle(initialValue = initialUiConfig)
     val shareMethod by themePreferences.shareMethod.collectAsState(initial = "whatsapp")
     val voiceSearchEnabled by themePreferences.voiceSearchEnabled.collectAsState(initial = true)
     val fastModeEnabled by themePreferences.fastMode.collectAsState(initial = true)
-    val reduceAnimationsEnabled by themePreferences.reduceAnimations.collectAsState(initial = false)
     val appLockEnabled by themePreferences.appLockEnabled.collectAsState(initial = false)
 
     var storageDisplaySize by remember { mutableStateOf("Calculating...") }
@@ -85,21 +82,24 @@ fun SettingsScreen(
         refreshStorageSize()
     }
 
-    // Intercept system back button when viewing any sub-page to return to Settings Home
     BackHandler(enabled = currentPage != SettingsPage.HOME) {
         currentPage = SettingsPage.HOME
     }
 
-    val transitionDuration = if (reduceAnimationsEnabled) 40 else 190
+    val reduceAnimationsEnabled = uiConfig.animationsDisabled
+    val transitionDuration = when {
+        reduceAnimationsEnabled -> 1
+        uiConfig.motionProfile == MotionProfile.SNAPPY_FAST -> 120
+        else -> 185
+    }
 
     NeoGrainBackground(modifier = modifier.fillMaxSize()) {
         AnimatedContent(
             targetState = currentPage,
             transitionSpec = {
                 if (reduceAnimationsEnabled) {
-                    fadeIn(tween(40)).togetherWith(fadeOut(tween(40)))
+                    fadeIn(tween(1)).togetherWith(fadeOut(tween(1)))
                 } else if (targetState != SettingsPage.HOME) {
-                    // Navigating forward into a sub-page
                     (slideInHorizontally(
                         animationSpec = tween(transitionDuration, easing = FastOutSlowInEasing),
                         initialOffsetX = { fullWidth -> (fullWidth * 0.14f).toInt() }
@@ -108,10 +108,9 @@ fun SettingsScreen(
                             slideOutHorizontally(
                                 animationSpec = tween(transitionDuration, easing = FastOutSlowInEasing),
                                 targetOffsetX = { fullWidth -> (-fullWidth * 0.08f).toInt() }
-                            ) + fadeOut(tween(transitionDuration - 20, easing = FastOutLinearInEasing))
+                            ) + fadeOut(tween((transitionDuration - 20).coerceAtLeast(10), easing = FastOutLinearInEasing))
                         )
                 } else {
-                    // Navigating back to Settings Home
                     (slideInHorizontally(
                         animationSpec = tween(transitionDuration, easing = FastOutSlowInEasing),
                         initialOffsetX = { fullWidth -> (-fullWidth * 0.10f).toInt() }
@@ -120,7 +119,7 @@ fun SettingsScreen(
                             slideOutHorizontally(
                                 animationSpec = tween(transitionDuration, easing = FastOutSlowInEasing),
                                 targetOffsetX = { fullWidth -> (fullWidth * 0.14f).toInt() }
-                            ) + fadeOut(tween(transitionDuration - 20, easing = FastOutLinearInEasing))
+                            ) + fadeOut(tween((transitionDuration - 20).coerceAtLeast(10), easing = FastOutLinearInEasing))
                         )
                 }
             },
@@ -129,16 +128,18 @@ fun SettingsScreen(
             when (page) {
                 SettingsPage.HOME -> {
                     SettingsHomePage(
-                        currentThemeMode = currentThemeMode,
-                        currentAccentColor = currentAccentColor,
+                        currentThemeMode = uiConfig.themeMode,
+                        currentAccentColor = uiConfig.accentColor,
                         shareMethod = shareMethod,
                         voiceSearchEnabled = voiceSearchEnabled,
                         fastModeEnabled = fastModeEnabled,
+                        motionProfile = uiConfig.motionProfile,
+                        highRefreshRate = uiConfig.highRefreshRate,
                         storageDisplaySize = storageDisplaySize,
                         appLockEnabled = appLockEnabled,
                         onBackClick = onBackClick,
                         onOpenPage = { target ->
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            performConfiguredHaptic(view, uiConfig.hapticStrength)
                             currentPage = target
                         }
                     )
@@ -222,19 +223,18 @@ private fun SettingsHomePage(
     shareMethod: String,
     voiceSearchEnabled: Boolean,
     fastModeEnabled: Boolean,
+    motionProfile: MotionProfile,
+    highRefreshRate: Boolean,
     storageDisplaySize: String,
     appLockEnabled: Boolean,
     onBackClick: (() -> Unit)?,
     onOpenPage: (SettingsPage) -> Unit
 ) {
     val colors = NeoTheme.colors
-    val themeLabel = when (currentThemeMode) {
-        "light" -> "Light"
-        "dark" -> "Dark"
-        else -> "System"
-    }
+    val themeLabel = AppThemeMode.fromKey(currentThemeMode).label
     val accentLabel = NeoAccent.fromKey(currentAccentColor).displayName
     val shareLabel = if (shareMethod == "whatsapp") "WhatsApp" else "System Sheet"
+    val hzTag = if (highRefreshRate) " · 120Hz" else ""
 
     SettingsPageScaffold(
         title = "Settings",
@@ -242,10 +242,9 @@ private fun SettingsHomePage(
         onBackClick = onBackClick,
         backButtonTestTag = "settings_back_button"
     ) {
-        // 1. Appearance
         SettingsHomeCard(
             title = "Appearance",
-            subtitle = "$themeLabel theme · $accentLabel accent · layout",
+            subtitle = "$themeLabel · $accentLabel · surface & layout",
             icon = Icons.Default.Palette,
             iconBgColor = colors.accent,
             iconTintColor = colors.onAccent,
@@ -253,79 +252,72 @@ private fun SettingsHomePage(
             onClick = { onOpenPage(SettingsPage.APPEARANCE) }
         )
 
-        // 2. Copy and Share
         SettingsHomeCard(
             title = "Copy and Share",
             subtitle = "$shareLabel · copy format & separators",
             icon = Icons.Default.Share,
-            iconBgColor = AccentBlue,
-            iconTintColor = NeoInkDark,
+            iconBgColor = AccentCobalt,
+            iconTintColor = contrastOnAccent(AccentCobalt),
             testTag = "settings_card_copy_share",
             onClick = { onOpenPage(SettingsPage.COPY_AND_SHARE) }
         )
 
-        // 3. Scanner and Voice
         SettingsHomeCard(
             title = "Scanner and Voice",
             subtitle = if (voiceSearchEnabled) "IMEI camera, torch, history & voice on" else "IMEI camera, torch & scan history",
             icon = Icons.Default.CameraAlt,
             iconBgColor = AccentTeal,
-            iconTintColor = NeoInkDark,
+            iconTintColor = contrastOnAccent(AccentTeal),
             testTag = "settings_card_scanner_voice",
             onClick = { onOpenPage(SettingsPage.SCANNER_AND_VOICE) }
         )
 
-        // 4. Performance and Data
         SettingsHomeCard(
             title = "Performance and Data",
-            subtitle = "${if (fastModeEnabled) "Fast mode" else "Standard"} · sync & $storageDisplaySize cache",
+            subtitle = "${motionProfile.label}$hzTag · ${if (fastModeEnabled) "Turbo" else "Std"} · $storageDisplaySize",
             icon = Icons.Default.Speed,
             iconBgColor = AccentAmber,
-            iconTintColor = NeoInkDark,
+            iconTintColor = contrastOnAccent(AccentAmber),
             testTag = "settings_card_performance_data",
             onClick = { onOpenPage(SettingsPage.PERFORMANCE_AND_DATA) }
         )
 
-        // 5. Privacy and Security
         SettingsHomeCard(
             title = "Privacy and Security",
             subtitle = if (appLockEnabled) "PIN lock active · history & API notice" else "App lock, history privacy & API notice",
             icon = Icons.Default.Security,
-            iconBgColor = AccentPurple,
-            iconTintColor = NeoInkDark,
+            iconBgColor = AccentViolet,
+            iconTintColor = contrastOnAccent(AccentViolet),
             testTag = "settings_card_privacy_security",
             onClick = { onOpenPage(SettingsPage.PRIVACY_AND_SECURITY) }
         )
 
-        // 6. Backup
         SettingsHomeCard(
             title = "Backup",
             subtitle = "Export, import & reset all preferences",
             icon = Icons.Default.Backup,
             iconBgColor = AccentCyan,
-            iconTintColor = NeoInkDark,
+            iconTintColor = contrastOnAccent(AccentCyan),
             testTag = "settings_card_backup",
             onClick = { onOpenPage(SettingsPage.BACKUP) }
         )
 
-        // 7. Help and Support
         SettingsHomeCard(
             title = "Help and Support",
             subtitle = "WhatsApp group, FAQ, tips & issue report",
             icon = Icons.AutoMirrored.Filled.HelpOutline,
-            iconBgColor = AccentGreen,
-            iconTintColor = NeoInkDark,
+            iconBgColor = AccentEmerald,
+            iconTintColor = contrastOnAccent(AccentEmerald),
             testTag = "settings_card_help_support",
             onClick = { onOpenPage(SettingsPage.HELP_AND_SUPPORT) }
         )
 
-        // 8. About
         SettingsHomeCard(
             title = "About",
             subtitle = "Glass Finder v${BuildConfig.VERSION_NAME} · AAKIF",
             icon = Icons.Default.Info,
-            iconBgColor = AccentOrange,
-            iconTintColor = NeoInkDark,
+            iconBgColor = AccentCoral,
+            iconTintColor = contrastOnAccent(AccentCoral),
             testTag = "settings_card_about",
             onClick = { onOpenPage(SettingsPage.ABOUT) }
         )
@@ -334,8 +326,6 @@ private fun SettingsHomePage(
 
 /**
  * Shared scaffold for the Settings Home screen and all 8 Settings sub-pages.
- * Includes centered bold title, square Neo-Brutalist back button, thick header divider,
- * and scrollable 20dp padded content column with 16dp card spacing.
  */
 @Composable
 fun SettingsPageScaffold(
@@ -345,7 +335,6 @@ fun SettingsPageScaffold(
     backButtonTestTag: String = "settings_subpage_back_button",
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val colors = NeoTheme.colors
     val scrollState = rememberScrollState()
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -356,19 +345,12 @@ fun SettingsPageScaffold(
             backButtonTestTag = backButtonTestTag
         )
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(NeoDimens.BorderWidth)
-                .background(colors.border)
-        )
-
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(scrollState)
                 .navigationBarsPadding()
-                .padding(horizontal = NeoDimens.ScreenPadding, vertical = 18.dp),
+                .padding(horizontal = NeoDimens.ScreenPadding, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(NeoDimens.CardSpacing)
         ) {
             content()
@@ -378,8 +360,7 @@ fun SettingsPageScaffold(
 }
 
 /**
- * Large tappable Neo-Brutalist category card used on the Settings Home screen.
- * Leading icon in small bordered square, bold title, gray subtitle, and trailing chevron.
+ * Large tappable Material 3 category card used on the Settings Home screen.
  */
 @Composable
 fun SettingsHomeCard(
@@ -399,7 +380,7 @@ fun SettingsHomeCard(
             .testTag(testTag),
         cornerRadius = NeoDimens.CardRadius,
         backgroundColor = colors.card,
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         onClick = onClick
     ) {
         Row(
@@ -410,7 +391,7 @@ fun SettingsHomeCard(
             NeoLeadingIconSquare(
                 icon = icon,
                 contentDescription = title,
-                size = 46.dp,
+                size = 44.dp,
                 iconSize = 22.dp,
                 tintColor = iconBgColor,
                 iconColor = iconTintColor
@@ -418,7 +399,7 @@ fun SettingsHomeCard(
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
                     text = title,
@@ -435,15 +416,15 @@ fun SettingsHomeCard(
             Icon(
                 imageVector = Icons.Default.ChevronRight,
                 contentDescription = "Open $title",
-                tint = colors.textPrimary,
-                modifier = Modifier.size(22.dp)
+                tint = colors.textSecondary,
+                modifier = Modifier.size(20.dp)
             )
         }
     }
 }
 
 /**
- * Neo-Brutalist Section Card with -2° rotated sticker pill header.
+ * Clean Material 3 Section Card with a tonal pill header.
  */
 @Composable
 fun SettingsSectionCard(
@@ -456,16 +437,15 @@ fun SettingsSectionCard(
         NeoStickerLabel(
             text = title,
             icon = icon,
-            rotationDegrees = -2f,
-            backgroundColor = colors.card,
-            textColor = colors.textPrimary,
-            modifier = Modifier.padding(start = 6.dp, bottom = 8.dp)
+            backgroundColor = colors.accentContainer,
+            textColor = colors.onAccentContainer,
+            modifier = Modifier.padding(start = 2.dp, bottom = 8.dp)
         )
         NeoCard(
             modifier = Modifier.fillMaxWidth(),
             cornerRadius = NeoDimens.CardRadius,
             backgroundColor = colors.card,
-            contentPadding = PaddingValues(18.dp),
+            contentPadding = PaddingValues(16.dp),
             content = content
         )
     }
@@ -483,7 +463,7 @@ fun SegmentButton(
         selected = isSelected,
         onClick = onClick,
         modifier = modifier,
-        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 9.dp)
     )
 }
 
@@ -499,7 +479,7 @@ fun ModernSwitchRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 10.dp),
+            .padding(vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -513,8 +493,8 @@ fun ModernSwitchRow(
             if (icon != null) {
                 NeoLeadingIconSquare(
                     icon = icon,
-                    tintColor = if (checked) colors.accent else colors.secondaryCard,
-                    iconColor = if (checked) colors.onAccent else colors.textPrimary
+                    tintColor = if (checked) colors.accentContainer else colors.secondaryCard,
+                    iconColor = if (checked) colors.onAccentContainer else colors.textPrimary
                 )
             }
             Column {
@@ -552,7 +532,7 @@ fun ModernSettingsLinkRow(
             .defaultMinSize(minHeight = 48.dp)
             .clip(RoundedCornerShape(12.dp))
             .clickable { onClick() }
-            .padding(vertical = 12.dp, horizontal = 2.dp),
+            .padding(vertical = 10.dp, horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -563,8 +543,8 @@ fun ModernSettingsLinkRow(
         ) {
             NeoLeadingIconSquare(
                 icon = icon,
-                tintColor = if (isDestructive) colors.error else colors.secondaryCard,
-                iconColor = if (isDestructive) NeoInkDark else colors.textPrimary
+                tintColor = if (isDestructive) colors.error.copy(alpha = 0.14f) else colors.secondaryCard,
+                iconColor = if (isDestructive) colors.error else colors.textPrimary
             )
             Column {
                 Text(
@@ -582,7 +562,7 @@ fun ModernSettingsLinkRow(
         Icon(
             imageVector = Icons.Default.ChevronRight,
             contentDescription = null,
-            tint = colors.textPrimary,
+            tint = colors.textSecondary,
             modifier = Modifier.size(20.dp)
         )
     }

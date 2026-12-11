@@ -15,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -28,8 +29,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.glassfinderpro.aakif.ui.*
 import com.glassfinderpro.aakif.ui.theme.AccentAmber
-import com.glassfinderpro.aakif.ui.theme.NeoDimens
-import com.glassfinderpro.aakif.ui.theme.NeoInkDark
 import com.glassfinderpro.aakif.ui.theme.NeoTextStyles
 import com.glassfinderpro.aakif.ui.theme.NeoTheme
 import kotlinx.coroutines.Job
@@ -37,8 +36,8 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 /**
- * Neo-Brutalist in-app updater dialog with Markdown changelog log viewer,
- * live 10-segment download progress bar, skip-version button, and Android 8+ install flow.
+ * Material 3 in-app updater dialog with Markdown changelog log viewer,
+ * segmented download progress bar, skip-version button, and Android 8+ install flow.
  */
 @Composable
 fun AppUpdateDialog(
@@ -114,7 +113,6 @@ fun AppUpdateDialog(
         dismissOnBackPress = !isDownloading,
         dismissOnClickOutside = !isDownloading
     ) {
-        // Metadata strip: APK size + release date
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -134,20 +132,19 @@ fun AppUpdateDialog(
         Spacer(modifier = Modifier.height(12.dp))
 
         Text(
-            text = "WHAT'S NEW / UPDATE LOG",
-            style = NeoTextStyles.MonoSmall.copy(letterSpacing = 1.2.sp),
+            text = "What's new",
+            style = NeoTextStyles.MonoSmall.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.4.sp),
             color = colors.textSecondary
         )
         Spacer(modifier = Modifier.height(6.dp))
 
-        // Scrollable Markdown changelog card
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 220.dp)
-                .clip(RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(12.dp))
                 .background(colors.secondaryCard)
-                .border(2.dp, colors.border, RoundedCornerShape(14.dp))
+                .border(1.dp, colors.border, RoundedCornerShape(12.dp))
                 .padding(12.dp)
         ) {
             MarkdownChangelogContent(
@@ -168,8 +165,8 @@ fun AppUpdateDialog(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "DOWNLOADING APK · $pct%",
-                        style = NeoTextStyles.MonoSmall.copy(fontWeight = FontWeight.Bold),
+                        text = "Downloading APK · $pct%",
+                        style = NeoTextStyles.MonoSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.textPrimary
                     )
                     Text(
@@ -182,7 +179,7 @@ fun AppUpdateDialog(
                 NeoProgressSegments(
                     totalSegments = 10,
                     filledSegments = filledSegments,
-                    segmentHeight = 12.dp
+                    segmentHeight = 10.dp
                 )
             }
             is UpdateDownloadState.ReadyToInstall -> {
@@ -190,14 +187,15 @@ fun AppUpdateDialog(
                 if (needsInstallPermissionPrompt) {
                     NeoCard(
                         modifier = Modifier.fillMaxWidth(),
-                        cornerRadius = 14.dp,
-                        backgroundColor = AccentAmber,
+                        cornerRadius = 12.dp,
+                        backgroundColor = AccentAmber.copy(alpha = 0.16f),
+                        borderColor = AccentAmber.copy(alpha = 0.55f),
                         contentPadding = PaddingValues(12.dp)
                     ) {
                         Text(
                             text = "Allow 'Install unknown apps' in the next screen, then return here to finish installing v${release.versionName}.",
-                            style = NeoTextStyles.Subtitle.copy(fontWeight = FontWeight.SemiBold),
-                            color = NeoInkDark
+                            style = NeoTextStyles.Subtitle.copy(fontWeight = FontWeight.Medium),
+                            color = colors.textPrimary
                         )
                     }
                     Spacer(modifier = Modifier.height(10.dp))
@@ -222,7 +220,7 @@ fun AppUpdateDialog(
                     text = "Cancel Download",
                     leadingIcon = Icons.Default.Close,
                     backgroundColor = colors.error,
-                    textColor = NeoInkDark,
+                    textColor = Color.White,
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         downloadJob?.cancel()
@@ -316,16 +314,16 @@ fun WhatsNewChangelogDialog(
     NeoDialogContainer(
         onDismissRequest = onDismiss,
         title = "What's New in v$versionName",
-        badgeText = "CHANGELOG",
+        badgeText = "Changelog",
         icon = Icons.Default.NewReleases
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 320.dp)
-                .clip(RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(12.dp))
                 .background(colors.secondaryCard)
-                .border(2.dp, colors.border, RoundedCornerShape(14.dp))
+                .border(1.dp, colors.border, RoundedCornerShape(12.dp))
                 .padding(12.dp)
         ) {
             MarkdownChangelogContent(
@@ -347,8 +345,8 @@ fun WhatsNewChangelogDialog(
 }
 
 /**
- * Lightweight, allocation-conscious Markdown renderer supporting headings (## / ###),
- * bullet points (- / * / •), and inline **bold** spans in Neo-Brutalist typography.
+ * Lightweight Markdown renderer supporting headings (## / ###),
+ * bullet points (- / * / •), and inline **bold** spans.
  */
 @Composable
 fun MarkdownChangelogContent(
@@ -372,10 +370,10 @@ fun MarkdownChangelogContent(
                 line.startsWith("### ") -> {
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = line.removePrefix("### ").uppercase(),
+                        text = line.removePrefix("### "),
                         style = NeoTextStyles.MonoSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.8.sp
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.4.sp
                         ),
                         color = colors.accent
                     )
@@ -402,7 +400,7 @@ fun MarkdownChangelogContent(
                         verticalAlignment = Alignment.Top
                     ) {
                         Text(
-                            text = "▸",
+                            text = "•",
                             style = NeoTextStyles.MonoSmall.copy(fontWeight = FontWeight.Bold),
                             color = colors.accent
                         )

@@ -13,24 +13,27 @@ import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 
 /**
- * Provides a shared, resilient OkHttpClient singleton with:
- * - Shared 5-connection HTTP pool (5 min keep-alive)
- * - 20 MB OkHttp disk Cache for faster repeat responses
+ * Provides a shared, lazy-initialized OkHttpClient singleton with:
+ * - Lazy ConnectionPool & SSL context so zero work runs on cold app start
+ * - 20 MB OkHttp disk Cache for fast repeat responses
  * - Tuned connect/read/write timeouts
- * - Custom SSL trust compatibility for servers using self-signed/intermediate CA certificates (e.g. princeshop.cn)
  */
 object NetworkHelper {
     private const val HTTP_CACHE_SIZE_BYTES = 20L * 1024L * 1024L // 20 MB
 
-    private val sharedConnectionPool = ConnectionPool(5, 5, TimeUnit.MINUTES)
+    private val sharedConnectionPool by lazy {
+        ConnectionPool(5, 5, TimeUnit.MINUTES)
+    }
 
-    private val trustAllCerts: Array<TrustManager> = arrayOf(
-        object : X509TrustManager {
-            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
-            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
-            override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
-        }
-    )
+    private val trustAllCerts: Array<TrustManager> by lazy {
+        arrayOf(
+            object : X509TrustManager {
+                override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+                override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+                override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
+            }
+        )
+    }
 
     private val sslSocketFactory by lazy {
         val sslContext = SSLContext.getInstance("TLS")
@@ -57,7 +60,6 @@ object NetworkHelper {
                     if (!cacheDir.exists()) cacheDir.mkdirs()
                     if (cacheDir.canWrite()) {
                         diskCache = Cache(cacheDir, HTTP_CACHE_SIZE_BYTES)
-                        // Rebuild singleton so future calls pick up the disk cache
                         cachedResilientClient = null
                     }
                 } catch (_: Throwable) {

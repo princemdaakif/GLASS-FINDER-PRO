@@ -13,8 +13,7 @@ val SpaceGroteskFontFamily = FontFamily(
     Font(R.font.space_grotesk, FontWeight.Medium),
     Font(R.font.space_grotesk, FontWeight.SemiBold),
     Font(R.font.space_grotesk, FontWeight.Bold),
-    Font(R.font.space_grotesk, FontWeight.ExtraBold),
-    Font(R.font.space_grotesk, FontWeight.Black)
+    Font(R.font.space_grotesk, FontWeight.ExtraBold)
 )
 
 val SpaceMonoFontFamily = FontFamily(
@@ -27,81 +26,81 @@ val SpaceMonoFontFamily = FontFamily(
 object NeoTextStyles {
     val ScreenTitle = TextStyle(
         fontFamily = SpaceGroteskFontFamily,
-        fontWeight = FontWeight.ExtraBold,
-        fontSize = 22.sp,
-        lineHeight = 28.sp,
-        letterSpacing = (-0.5).sp
+        fontWeight = FontWeight.Bold,
+        fontSize = 21.sp,
+        lineHeight = 27.sp,
+        letterSpacing = (-0.3).sp
     )
 
     val CardTitle = TextStyle(
         fontFamily = SpaceGroteskFontFamily,
-        fontWeight = FontWeight.Bold,
+        fontWeight = FontWeight.SemiBold,
         fontSize = 16.sp,
         lineHeight = 21.sp,
-        letterSpacing = (-0.2).sp
+        letterSpacing = (-0.15).sp
     )
 
     val RowTitle = TextStyle(
         fontFamily = SpaceGroteskFontFamily,
-        fontWeight = FontWeight.Bold,
+        fontWeight = FontWeight.SemiBold,
         fontSize = 14.5.sp,
         lineHeight = 19.sp
     )
 
     val Body = TextStyle(
         fontFamily = SpaceGroteskFontFamily,
-        fontWeight = FontWeight.Medium,
-        fontSize = 13.5.sp,
-        lineHeight = 19.sp
+        fontWeight = FontWeight.Normal,
+        fontSize = 14.sp,
+        lineHeight = 20.sp
     )
 
     val Subtitle = TextStyle(
         fontFamily = SpaceGroteskFontFamily,
         fontWeight = FontWeight.Normal,
-        fontSize = 12.sp,
-        lineHeight = 16.sp
+        fontSize = 12.5.sp,
+        lineHeight = 17.sp
     )
 
     val Button = TextStyle(
         fontFamily = SpaceGroteskFontFamily,
-        fontWeight = FontWeight.ExtraBold,
-        fontSize = 13.5.sp,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 14.sp,
         lineHeight = 18.sp,
-        letterSpacing = 1.sp
+        letterSpacing = 0.2.sp
     )
 
     val StickerLabel = TextStyle(
         fontFamily = SpaceMonoFontFamily,
-        fontWeight = FontWeight.Bold,
+        fontWeight = FontWeight.Medium,
         fontSize = 11.sp,
         lineHeight = 14.sp,
-        letterSpacing = 1.4.sp
+        letterSpacing = 0.6.sp
     )
 
     val MonoSmall = TextStyle(
         fontFamily = SpaceMonoFontFamily,
-        fontWeight = FontWeight.Bold,
-        fontSize = 10.5.sp,
-        lineHeight = 14.sp,
-        letterSpacing = 1.1.sp
+        fontWeight = FontWeight.Medium,
+        fontSize = 11.sp,
+        lineHeight = 15.sp,
+        letterSpacing = 0.4.sp
     )
 
     val MonoCode = TextStyle(
         fontFamily = SpaceMonoFontFamily,
-        fontWeight = FontWeight.Bold,
+        fontWeight = FontWeight.SemiBold,
         fontSize = 12.5.sp,
         lineHeight = 16.sp,
-        letterSpacing = 0.6.sp
+        letterSpacing = 0.3.sp
     )
 }
 
 val Typography = Typography(
     displayLarge = TextStyle(
         fontFamily = SpaceGroteskFontFamily,
-        fontWeight = FontWeight.Black,
-        fontSize = 32.sp,
-        lineHeight = 38.sp,
-        letterSpacing = (-0.5).sp
+        fontWeight = FontWeight.Bold,
+        fontSize = 30.sp,
+        lineHeight = 36.sp,
+        letterSpacing = (-0.4).sp
     ),
     headlineMedium = NeoTextStyles.ScreenTitle,
     titleLarge = NeoTextStyles.ScreenTitle,
@@ -109,7 +108,7 @@ val Typography = Typography(
     titleSmall = NeoTextStyles.RowTitle,
     bodyLarge = TextStyle(
         fontFamily = SpaceGroteskFontFamily,
-        fontWeight = FontWeight.Medium,
+        fontWeight = FontWeight.Normal,
         fontSize = 15.sp,
         lineHeight = 22.sp
     ),

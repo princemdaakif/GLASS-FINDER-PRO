@@ -31,6 +31,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.glassfinderpro.aakif.ui.*
 import com.glassfinderpro.aakif.ui.theme.*
 import kotlinx.coroutines.launch
@@ -51,28 +52,32 @@ fun AppearanceSettingsPage(
     val haptic = LocalHapticFeedback.current
     val colors = NeoTheme.colors
 
-    val currentThemeMode by themePreferences.themeMode.collectAsState(initial = "system")
-    val currentAccentColor by themePreferences.accentColor.collectAsState(initial = "coral")
-    val currentCardStyle by themePreferences.cardStyle.collectAsState(initial = "neo")
-    val currentCornerRadius by themePreferences.cornerRadius.collectAsState(initial = 24)
-    val currentFontSize by themePreferences.fontSize.collectAsState(initial = "medium")
-    val currentIsCompact by themePreferences.isCompact.collectAsState(initial = false)
+    val initialUiConfig = remember { themePreferences.getInitialUiConfig() }
+    val uiConfig by themePreferences.appUiConfigFlow.collectAsStateWithLifecycle(initialValue = initialUiConfig)
     val currentLanguage by themePreferences.language.collectAsState(initial = "en")
-    val hapticEnabled by themePreferences.hapticEnabled.collectAsState(initial = true)
+
+    val currentThemeMode = uiConfig.themeMode
+    val currentAccentColor = uiConfig.accentColor
+    val currentCardStyle = uiConfig.cardStyle
+    val currentCornerRadius = uiConfig.cornerRadiusDp
+    val currentFontSize = uiConfig.fontSize
+    val currentIsCompact = uiConfig.isCompact
+    val currentStylePreset = uiConfig.neoStylePreset
+    val currentHapticStrength = uiConfig.hapticStrength
+    val currentLayoutMode = uiConfig.catalogLayoutMode
 
     SettingsPageScaffold(
         title = "Appearance",
-        subtitle = "Theme, Accent & Display",
+        subtitle = "7 Themes, Accents & Layout",
         onBackClick = onBackClick,
         backButtonTestTag = "appearance_back_button"
     ) {
-        // Theme & Accent Card
         SettingsSectionCard(
-            title = "THEME & ACCENT",
+            title = "Theme & Palette",
             icon = Icons.Default.Palette
         ) {
             Text(
-                text = "LIVE PREVIEW",
+                text = "Live Preview",
                 style = NeoTextStyles.MonoSmall,
                 color = colors.textSecondary,
                 modifier = Modifier.padding(bottom = 8.dp)
@@ -91,7 +96,7 @@ fun AppearanceSettingsPage(
             Spacer(modifier = Modifier.height(14.dp))
 
             Text(
-                text = "THEME MODE",
+                text = "Theme Palette (7 Modes)",
                 style = NeoTextStyles.MonoSmall,
                 color = colors.textSecondary,
                 modifier = Modifier.padding(bottom = 10.dp)
@@ -109,7 +114,7 @@ fun AppearanceSettingsPage(
             Spacer(modifier = Modifier.height(14.dp))
 
             Text(
-                text = "ACCENT COLOR",
+                text = "Accent Color (10 Palettes)",
                 style = NeoTextStyles.MonoSmall,
                 color = colors.textSecondary,
                 modifier = Modifier.padding(bottom = 12.dp)
@@ -123,13 +128,12 @@ fun AppearanceSettingsPage(
             )
         }
 
-        // Layout, Typography & Language Card
         SettingsSectionCard(
-            title = "LAYOUT & DISPLAY",
-            icon = Icons.Default.Tune
+            title = "Surface & Catalog Layout",
+            icon = Icons.Default.Layers
         ) {
             Text(
-                text = "CARD RADIUS",
+                text = "Card Surface Style",
                 style = NeoTextStyles.MonoSmall,
                 color = colors.textSecondary,
                 modifier = Modifier.padding(bottom = 10.dp)
@@ -138,14 +142,17 @@ fun AppearanceSettingsPage(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                SegmentButton("20DP", currentCornerRadius <= 20, Modifier.weight(1f)) {
-                    coroutineScope.launch { themePreferences.setCornerRadius(20) }
-                }
-                SegmentButton("24DP", currentCornerRadius in 21..25, Modifier.weight(1f)) {
-                    coroutineScope.launch { themePreferences.setCornerRadius(24) }
-                }
-                SegmentButton("28DP", currentCornerRadius >= 26, Modifier.weight(1f)) {
-                    coroutineScope.launch { themePreferences.setCornerRadius(28) }
+                NeoStylePreset.entries.forEach { preset ->
+                    SegmentButton(
+                        label = preset.label,
+                        isSelected = currentStylePreset == preset,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        coroutineScope.launch {
+                            themePreferences.setNeoStylePreset(preset)
+                            showSnackbar("Surface style: ${preset.label}")
+                        }
+                    }
                 }
             }
 
@@ -154,7 +161,7 @@ fun AppearanceSettingsPage(
             Spacer(modifier = Modifier.height(14.dp))
 
             Text(
-                text = "FONT SIZE",
+                text = "Catalog View Mode",
                 style = NeoTextStyles.MonoSmall,
                 color = colors.textSecondary,
                 modifier = Modifier.padding(bottom = 10.dp)
@@ -163,13 +170,67 @@ fun AppearanceSettingsPage(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                SegmentButton("SMALL", currentFontSize == "small", Modifier.weight(1f)) {
+                CatalogLayoutMode.entries.forEach { mode ->
+                    SegmentButton(
+                        label = mode.label,
+                        isSelected = currentLayoutMode == mode,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        coroutineScope.launch {
+                            themePreferences.setCatalogLayoutMode(mode)
+                            showSnackbar("Catalog view: ${mode.label}")
+                        }
+                    }
+                }
+            }
+        }
+
+        SettingsSectionCard(
+            title = "Typography, Radius & Haptics",
+            icon = Icons.Default.Tune
+        ) {
+            Text(
+                text = "Card Corner Radius",
+                style = NeoTextStyles.MonoSmall,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(bottom = 10.dp)
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SegmentButton("8dp Sharp", currentCornerRadius <= 10, Modifier.weight(1f)) {
+                    coroutineScope.launch { themePreferences.setCornerRadius(8) }
+                }
+                SegmentButton("14dp Smooth", currentCornerRadius in 11..16, Modifier.weight(1f)) {
+                    coroutineScope.launch { themePreferences.setCornerRadius(14) }
+                }
+                SegmentButton("20dp Soft", currentCornerRadius >= 17, Modifier.weight(1f)) {
+                    coroutineScope.launch { themePreferences.setCornerRadius(20) }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+            NeoDivider()
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Text(
+                text = "Font Size",
+                style = NeoTextStyles.MonoSmall,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(bottom = 10.dp)
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SegmentButton("Small", currentFontSize == "small", Modifier.weight(1f)) {
                     coroutineScope.launch { themePreferences.setFontSize("small") }
                 }
-                SegmentButton("MEDIUM", currentFontSize == "medium", Modifier.weight(1f)) {
+                SegmentButton("Medium", currentFontSize == "medium", Modifier.weight(1f)) {
                     coroutineScope.launch { themePreferences.setFontSize("medium") }
                 }
-                SegmentButton("LARGE", currentFontSize == "large", Modifier.weight(1f)) {
+                SegmentButton("Large", currentFontSize == "large", Modifier.weight(1f)) {
                     coroutineScope.launch { themePreferences.setFontSize("large") }
                 }
             }
@@ -194,7 +255,7 @@ fun AppearanceSettingsPage(
             Spacer(modifier = Modifier.height(14.dp))
 
             Text(
-                text = "LANGUAGE",
+                text = "Haptic Feedback Strength",
                 style = NeoTextStyles.MonoSmall,
                 color = colors.textSecondary,
                 modifier = Modifier.padding(bottom = 10.dp)
@@ -203,7 +264,35 @@ fun AppearanceSettingsPage(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                SegmentButton("ENGLISH", currentLanguage == "en", Modifier.weight(1f)) {
+                HapticStrength.entries.forEach { strength ->
+                    SegmentButton(
+                        label = strength.label,
+                        isSelected = currentHapticStrength == strength,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        coroutineScope.launch {
+                            themePreferences.setHapticStrength(strength)
+                            showSnackbar("Haptics: ${strength.label}")
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+            NeoDivider()
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Text(
+                text = "Language",
+                style = NeoTextStyles.MonoSmall,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(bottom = 10.dp)
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SegmentButton("English", currentLanguage == "en", Modifier.weight(1f)) {
                     coroutineScope.launch {
                         themePreferences.setLanguage("en")
                         showSnackbar("Language set to English")
@@ -222,22 +311,6 @@ fun AppearanceSettingsPage(
                     }
                 }
             }
-
-            Spacer(modifier = Modifier.height(14.dp))
-            NeoDivider()
-
-            ModernSwitchRow(
-                title = "Haptic Feedback",
-                subtitle = "Tactile vibration on button taps and searches",
-                icon = Icons.Default.Vibration,
-                checked = hapticEnabled,
-                onCheckedChange = { enabled ->
-                    coroutineScope.launch {
-                        themePreferences.setHapticEnabled(enabled)
-                        showSnackbar(if (enabled) "Haptic feedback enabled" else "Haptic feedback disabled")
-                    }
-                }
-            )
         }
     }
 }
@@ -519,23 +592,143 @@ fun PerformanceAndDataSettingsPage(
     val colors = NeoTheme.colors
 
     val fastModeEnabled by themePreferences.fastMode.collectAsState(initial = true)
-    val smoothAnimationsEnabled by themePreferences.smoothAnimations.collectAsState(initial = true)
-    val reduceAnimationsEnabled by themePreferences.reduceAnimations.collectAsState(initial = false)
+    val motionProfile by themePreferences.motionProfile.collectAsStateWithLifecycle(initialValue = MotionProfile.ULTRA_SMOOTH)
+    val highRefreshRate by themePreferences.highRefreshRate.collectAsStateWithLifecycle(initialValue = true)
+    val imageLoadMode by themePreferences.imageLoadMode.collectAsStateWithLifecycle(initialValue = ImageLoadMode.AUTO_HD)
     val autoRefreshInterval by themePreferences.autoRefreshInterval.collectAsState(initial = "off")
     val updateOnWifiOnly by themePreferences.updateOnWifiOnly.collectAsState(initial = false)
     val lastUpdatedTime by themePreferences.lastUpdatedTime.collectAsState(initial = System.currentTimeMillis())
     val showOfflineIndicator by themePreferences.showOfflineIndicator.collectAsState(initial = true)
 
+    var breakdown by remember { mutableStateOf(StorageBreakdown()) }
+    fun reloadBreakdown() {
+        coroutineScope.launch {
+            breakdown = themePreferences.calculateStorageBreakdown()
+            onRefreshStorage()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        breakdown = themePreferences.calculateStorageBreakdown()
+    }
+
     SettingsPageScaffold(
         title = "Performance and Data",
-        subtitle = "Speed, Sync & Cache",
+        subtitle = "Smoothness, Speed & Cache",
         onBackClick = onBackClick,
         backButtonTestTag = "performance_data_back_button"
     ) {
+        // 1-Tap Turbo Speed Boost Preset
+        NeoCard(
+            modifier = Modifier.fillMaxWidth(),
+            cornerRadius = NeoDimens.CardRadius,
+            backgroundColor = colors.secondaryCard,
+            contentPadding = PaddingValues(16.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    NeoLeadingIconSquare(
+                        icon = Icons.Default.Bolt,
+                        tintColor = colors.accent,
+                        iconColor = colors.onAccent,
+                        size = 44.dp,
+                        iconSize = 22.dp
+                    )
+                    Column {
+                        Text(
+                            text = "1-Tap Turbo Speed Boost",
+                            style = NeoTextStyles.CardTitle,
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = "Snappy 120Hz motion + lightweight thumbs + cache trim",
+                            style = NeoTextStyles.Subtitle,
+                            color = colors.textSecondary
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            NeoPrimaryButton(
+                text = "Apply Turbo Speed Boost",
+                leadingIcon = Icons.Default.RocketLaunch,
+                showChevron = true,
+                onClick = {
+                    coroutineScope.launch {
+                        val freed = themePreferences.applyTurboSpeedBoost()
+                        reloadBreakdown()
+                        val mb = freed / (1024.0 * 1024.0)
+                        showSnackbar(String.format(Locale.US, "Turbo Boost active (freed %.1f MB) ✓", mb))
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
         SettingsSectionCard(
-            title = "PERFORMANCE",
+            title = "SMOOTHNESS & MOTION ENGINE",
             icon = Icons.Default.Speed
         ) {
+            Text(
+                text = "ANIMATION & MOTION PROFILE",
+                style = NeoTextStyles.MonoSmall,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(bottom = 10.dp)
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                MotionProfile.entries.forEach { profile ->
+                    SegmentButton(
+                        label = profile.label.uppercase(),
+                        isSelected = motionProfile == profile,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        coroutineScope.launch {
+                            themePreferences.setMotionProfile(profile)
+                            showSnackbar("Motion engine: ${profile.label}")
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = when (motionProfile) {
+                    MotionProfile.ULTRA_SMOOTH -> "Spring physics tuned for fluid 90Hz/120Hz interaction."
+                    MotionProfile.SNAPPY_FAST -> "Crisp 100ms fast tweens for instant counter speed."
+                    MotionProfile.ZERO_MOTION -> "Disables UI motion & list transitions for zero overhead."
+                },
+                style = NeoTextStyles.Subtitle,
+                color = colors.textSecondary
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+            NeoDivider()
+
+            ModernSwitchRow(
+                title = "High Refresh Rate (90Hz / 120Hz)",
+                subtitle = "Request maximum display refresh rate when supported",
+                icon = Icons.Default.DisplaySettings,
+                checked = highRefreshRate,
+                onCheckedChange = { enabled ->
+                    coroutineScope.launch {
+                        themePreferences.setHighRefreshRate(enabled)
+                        showSnackbar(if (enabled) "High refresh rate enabled" else "System default refresh rate")
+                    }
+                }
+            )
+
+            NeoDivider()
+
             ModernSwitchRow(
                 title = "Fast Mode",
                 subtitle = "Aggressive local caching & background refresh",
@@ -550,32 +743,31 @@ fun PerformanceAndDataSettingsPage(
             )
 
             NeoDivider()
+            Spacer(modifier = Modifier.height(14.dp))
 
-            ModernSwitchRow(
-                title = "Smooth Animations",
-                subtitle = "Fluid transitions between server tabs",
-                icon = Icons.Default.Animation,
-                checked = smoothAnimationsEnabled,
-                onCheckedChange = { enabled ->
-                    coroutineScope.launch {
-                        themePreferences.setSmoothAnimations(enabled)
+            Text(
+                text = "IMAGE & DATA SAVER MODE",
+                style = NeoTextStyles.MonoSmall,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(bottom = 10.dp)
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ImageLoadMode.entries.forEach { mode ->
+                    SegmentButton(
+                        label = mode.label.uppercase(),
+                        isSelected = imageLoadMode == mode,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        coroutineScope.launch {
+                            themePreferences.setImageLoadMode(mode)
+                            showSnackbar("Image mode: ${mode.label}")
+                        }
                     }
                 }
-            )
-
-            NeoDivider()
-
-            ModernSwitchRow(
-                title = "Reduce Animations",
-                subtitle = "Minimize motion for ultra-fast response",
-                icon = Icons.Default.MotionPhotosOff,
-                checked = reduceAnimationsEnabled,
-                onCheckedChange = { enabled ->
-                    coroutineScope.launch {
-                        themePreferences.setReduceAnimations(enabled)
-                    }
-                }
-            )
+            }
         }
 
         SettingsSectionCard(
@@ -643,48 +835,47 @@ fun PerformanceAndDataSettingsPage(
         }
 
         SettingsSectionCard(
-            title = "CACHE & STORAGE",
+            title = "LIVE CACHE & STORAGE BREAKDOWN",
             icon = Icons.Default.Storage
         ) {
+            StorageBreakdownRow("Catalog HTTP Cache", breakdown.httpCacheBytes)
+            Spacer(modifier = Modifier.height(6.dp))
+            StorageBreakdownRow("Image Cache (Coil)", breakdown.imageCacheBytes)
+            Spacer(modifier = Modifier.height(6.dp))
+            StorageBreakdownRow("Search History Database", breakdown.searchDbBytes)
+            Spacer(modifier = Modifier.height(6.dp))
+            StorageBreakdownRow("Offline AI ONNX Models", breakdown.aiModelsBytes)
+
+            Spacer(modifier = Modifier.height(10.dp))
+            NeoDivider()
+            Spacer(modifier = Modifier.height(10.dp))
+
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 8.dp),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    NeoLeadingIconSquare(
-                        icon = Icons.Default.Storage,
-                        tintColor = colors.secondaryCard,
-                        iconColor = colors.textPrimary
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Total App Storage",
+                        style = NeoTextStyles.RowTitle,
+                        color = colors.textPrimary
                     )
-                    Column {
-                        Text(
-                            text = "Storage Used",
-                            style = NeoTextStyles.RowTitle,
-                            color = colors.textPrimary
-                        )
-                        Text(
-                            text = "$storageDisplaySize cache & DB",
-                            style = NeoTextStyles.Subtitle,
-                            color = colors.textSecondary
-                        )
-                    }
+                    Text(
+                        text = "${formatBytesHuman(breakdown.totalBytes)} ($storageDisplaySize cache & data)",
+                        style = NeoTextStyles.Subtitle,
+                        color = colors.textSecondary
+                    )
                 }
 
                 NeoSecondaryButton(
-                    text = "Clear",
+                    text = "Clear Cache",
                     onClick = {
                         coroutineScope.launch {
                             val freed = themePreferences.clearCache()
-                            onRefreshStorage()
+                            reloadBreakdown()
                             val mb = freed / (1024.0 * 1024.0)
-                            showSnackbar(String.format(Locale.US, "Cleared %.1f MB cache", mb))
+                            showSnackbar(String.format(Locale.US, "Cleared %.1f MB cache ✓", mb))
                         }
                     },
                     backgroundColor = colors.secondaryCard,
@@ -692,6 +883,7 @@ fun PerformanceAndDataSettingsPage(
                 )
             }
 
+            Spacer(modifier = Modifier.height(10.dp))
             NeoDivider()
 
             val dateStr = remember(lastUpdatedTime) {
@@ -744,12 +936,40 @@ fun PerformanceAndDataSettingsPage(
             }
         }
 
-        // AI Model management card (MI-GAN on-device ONNX model)
         AiModelSettingsCard(
-            onRefreshStorage = onRefreshStorage,
+            onRefreshStorage = { reloadBreakdown() },
             showSnackbar = showSnackbar
         )
     }
+}
+
+@Composable
+private fun StorageBreakdownRow(label: String, bytes: Long) {
+    val colors = NeoTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = NeoTextStyles.Subtitle,
+            color = colors.textSecondary
+        )
+        Text(
+            text = formatBytesHuman(bytes),
+            style = NeoTextStyles.MonoSmall.copy(fontSize = 11.sp),
+            color = colors.textPrimary
+        )
+    }
+}
+
+private fun formatBytesHuman(bytes: Long): String {
+    if (bytes <= 0L) return "0 KB"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return String.format(Locale.US, "%.0f KB", kb.coerceAtLeast(1.0))
+    val mb = kb / 1024.0
+    return String.format(Locale.US, "%.1f MB", mb)
 }
 
 @Composable

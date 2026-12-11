@@ -1,88 +1,111 @@
 package com.glassfinderpro.aakif.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ViewList
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.glassfinderpro.aakif.PinnedGlassItem
+import com.glassfinderpro.aakif.ui.theme.CatalogLayoutMode
 import com.glassfinderpro.aakif.ui.theme.NeoDimens
-import com.glassfinderpro.aakif.ui.theme.NeoInkDark
 import com.glassfinderpro.aakif.ui.theme.NeoTextStyles
 import com.glassfinderpro.aakif.ui.theme.NeoTheme
+import com.glassfinderpro.aakif.ui.theme.performConfiguredHaptic
+
+fun highlightModelText(
+    text: String,
+    query: String,
+    highlightBg: Color,
+    highlightFg: Color
+): AnnotatedString {
+    val trimmed = query.trim()
+    if (trimmed.isEmpty()) return AnnotatedString(text)
+    val startIdx = text.indexOf(trimmed, ignoreCase = true)
+    if (startIdx >= 0) {
+        return buildAnnotatedString {
+            append(text.substring(0, startIdx))
+            withStyle(
+                SpanStyle(
+                    background = highlightBg,
+                    color = highlightFg,
+                    fontWeight = FontWeight.Bold
+                )
+            ) {
+                append(text.substring(startIdx, startIdx + trimmed.length))
+            }
+            append(text.substring(startIdx + trimmed.length))
+        }
+    }
+    return AnnotatedString(text)
+}
 
 /**
- * Neo-Brutalist vector illustration of a tempered glass sheet + magnifying glass.
- * Adapts to Light/Dark theme and uses the active accent color.
+ * Clean Material 3 layered vector illustration of a tempered glass sheet + magnifying glass.
  */
 @Composable
 fun NeoGlassMagnifierIllustration(
-    modifier: Modifier = Modifier.size(88.dp)
+    modifier: Modifier = Modifier.size(80.dp)
 ) {
     val colors = NeoTheme.colors
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
-        val strokeW = (w * 0.045f).coerceAtLeast(2.dp.toPx())
+        if (w <= 0f || h <= 0f) return@Canvas
+        val strokeW = (w * 0.032f).coerceAtLeast(1.5.dp.toPx())
 
-        val glassLeft = w * 0.16f
-        val glassTop = h * 0.08f
-        val glassW = w * 0.48f
-        val glassH = h * 0.72f
-        val corner = w * 0.10f
-        val shadowDx = w * 0.045f
-        val shadowDy = h * 0.055f
+        val glassLeft = w * 0.18f
+        val glassTop = h * 0.10f
+        val glassW = w * 0.46f
+        val glassH = h * 0.70f
+        val corner = w * 0.11f
 
-        // Glass hard shadow
         drawRoundRect(
-            color = colors.shadow,
-            topLeft = Offset(glassLeft + shadowDx, glassTop + shadowDy),
-            size = Size(glassW, glassH),
-            cornerRadius = CornerRadius(corner, corner)
-        )
-
-        // Glass body (accent fill)
-        drawRoundRect(
-            color = colors.accent,
+            color = colors.accent.copy(alpha = 0.16f),
             topLeft = Offset(glassLeft, glassTop),
             size = Size(glassW, glassH),
             cornerRadius = CornerRadius(corner, corner)
         )
 
-        // Clipped diagonal glare stripes
         val glassClipPath = Path().apply {
             addRoundRect(
                 androidx.compose.ui.geometry.RoundRect(
@@ -93,338 +116,370 @@ fun NeoGlassMagnifierIllustration(
         }
         clipPath(glassClipPath) {
             drawLine(
-                color = Color(0xFFFDF8E3).copy(alpha = 0.85f),
-                start = Offset(glassLeft - w * 0.06f, glassTop + glassH * 0.72f),
-                end = Offset(glassLeft + glassW * 0.76f, glassTop - h * 0.06f),
-                strokeWidth = w * 0.085f
-            )
-            drawLine(
-                color = Color(0xFFFDF8E3).copy(alpha = 0.85f),
-                start = Offset(glassLeft + glassW * 0.16f, glassTop + glassH * 0.98f),
-                end = Offset(glassLeft + glassW * 1.05f, glassTop + glassH * 0.10f),
-                strokeWidth = w * 0.04f
+                color = colors.accent.copy(alpha = 0.25f),
+                start = Offset(glassLeft - w * 0.05f, glassTop + glassH * 0.72f),
+                end = Offset(glassLeft + glassW * 0.78f, glassTop - h * 0.05f),
+                strokeWidth = w * 0.09f
             )
         }
 
-        // Glass thick border
         drawRoundRect(
-            color = colors.border,
+            color = colors.accent,
             topLeft = Offset(glassLeft, glassTop),
             size = Size(glassW, glassH),
             cornerRadius = CornerRadius(corner, corner),
             style = Stroke(width = strokeW)
         )
 
-        // Top camera notch pill
-        val notchW = glassW * 0.28f
-        val notchH = h * 0.038f
+        val notchW = glassW * 0.26f
+        val notchH = h * 0.032f
         drawRoundRect(
-            color = NeoInkDark,
+            color = colors.accent.copy(alpha = 0.7f),
             topLeft = Offset(glassLeft + (glassW - notchW) / 2f, glassTop + h * 0.07f),
             size = Size(notchW, notchH),
             cornerRadius = CornerRadius(notchH / 2f, notchH / 2f)
         )
 
-        // Magnifier geometry
         val lensCenter = Offset(w * 0.66f, h * 0.63f)
-        val lensRadius = w * 0.19f
+        val lensRadius = w * 0.18f
         val handleStart = Offset(lensCenter.x + lensRadius * 0.68f, lensCenter.y + lensRadius * 0.68f)
-        val handleEnd = Offset(w * 0.90f, h * 0.88f)
+        val handleEnd = Offset(w * 0.89f, h * 0.87f)
 
-        // Magnifier shadow
-        drawLine(
-            color = colors.shadow,
-            start = handleStart + Offset(shadowDx * 0.7f, shadowDy * 0.7f),
-            end = handleEnd + Offset(shadowDx * 0.7f, shadowDy * 0.7f),
-            strokeWidth = w * 0.11f,
-            cap = StrokeCap.Round
-        )
-        drawCircle(
-            color = colors.shadow,
-            radius = lensRadius,
-            center = lensCenter + Offset(shadowDx * 0.7f, shadowDy * 0.7f)
-        )
-
-        // Magnifier handle outer border + accent core
-        drawLine(
-            color = colors.border,
-            start = handleStart,
-            end = handleEnd,
-            strokeWidth = w * 0.11f,
-            cap = StrokeCap.Round
-        )
         drawLine(
             color = colors.accent,
             start = handleStart,
             end = handleEnd,
-            strokeWidth = w * 0.055f,
+            strokeWidth = w * 0.075f,
             cap = StrokeCap.Round
         )
 
-        // Magnifier lens fill + border
         drawCircle(
             color = colors.card,
             radius = lensRadius,
             center = lensCenter
         )
         drawCircle(
-            color = colors.border,
+            color = colors.accent,
             radius = lensRadius,
             center = lensCenter,
             style = Stroke(width = strokeW)
         )
 
-        // Curved accent highlight arc inside lens
         val arcInset = lensRadius * 0.44f
         drawArc(
-            color = colors.accent,
+            color = colors.accent.copy(alpha = 0.75f),
             startAngle = 200f,
             sweepAngle = 62f,
             useCenter = false,
             topLeft = Offset(lensCenter.x - lensRadius + arcInset, lensCenter.y - lensRadius + arcInset),
             size = Size((lensRadius - arcInset) * 2f, (lensRadius - arcInset) * 2f),
-            style = Stroke(width = w * 0.036f, cap = StrokeCap.Round)
+            style = Stroke(width = w * 0.032f, cap = StrokeCap.Round)
         )
     }
 }
 
-/**
- * Compact Neo-Brutalist tempered glass icon used as fallback inside 64dp product thumbnails
- * when no product image URL is provided.
- */
 @Composable
 fun NeoGlassFallbackIcon(
-    modifier: Modifier = Modifier.size(34.dp)
+    modifier: Modifier = Modifier.size(32.dp)
 ) {
     val colors = NeoTheme.colors
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
+        if (w <= 0f || h <= 0f) return@Canvas
         val padX = w * 0.18f
-        val padY = h * 0.08f
+        val padY = h * 0.09f
         val glassW = w - padX * 2f
         val glassH = h - padY * 2f
         val corner = w * 0.16f
-        val strokeW = 2.dp.toPx()
+        val strokeW = 1.5.dp.toPx()
 
         drawRoundRect(
-            color = colors.accent.copy(alpha = 0.25f),
+            color = colors.accent.copy(alpha = 0.14f),
             topLeft = Offset(padX, padY),
             size = Size(glassW, glassH),
             cornerRadius = CornerRadius(corner, corner)
         )
 
-        val clip = Path().apply {
-            addRoundRect(
-                androidx.compose.ui.geometry.RoundRect(
-                    rect = Rect(padX, padY, padX + glassW, padY + glassH),
-                    cornerRadius = CornerRadius(corner, corner)
-                )
-            )
-        }
-        clipPath(clip) {
-            drawLine(
-                color = colors.accent.copy(alpha = 0.7f),
-                start = Offset(padX - w * 0.05f, padY + glassH * 0.68f),
-                end = Offset(padX + glassW * 0.85f, padY - h * 0.05f),
-                strokeWidth = w * 0.13f
-            )
-        }
-
         drawRoundRect(
-            color = colors.border,
+            color = colors.accent.copy(alpha = 0.7f),
             topLeft = Offset(padX, padY),
             size = Size(glassW, glassH),
             cornerRadius = CornerRadius(corner, corner),
             style = Stroke(width = strokeW)
         )
 
-        // Top speaker notch
         drawLine(
-            color = colors.border,
-            start = Offset(w * 0.40f, padY + h * 0.11f),
-            end = Offset(w * 0.60f, padY + h * 0.11f),
-            strokeWidth = 2.dp.toPx(),
+            color = colors.accent.copy(alpha = 0.7f),
+            start = Offset(w * 0.40f, padY + h * 0.12f),
+            end = Offset(w * 0.60f, padY + h * 0.12f),
+            strokeWidth = 1.5.dp.toPx(),
             cap = StrokeCap.Round
         )
     }
 }
 
 /**
- * Dashed-border Neo-Brutalist chip used for QUICK TRY prompts and "+N MORE" overflow badges.
+ * Clean Material 3 tonal assist chip used for Quick Try prompts & overflow badges.
  */
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun NeoDashedChip(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 12.dp,
+    cornerRadius: Dp = 10.dp,
     backgroundColor: Color = NeoTheme.colors.secondaryCard,
     textColor: Color = NeoTheme.colors.textPrimary,
     borderColor: Color = NeoTheme.colors.border,
-    contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 7.dp)
+    contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
 ) {
+    val uiConfig = NeoTheme.uiConfig
+    val view = LocalView.current
     val shape = RoundedCornerShape(cornerRadius)
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
 
-    Box(
-        modifier = modifier
-            .defaultMinSize(minHeight = 34.dp)
-            .graphicsLayer {
-                if (isPressed) {
-                    translationX = 2.dp.toPx()
-                    translationY = 2.dp.toPx()
-                }
-            }
-            .clip(shape)
-            .background(if (isPressed) NeoTheme.colors.accent else backgroundColor)
-            .drawBehind {
-                val strokePx = 2.dp.toPx()
-                val cr = cornerRadius.toPx()
-                val inset = strokePx / 2f
-                drawRoundRect(
-                    color = borderColor,
-                    topLeft = Offset(inset, inset),
-                    size = Size(size.width - strokePx, size.height - strokePx),
-                    cornerRadius = CornerRadius(cr, cr),
-                    style = Stroke(
-                        width = strokePx,
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
-                    )
-                )
-            }
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Button,
-                onClick = onClick
-            )
-            .padding(contentPadding),
-        contentAlignment = Alignment.Center
+    Surface(
+        onClick = {
+            performConfiguredHaptic(view, uiConfig.hapticStrength)
+            onClick()
+        },
+        modifier = modifier.defaultMinSize(minHeight = 36.dp),
+        shape = shape,
+        color = backgroundColor,
+        contentColor = textColor,
+        border = BorderStroke(1.dp, borderColor.copy(alpha = 0.75f))
     ) {
-        Text(
-            text = label,
-            style = NeoTextStyles.MonoSmall.copy(
-                fontSize = 11.sp,
-                letterSpacing = 0.6.sp,
-                fontWeight = FontWeight.Bold
-            ),
-            color = if (isPressed) NeoTheme.colors.onAccent else textColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        Box(
+            modifier = Modifier.padding(contentPadding),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                style = NeoTextStyles.MonoSmall.copy(
+                    fontSize = 11.5.sp,
+                    letterSpacing = 0.2.sp,
+                    fontWeight = FontWeight.Medium
+                ),
+                color = textColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
 /**
- * Home empty/idle state card matching the Neo-Brutalist mockup:
- * - Glass-and-magnifier illustration
- * - Rotated (-2°) "MEIBO · READY" or "NE-MINUTE · READY" sticker
- * - Headline "Find the right glass in seconds"
- * - Subtitle "Type a phone model or pick a brand chip. Tap the camera to scan a model name."
- * - "QUICK TRY" row of dashed-border chips (V70Elite, X300, Narzo 60, A54)
+ * Clean Material 3 Ready Card with optional Pinned Glasses recall and Quick-Try prompts.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun NeoHomeReadyCard(
     readyStickerText: String,
     onQuickTryClick: (String) -> Unit,
+    pinnedItems: List<PinnedGlassItem> = emptyList(),
+    onPinnedClick: (PinnedGlassItem) -> Unit = {},
+    onCopyPinnedClick: (PinnedGlassItem) -> Unit = {},
+    onUnpinClick: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = NeoTheme.colors
-    val quickTryModels = remember { listOf("V70Elite", "X300", "Narzo 60", "A54") }
+    val quickTryModels = remember { listOf("V70Elite", "X300", "Narzo 60", "A54", "Vivo T2 Pro 5G", "Redmi Note 13") }
 
-    NeoCard(
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp),
-        cornerRadius = NeoDimens.CardRadius,
-        backgroundColor = colors.card,
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 22.dp)
+            .padding(vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            NeoGlassMagnifierIllustration(
-                modifier = Modifier.size(92.dp)
-            )
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            NeoStickerLabel(
-                text = readyStickerText,
-                rotationDegrees = -2f,
-                backgroundColor = colors.accent,
-                textColor = colors.onAccent
-            )
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            Text(
-                text = "Find the right glass in seconds",
-                style = NeoTextStyles.ScreenTitle.copy(fontSize = 20.sp, lineHeight = 26.sp),
-                color = colors.textPrimary,
-                textAlign = TextAlign.Center
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Text(
-                text = "Type a phone model or pick a brand chip. Tap the camera to scan a model name.",
-                style = NeoTextStyles.Subtitle.copy(fontSize = 13.sp, lineHeight = 19.sp),
-                color = colors.textSecondary,
-                textAlign = TextAlign.Center
-            )
-
-            Spacer(modifier = Modifier.height(18.dp))
-            NeoDivider()
-            Spacer(modifier = Modifier.height(14.dp))
-
-            Text(
-                text = "QUICK TRY",
-                style = NeoTextStyles.MonoSmall.copy(letterSpacing = 1.4.sp),
-                color = colors.textSecondary
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+        if (pinnedItems.isNotEmpty()) {
+            NeoCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("pinned_glasses_card"),
+                cornerRadius = NeoDimens.CardRadius,
+                backgroundColor = colors.card,
+                contentPadding = PaddingValues(16.dp)
             ) {
-                quickTryModels.forEach { sample ->
-                    NeoDashedChip(
-                        label = sample,
-                        onClick = { onQuickTryClick(sample) },
-                        modifier = Modifier.testTag("quick_try_${sample.lowercase().replace(" ", "_")}")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    NeoStickerLabel(
+                        text = "Pinned Glasses (${pinnedItems.size})",
+                        icon = Icons.Default.Bookmark,
+                        backgroundColor = colors.accentContainer,
+                        textColor = colors.onAccentContainer
                     )
+                    Text(
+                        text = "Tap to search",
+                        style = NeoTextStyles.Subtitle.copy(fontSize = 11.sp),
+                        color = colors.textSecondary
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    pinnedItems.take(5).forEach { pinned ->
+                        PinnedGlassMiniRow(
+                            pinned = pinned,
+                            onSearchClick = { onPinnedClick(pinned) },
+                            onCopyClick = { onCopyPinnedClick(pinned) },
+                            onRemoveClick = { onUnpinClick(pinned.id) }
+                        )
+                    }
+                }
+            }
+        }
+
+        NeoCard(
+            modifier = Modifier.fillMaxWidth(),
+            cornerRadius = NeoDimens.CardRadius,
+            backgroundColor = colors.card,
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 22.dp)
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                NeoGlassMagnifierIllustration(
+                    modifier = Modifier.size(78.dp)
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                NeoStickerLabel(
+                    text = readyStickerText,
+                    backgroundColor = colors.accentContainer,
+                    textColor = colors.onAccentContainer
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Text(
+                    text = "Find the right glass in seconds",
+                    style = NeoTextStyles.ScreenTitle.copy(fontSize = 19.sp, lineHeight = 25.sp),
+                    color = colors.textPrimary,
+                    textAlign = TextAlign.Center
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Text(
+                    text = "Type any phone model, use voice search, or scan an IMEI/photo. Twin & 5G variants match automatically.",
+                    style = NeoTextStyles.Subtitle.copy(fontSize = 13.sp, lineHeight = 19.sp),
+                    color = colors.textSecondary,
+                    textAlign = TextAlign.Center
+                )
+
+                Spacer(modifier = Modifier.height(16.dp))
+                NeoDivider()
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Text(
+                    text = "Popular searches",
+                    style = NeoTextStyles.MonoSmall.copy(letterSpacing = 0.5.sp),
+                    color = colors.textSecondary
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    quickTryModels.forEach { sample ->
+                        NeoDashedChip(
+                            label = sample,
+                            onClick = { onQuickTryClick(sample) },
+                            modifier = Modifier.testTag("quick_try_${sample.lowercase().replace(" ", "_")}")
+                        )
+                    }
                 }
             }
         }
     }
 }
 
-/**
- * Results summary header row:
- * - Left: rotated (-2°) sticker showing "N RESULTS"
- * - Right: compact 34dp-high accent "SHARE ALL" button with share icon, border, hard shadow & press offset
- */
+@Composable
+private fun PinnedGlassMiniRow(
+    pinned: PinnedGlassItem,
+    onSearchClick: () -> Unit,
+    onCopyClick: () -> Unit,
+    onRemoveClick: () -> Unit
+) {
+    val colors = NeoTheme.colors
+    val shape = RoundedCornerShape(12.dp)
+    Surface(
+        onClick = onSearchClick,
+        shape = shape,
+        color = colors.secondaryCard,
+        border = BorderStroke(1.dp, colors.border.copy(alpha = 0.7f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Bookmark,
+                contentDescription = null,
+                tint = colors.accent,
+                modifier = Modifier.size(18.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = pinned.title,
+                    style = NeoTextStyles.RowTitle.copy(fontSize = 13.5.sp),
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (pinned.models.isNotEmpty()) pinned.models.take(3).joinToString(", ") else pinned.subtitle,
+                    style = NeoTextStyles.MonoSmall.copy(fontSize = 11.sp),
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            NeoIconButton(
+                icon = Icons.Default.ContentCopy,
+                contentDescription = "Copy pinned models",
+                onClick = onCopyClick,
+                size = 32.dp,
+                iconSize = 15.dp,
+                backgroundColor = colors.card,
+                cornerRadius = 8.dp
+            )
+            NeoIconButton(
+                icon = Icons.Default.Close,
+                contentDescription = "Remove pin",
+                onClick = onRemoveClick,
+                size = 32.dp,
+                iconSize = 15.dp,
+                backgroundColor = colors.card,
+                iconTint = colors.textSecondary,
+                cornerRadius = 16.dp
+            )
+        }
+    }
+}
+
 @Composable
 fun NeoResultsSummaryBar(
     resultCount: Int,
     onShareAllClick: () -> Unit,
+    layoutMode: CatalogLayoutMode = NeoTheme.uiConfig.catalogLayoutMode,
+    onCycleLayoutMode: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = NeoTheme.colors
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val buttonRadius = 12.dp
-    val shape = RoundedCornerShape(buttonRadius)
-    val shadowX = 2.5.dp
-    val shadowY = 3.dp
+    val uiConfig = NeoTheme.uiConfig
+    val view = LocalView.current
 
     Row(
         modifier = modifier
@@ -434,66 +489,68 @@ fun NeoResultsSummaryBar(
         verticalAlignment = Alignment.CenterVertically
     ) {
         NeoStickerLabel(
-            text = if (resultCount == 1) "1 RESULT" else "$resultCount RESULTS",
-            rotationDegrees = -2f,
-            backgroundColor = colors.card,
+            text = if (resultCount == 1) "1 result" else "$resultCount results",
+            backgroundColor = colors.secondaryCard,
             textColor = colors.textPrimary
         )
 
-        Box(
-            modifier = Modifier
-                .padding(end = shadowX, bottom = shadowY)
-                .height(34.dp)
-                .neoHardShadow(
-                    cornerRadius = buttonRadius,
-                    shadowColor = colors.shadow,
-                    offsetX = shadowX,
-                    offsetY = shadowY,
-                    visible = !isPressed
-                )
-                .graphicsLayer {
-                    if (isPressed) {
-                        translationX = shadowX.toPx()
-                        translationY = shadowY.toPx()
-                    }
-                }
-                .clip(shape)
-                .background(colors.accent)
-                .border(NeoDimens.BorderWidth, colors.border, shape)
-                .clickable(
-                    interactionSource = interactionSource,
-                    indication = null,
-                    role = Role.Button,
-                    onClick = onShareAllClick
-                )
-                .padding(horizontal = 12.dp)
-                .testTag("share_all_compact_button"),
-            contentAlignment = Alignment.Center
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            if (onCycleLayoutMode != null) {
+                val modeIcon = when (layoutMode) {
+                    CatalogLayoutMode.LIST -> Icons.AutoMirrored.Filled.ViewList
+                    CatalogLayoutMode.COMPACT -> Icons.Default.ViewAgenda
+                    CatalogLayoutMode.GRID_2_COL -> Icons.Default.GridView
+                }
+                NeoIconButton(
+                    icon = modeIcon,
+                    contentDescription = "Switch view (${layoutMode.label})",
+                    onClick = onCycleLayoutMode,
+                    size = 36.dp,
+                    iconSize = 18.dp,
+                    backgroundColor = colors.secondaryCard,
+                    cornerRadius = 10.dp,
+                    modifier = Modifier.testTag("layout_switcher_button")
+                )
+            }
+
+            Surface(
+                onClick = {
+                    performConfiguredHaptic(view, uiConfig.hapticStrength)
+                    onShareAllClick()
+                },
+                shape = RoundedCornerShape(10.dp),
+                color = colors.accent,
+                contentColor = colors.onAccent,
+                modifier = Modifier
+                    .height(36.dp)
+                    .testTag("share_all_compact_button")
             ) {
-                Icon(
-                    imageVector = Icons.Default.Share,
-                    contentDescription = "Share all results",
-                    tint = colors.onAccent,
-                    modifier = Modifier.size(14.dp)
-                )
-                Text(
-                    text = "SHARE ALL",
-                    style = NeoTextStyles.Button.copy(fontSize = 11.5.sp, letterSpacing = 0.8.sp),
-                    color = colors.onAccent,
-                    maxLines = 1
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Share,
+                        contentDescription = "Share all results",
+                        tint = colors.onAccent,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "Share all",
+                        style = NeoTextStyles.Button.copy(fontSize = 12.sp),
+                        color = colors.onAccent,
+                        maxLines = 1
+                    )
+                }
             }
         }
     }
 }
 
-/**
- * Compact labeled action button (e.g., neutral COPY / accent SHARE) for result card sections.
- */
 @Composable
 fun NeoCardActionButton(
     label: String,
@@ -504,65 +561,47 @@ fun NeoCardActionButton(
     contentColor: Color = NeoTheme.colors.textPrimary
 ) {
     val colors = NeoTheme.colors
-    val radius = 10.dp
-    val shape = RoundedCornerShape(radius)
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val shadowX = 2.dp
-    val shadowY = 2.5.dp
+    val uiConfig = NeoTheme.uiConfig
+    val view = LocalView.current
+    val shape = RoundedCornerShape(9.dp)
+    val needsBorder = backgroundColor == colors.card || backgroundColor == colors.secondaryCard
 
-    Box(
-        modifier = modifier
-            .padding(end = shadowX, bottom = shadowY)
-            .height(32.dp)
-            .neoHardShadow(
-                cornerRadius = radius,
-                shadowColor = colors.shadow,
-                offsetX = shadowX,
-                offsetY = shadowY,
-                visible = !isPressed
-            )
-            .graphicsLayer {
-                if (isPressed) {
-                    translationX = shadowX.toPx()
-                    translationY = shadowY.toPx()
-                }
-            }
-            .clip(shape)
-            .background(backgroundColor)
-            .border(2.dp, colors.border, shape)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Button,
-                onClick = onClick
-            )
-            .padding(horizontal = 10.dp),
-        contentAlignment = Alignment.Center
+    Surface(
+        onClick = {
+            performConfiguredHaptic(view, uiConfig.hapticStrength)
+            onClick()
+        },
+        modifier = modifier.height(34.dp),
+        shape = shape,
+        color = backgroundColor,
+        contentColor = contentColor,
+        border = if (needsBorder) BorderStroke(1.dp, colors.border.copy(alpha = 0.8f)) else null
     ) {
         Row(
+            modifier = Modifier.padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.Center
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = label,
+                contentDescription = label.ifEmpty { "Action" },
                 tint = contentColor,
-                modifier = Modifier.size(13.dp)
+                modifier = Modifier.size(14.dp)
             )
-            Text(
-                text = label.uppercase(),
-                style = NeoTextStyles.Button.copy(fontSize = 11.sp, letterSpacing = 0.7.sp),
-                color = contentColor,
-                maxLines = 1
-            )
+            if (label.isNotEmpty()) {
+                Spacer(modifier = Modifier.width(5.dp))
+                Text(
+                    text = label,
+                    style = NeoTextStyles.Button.copy(fontSize = 11.5.sp, letterSpacing = 0.2.sp),
+                    color = contentColor,
+                    maxLines = 1
+                )
+            }
         }
     }
 }
 
-/**
- * Flat, unrotated (0°) Neo-Brutalist tag pill used inside result cards.
- */
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun NeoFlatTag(
     text: String,
@@ -571,21 +610,20 @@ fun NeoFlatTag(
     modifier: Modifier = Modifier,
     borderColor: Color = NeoTheme.colors.border
 ) {
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(7.dp)
     Box(
         modifier = modifier
             .clip(shape)
             .background(backgroundColor)
-            .border(2.dp, borderColor, shape)
-            .padding(horizontal = 9.dp, vertical = 4.dp),
+            .padding(horizontal = 8.dp, vertical = 3.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
-            text = text.uppercase(),
+            text = text,
             style = NeoTextStyles.MonoSmall.copy(
-                fontSize = 10.sp,
-                letterSpacing = 0.9.sp,
-                fontWeight = FontWeight.Bold
+                fontSize = 10.5.sp,
+                letterSpacing = 0.3.sp,
+                fontWeight = FontWeight.Medium
             ),
             color = textColor,
             maxLines = 1,

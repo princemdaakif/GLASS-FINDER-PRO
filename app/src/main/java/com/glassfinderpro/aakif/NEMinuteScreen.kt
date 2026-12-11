@@ -2,6 +2,11 @@ package com.glassfinderpro.aakif
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -13,10 +18,9 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -24,9 +28,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.glassfinderpro.aakif.ui.NeoHomeReadyCard
 import com.glassfinderpro.aakif.ui.NeoIconButton
 import com.glassfinderpro.aakif.ui.NeoResultsSummaryBar
-import com.glassfinderpro.aakif.ui.theme.LocalDesignConfig
+import com.glassfinderpro.aakif.ui.theme.CatalogLayoutMode
 import com.glassfinderpro.aakif.ui.theme.NeoDimens
 import com.glassfinderpro.aakif.ui.theme.NeoTheme
+import com.glassfinderpro.aakif.ui.theme.performConfiguredHaptic
 import kotlinx.coroutines.launch
 
 @Composable
@@ -36,6 +41,12 @@ fun NEMinuteScreen(
     includeDetailsShare: Boolean = false,
     shareMethod: String = "whatsapp",
     shareAllSeparator: String = "blank",
+    pinnedItems: List<PinnedGlassItem> = emptyList(),
+    pinnedIds: Set<String> = emptySet(),
+    onTogglePinItem: ((NEMinuteItem) -> Unit)? = null,
+    onUnpinItem: ((String) -> Unit)? = null,
+    layoutMode: CatalogLayoutMode = NeoTheme.uiConfig.catalogLayoutMode,
+    onCycleLayoutMode: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     viewModel: NEMinuteViewModel = viewModel()
 ) {
@@ -47,34 +58,69 @@ fun NEMinuteScreen(
     val inputText by viewModel.inputText.collectAsStateWithLifecycle()
 
     val isConnected by checkConnectionState()
-    val design = LocalDesignConfig.current
+    val uiConfig = NeoTheme.uiConfig
     val colors = NeoTheme.colors
     val clipboardManager = LocalClipboardManager.current
     val context = LocalContext.current
     val listState = rememberLazyListState()
+    val gridState = rememberLazyGridState()
     val coroutineScope = rememberCoroutineScope()
-    val haptic = LocalHapticFeedback.current
+    val view = LocalView.current
+    var lightboxTarget by remember { mutableStateOf<Triple<String, String, String>?>(null) }
 
-    val showScrollToTop by remember {
-        derivedStateOf { listState.firstVisibleItemIndex >= 2 }
+    val showScrollToTop by remember(layoutMode) {
+        derivedStateOf {
+            if (layoutMode == CatalogLayoutMode.GRID_2_COL) {
+                gridState.firstVisibleItemIndex >= 2
+            } else {
+                listState.firstVisibleItemIndex >= 2
+            }
+        }
     }
 
     val onRefresh = remember(viewModel) { { viewModel.refresh() } }
-    val onCopyClick = remember(clipboardManager, haptic, showSnackbar) {
+    val onCopyClick = remember(clipboardManager, view, uiConfig.hapticStrength, showSnackbar) {
         { textToCopy: String ->
             clipboardManager.setText(AnnotatedString(textToCopy))
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            performConfiguredHaptic(view, uiConfig.hapticStrength)
             showSnackbar("Copied ✓")
         }
     }
+    val onShareAllClick = remember(items, includeDetailsShare, shareAllSeparator, shareMethod, context, view, uiConfig.hapticStrength) {
+        {
+            performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
+            val cardsList = items.map { itm ->
+                val devs = if (itm.deviceGroups.isNotEmpty()) {
+                    itm.deviceGroups.flatMap { it.devices }
+                } else {
+                    itm.compatibleDevices
+                }
+                CardShareData(
+                    productName = "NE-Minute Temper",
+                    modelCode = itm.title,
+                    category = itm.type.ifEmpty { null },
+                    compatibleModels = devs
+                )
+            }
+            val msg = formatShareAllResultsText(
+                cards = cardsList,
+                includeDetails = includeDetailsShare,
+                separatorStyle = shareAllSeparator
+            )
+            executeAppShare(context, msg, shareMethod)
+        }
+    }
     val onNoOpShare = remember { { _: NEMinuteItem -> } }
+    val onOpenImage = remember {
+        { url: String, title: String, subtitle: String ->
+            lightboxTarget = Triple(url, title, subtitle)
+        }
+    }
 
     // Offline and no cached data: Show friendly full screen
     if (!isConnected && items.isEmpty() && !isLoading) {
         NoInternetFullScreen(
-            onRetry = {
-                viewModel.refresh()
-            },
+            onRetry = onRefresh,
             modifier = modifier
         )
         return
@@ -86,9 +132,7 @@ fun NEMinuteScreen(
             .padding(horizontal = NeoDimens.ScreenPadding)
     ) {
         if (error != null && items.isNotEmpty()) {
-            AirplaneModeAlertCard(
-                onRetry = { viewModel.refresh() }
-            )
+            AirplaneModeAlertCard(onRetry = onRefresh)
         }
 
         Box(
@@ -99,7 +143,7 @@ fun NEMinuteScreen(
             @OptIn(ExperimentalMaterial3Api::class)
             PullToRefreshBox(
                 isRefreshing = isLoading,
-                onRefresh = { viewModel.refresh() },
+                onRefresh = onRefresh,
                 modifier = Modifier.fillMaxSize()
             ) {
                 if (isLoading && items.isEmpty()) {
@@ -112,9 +156,7 @@ fun NEMinuteScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         if (error != null) {
-                            AirplaneModeAlertCard(
-                                onRetry = { viewModel.refresh() }
-                            )
+                            AirplaneModeAlertCard(onRetry = onRefresh)
                         } else if (searchQuery.trim().isNotEmpty()) {
                             EmptyStateView(
                                 message = "No screen guards found for \"$searchQuery\" on NE-Minute"
@@ -122,8 +164,22 @@ fun NEMinuteScreen(
                         } else if (inputText.trim().isEmpty()) {
                             NeoHomeReadyCard(
                                 readyStickerText = "NE-MINUTE · READY",
+                                pinnedItems = pinnedItems,
+                                onPinnedClick = { pinned ->
+                                    performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                    onSearchQuery(pinned.searchQuery.ifBlank { pinned.title })
+                                },
+                                onCopyPinnedClick = { pinned ->
+                                    val copyStr = if (pinned.models.isNotEmpty()) {
+                                        "Compatible: ${pinned.models.joinToString(", ")}"
+                                    } else {
+                                        pinned.title
+                                    }
+                                    onCopyClick(copyStr)
+                                },
+                                onUnpinClick = { id -> onUnpinItem?.invoke(id) },
                                 onQuickTryClick = { sample ->
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    performConfiguredHaptic(view, uiConfig.hapticStrength)
                                     onSearchQuery(sample)
                                 }
                             )
@@ -133,68 +189,115 @@ fun NEMinuteScreen(
                     val activeHighlight = remember(searchQuery, searchResolution) {
                         searchResolution?.matchedQuery?.takeIf { it.isNotBlank() } ?: searchQuery
                     }
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(if (design.isCompact) 12.dp else NeoDimens.CardSpacing),
-                        contentPadding = PaddingValues(top = 4.dp, bottom = 84.dp)
-                    ) {
-                        searchResolution?.let { res ->
-                            if (!res.fallbackReason.isNullOrBlank() || res.aliasSuggestions.isNotEmpty()) {
-                                item(key = "ne_minute_fallback_banner", contentType = "fallback_banner") {
-                                    NeoFallbackMatchBanner(
-                                        resolution = res,
-                                        onQueryChipClick = { altQuery ->
-                                            onSearchQuery(altQuery)
-                                        }
-                                    )
-                                }
-                            }
-                        }
+                    val isCompactSpacing = uiConfig.isCompact || layoutMode == CatalogLayoutMode.COMPACT
 
-                        item(key = "ne_minute_results_summary_bar", contentType = "summary_bar") {
-                            NeoResultsSummaryBar(
-                                resultCount = items.size,
-                                onShareAllClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    val cardsList = items.map { itm ->
-                                        val devs = if (itm.deviceGroups.isNotEmpty()) {
-                                            itm.deviceGroups.flatMap { it.devices }
-                                        } else {
-                                            itm.compatibleDevices
-                                        }
-                                        CardShareData(
-                                            productName = "NE-Minute Temper",
-                                            modelCode = itm.title,
-                                            category = itm.type.ifEmpty { null },
-                                            compatibleModels = devs
+                    if (layoutMode == CatalogLayoutMode.GRID_2_COL) {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(2),
+                            state = gridState,
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            contentPadding = PaddingValues(top = 4.dp, bottom = 120.dp)
+                        ) {
+                            searchResolution?.let { res ->
+                                if (!res.fallbackReason.isNullOrBlank() || res.aliasSuggestions.isNotEmpty()) {
+                                    item(
+                                        key = "ne_minute_fallback_banner",
+                                        span = { GridItemSpan(2) },
+                                        contentType = "fallback_banner"
+                                    ) {
+                                        NeoFallbackMatchBanner(
+                                            resolution = res,
+                                            onQueryChipClick = onSearchQuery
                                         )
                                     }
-                                    val msg = formatShareAllResultsText(
-                                        cards = cardsList,
-                                        includeDetails = includeDetailsShare,
-                                        separatorStyle = shareAllSeparator
-                                    )
-                                    executeAppShare(context, msg, shareMethod)
                                 }
-                            )
-                        }
+                            }
 
-                        items(
-                            items = items,
-                            key = { item -> "${item.title}_${item.type}_${item.imageUrl}" },
-                            contentType = { "ne_minute_card" }
-                        ) { item ->
-                            NEMinuteProductCard(
-                                item = item,
-                                searchHighlight = activeHighlight,
-                                includeDetails = includeDetailsShare,
-                                shareMethod = shareMethod,
-                                onCopyClick = onCopyClick,
-                                onShareClick = onNoOpShare,
-                                onModelSearch = onSearchQuery,
-                                modifier = Modifier.animateItem()
-                            )
+                            item(
+                                key = "ne_minute_results_summary_bar",
+                                span = { GridItemSpan(2) },
+                                contentType = "summary_bar"
+                            ) {
+                                NeoResultsSummaryBar(
+                                    resultCount = items.size,
+                                    onShareAllClick = onShareAllClick,
+                                    layoutMode = layoutMode,
+                                    onCycleLayoutMode = onCycleLayoutMode
+                                )
+                            }
+
+                            items(
+                                items = items,
+                                key = { item -> "${item.title}_${item.type}_${item.imageUrl}" },
+                                contentType = { "ne_minute_grid_card" }
+                            ) { item ->
+                                val itemMod = if (!uiConfig.animationsDisabled) Modifier.animateItem() else Modifier
+                                NEMinuteProductCard(
+                                    item = item,
+                                    searchHighlight = activeHighlight,
+                                    includeDetails = includeDetailsShare,
+                                    shareMethod = shareMethod,
+                                    onCopyClick = onCopyClick,
+                                    onShareClick = onNoOpShare,
+                                    onModelSearch = onSearchQuery,
+                                    isPinned = pinnedIds.contains("neminute_${item.title}_${item.type}"),
+                                    onTogglePin = onTogglePinItem?.let { cb -> { cb(item) } },
+                                    onImageClick = onOpenImage,
+                                    layoutMode = CatalogLayoutMode.GRID_2_COL,
+                                    modifier = itemMod
+                                )
+                            }
+                        }
+                    } else {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(if (isCompactSpacing) 10.dp else NeoDimens.CardSpacing),
+                            contentPadding = PaddingValues(top = 4.dp, bottom = 120.dp)
+                        ) {
+                            searchResolution?.let { res ->
+                                if (!res.fallbackReason.isNullOrBlank() || res.aliasSuggestions.isNotEmpty()) {
+                                    item(key = "ne_minute_fallback_banner", contentType = "fallback_banner") {
+                                        NeoFallbackMatchBanner(
+                                            resolution = res,
+                                            onQueryChipClick = onSearchQuery
+                                        )
+                                    }
+                                }
+                            }
+
+                            item(key = "ne_minute_results_summary_bar", contentType = "summary_bar") {
+                                NeoResultsSummaryBar(
+                                    resultCount = items.size,
+                                    onShareAllClick = onShareAllClick,
+                                    layoutMode = layoutMode,
+                                    onCycleLayoutMode = onCycleLayoutMode
+                                )
+                            }
+
+                            items(
+                                items = items,
+                                key = { item -> "${item.title}_${item.type}_${item.imageUrl}" },
+                                contentType = { "ne_minute_card" }
+                            ) { item ->
+                                val itemMod = if (!uiConfig.animationsDisabled) Modifier.animateItem() else Modifier
+                                NEMinuteProductCard(
+                                    item = item,
+                                    searchHighlight = activeHighlight,
+                                    includeDetails = includeDetailsShare,
+                                    shareMethod = shareMethod,
+                                    onCopyClick = onCopyClick,
+                                    onShareClick = onNoOpShare,
+                                    onModelSearch = onSearchQuery,
+                                    isPinned = pinnedIds.contains("neminute_${item.title}_${item.type}"),
+                                    onTogglePin = onTogglePinItem?.let { cb -> { cb(item) } },
+                                    onImageClick = onOpenImage,
+                                    layoutMode = layoutMode,
+                                    modifier = itemMod
+                                )
+                            }
                         }
                     }
                 } else {
@@ -207,21 +310,35 @@ fun NEMinuteScreen(
                     icon = Icons.Default.KeyboardArrowUp,
                     contentDescription = "Scroll to top",
                     onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        performConfiguredHaptic(view, uiConfig.hapticStrength)
                         coroutineScope.launch {
-                            listState.animateScrollToItem(0)
+                            if (layoutMode == CatalogLayoutMode.GRID_2_COL) {
+                                gridState.animateScrollToItem(0)
+                            } else {
+                                listState.animateScrollToItem(0)
+                            }
                         }
                     },
-                    size = 50.dp,
+                    size = 48.dp,
                     iconSize = 24.dp,
                     backgroundColor = colors.accent,
                     iconTint = colors.onAccent,
-                    cornerRadius = 16.dp,
+                    cornerRadius = 15.dp,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(bottom = 16.dp, end = 4.dp)
+                        .navigationBarsPadding()
+                        .padding(bottom = 88.dp, end = 4.dp)
                 )
             }
         }
+    }
+
+    lightboxTarget?.let { (url, title, subtitle) ->
+        ImageLightboxDialog(
+            imageUrl = url,
+            title = title,
+            subtitle = subtitle,
+            onDismiss = { lightboxTarget = null }
+        )
     }
 }

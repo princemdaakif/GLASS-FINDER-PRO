@@ -2,12 +2,14 @@ package com.glassfinderpro.aakif
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,6 +26,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -37,12 +40,13 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontStyle
@@ -51,6 +55,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -104,7 +109,7 @@ fun checkConnectionState(): State<Boolean> {
 }
 
 /**
- * Flat Neo-Brutalist banner when offline and cached data exists.
+ * Clean Material 3 status banner when offline and cached data exists.
  */
 @Composable
 fun OfflineBanner(visible: Boolean? = null) {
@@ -129,30 +134,25 @@ fun OfflineBanner(visible: Boolean? = null) {
             ) {
                 Icon(
                     imageVector = Icons.Default.CloudOff,
-                    contentDescription = "Offline Mode",
-                    tint = NeoInkDark,
+                    contentDescription = "Offline mode",
+                    tint = Color.White,
                     modifier = Modifier.size(16.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "OFFLINE — SHOWING SAVED DATA",
+                    text = "Offline — showing saved catalog data",
                     style = NeoTextStyles.StickerLabel,
-                    color = NeoInkDark,
+                    color = Color.White,
                     textAlign = TextAlign.Center
                 )
             }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(NeoDimens.BorderWidth)
-                    .background(colors.border)
-            )
+            NeoDivider()
         }
     }
 }
 
 /**
- * Full-screen Neo-Brutalist message when offline and no cached data exists.
+ * Full-screen Material 3 empty-network state when offline and no cached data exists.
  */
 @Composable
 fun NoInternetFullScreen(
@@ -167,7 +167,9 @@ fun NoInternetFullScreen(
         contentAlignment = Alignment.Center
     ) {
         NeoCard(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 460.dp),
             cornerRadius = NeoDimens.CardRadius,
             backgroundColor = colors.card,
             contentPadding = PaddingValues(24.dp)
@@ -177,10 +179,9 @@ fun NoInternetFullScreen(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 NeoStickerLabel(
-                    text = "OFFLINE",
-                    rotationDegrees = 2f,
+                    text = "Offline",
                     backgroundColor = colors.error,
-                    textColor = NeoInkDark
+                    textColor = Color.White
                 )
 
                 Spacer(modifier = Modifier.height(16.dp))
@@ -189,7 +190,7 @@ fun NoInternetFullScreen(
                     icon = Icons.Default.WifiOff,
                     contentDescription = "No internet connection",
                     size = 64.dp,
-                    iconSize = 32.dp,
+                    iconSize = 30.dp,
                     tintColor = colors.secondaryCard,
                     iconColor = colors.textPrimary
                 )
@@ -206,7 +207,7 @@ fun NoInternetFullScreen(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 Text(
-                    text = "Check your network settings and try again to load screen guard compatibility data.",
+                    text = "Check your network connection and try again to load screen guard compatibility data.",
                     style = NeoTextStyles.Body,
                     color = colors.textSecondary,
                     textAlign = TextAlign.Center
@@ -227,8 +228,7 @@ fun NoInternetFullScreen(
 }
 
 /**
- * Neo-Brutalist card shown when a carrier/network IP blocking or timeout occurs,
- * advising the user to toggle Airplane mode on and off to obtain a fresh cellular IP.
+ * Clean Material 3 card shown when carrier/network IP blocking or timeout occurs.
  */
 @Composable
 fun AirplaneModeAlertCard(
@@ -247,14 +247,13 @@ fun AirplaneModeAlertCard(
         contentPadding = PaddingValues(18.dp)
     ) {
         NeoStickerLabel(
-            text = "IP RESET NEEDED",
-            rotationDegrees = 2f,
-            backgroundColor = AccentAmber,
-            textColor = NeoInkDark,
+            text = "IP Reset Recommended",
+            backgroundColor = AccentAmber.copy(alpha = 0.16f),
+            textColor = AccentAmber,
             icon = Icons.Default.AirplanemodeActive
         )
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -265,18 +264,18 @@ fun AirplaneModeAlertCard(
                 contentDescription = "Airplane Mode Suggestion",
                 size = 44.dp,
                 iconSize = 22.dp,
-                tintColor = AccentAmber,
-                iconColor = NeoInkDark
+                tintColor = AccentAmber.copy(alpha = 0.16f),
+                iconColor = AccentAmber
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Connection / IP Issue",
+                    text = "Connection or IP Timeout",
                     style = NeoTextStyles.CardTitle,
                     color = colors.textPrimary
                 )
                 Text(
-                    text = "SERVER BLOCKED OR TIMED OUT",
-                    style = NeoTextStyles.MonoSmall,
+                    text = "Server blocked or timed out",
+                    style = NeoTextStyles.Subtitle,
                     color = colors.textSecondary
                 )
             }
@@ -287,7 +286,7 @@ fun AirplaneModeAlertCard(
         Spacer(modifier = Modifier.height(12.dp))
 
         Text(
-            text = "Turn Airplane Mode ON for 5 seconds, then turn it OFF to refresh your mobile IP address. Then tap Retry.",
+            text = "Toggle Airplane Mode ON for 5 seconds, then OFF to refresh your mobile IP address, then tap Retry.",
             style = NeoTextStyles.Body,
             color = colors.textPrimary
         )
@@ -364,9 +363,6 @@ data class CardShareData(
     val compatibleModels: List<String>
 )
 
-/**
- * Format single card for copy and share per Part 3 user rules.
- */
 fun formatSingleCardText(
     productName: String,
     modelCode: String? = null,
@@ -387,9 +383,6 @@ fun formatSingleCardText(
     }
 }
 
-/**
- * Format all results into one message per Part 3 user rules.
- */
 fun formatShareAllResultsText(
     cards: List<CardShareData>,
     includeDetails: Boolean = false,
@@ -417,9 +410,6 @@ fun formatShareAllResultsText(
     return formattedCards.joinToString(sep)
 }
 
-/**
- * Executes sharing according to selected share method: "whatsapp" or "system".
- */
 fun executeAppShare(
     context: Context,
     text: String,
@@ -436,9 +426,6 @@ fun executeAppShare(
     }
 }
 
-/**
- * Backward compatibility functions
- */
 fun formatWhatsAppProductMessage(
     searchedModel: String,
     productName: String,
@@ -458,9 +445,6 @@ fun formatWhatsAppAllResultsMessage(
     return formatShareAllResultsText(cards, includeDetails = false, separatorStyle = "blank")
 }
 
-/**
- * "Share all results" Neo-Brutalist primary button with accent fill, thick border, hard shadow & chevron.
- */
 @Composable
 fun ShareAllResultsButton(
     onClick: () -> Unit,
@@ -475,34 +459,25 @@ fun ShareAllResultsButton(
     )
 }
 
-/**
- * Neo-Brutalist card modifier preserving existing extension signature.
- */
 @Composable
 fun Modifier.appCardStyle(
     modifier: Modifier = Modifier,
     customShape: RoundedCornerShape? = null
 ): Modifier {
     val colors = NeoTheme.colors
-    val design = LocalDesignConfig.current
-    val radiusDp = design.cornerRadiusDp.coerceIn(20, 28).dp
+    val uiConfig = NeoTheme.uiConfig
+    val radiusDp = uiConfig.cornerRadiusDp.coerceIn(8, 24).dp
     val shape = customShape ?: RoundedCornerShape(radiusDp)
 
     return this
-        .padding(end = NeoDimens.ShadowOffsetX, bottom = NeoDimens.ShadowOffsetY)
-        .neoHardShadow(
-            cornerRadius = radiusDp,
-            shadowColor = colors.shadow
-        )
         .clip(shape)
         .background(colors.card)
-        .border(NeoDimens.BorderWidth, colors.border, shape)
+        .border(1.dp, colors.border, shape)
 }
 
 /**
- * Joined 58dp Neo-Brutalist Search Bar:
- * [Search Icon] [Text Field] [Clear X if typed] [Vertical Divider] [Mic] | [Flush Accent GO Block]
- * Focused or typed: border & search icon turn accent, hard shadow becomes accent @ 50%.
+ * Clean Material 3 Search Pill with Clear, Inline Scan, Voice Mic, and GO action pill,
+ * plus optional Paste-from-Clipboard and Cross-Tab Switch chips.
  */
 @Composable
 fun PillSearchBar(
@@ -520,11 +495,17 @@ fun PillSearchBar(
     didYouMeanSuggestions: List<String> = emptyList(),
     onSuggestionClick: (String) -> Unit = {},
     onDismissSuggestions: () -> Unit = {},
+    onScanClick: (() -> Unit)? = null,
+    clipboardHint: String? = null,
+    onPasteClipboardClick: (() -> Unit)? = null,
+    onSyncToOtherTabClick: (() -> Unit)? = null,
+    otherTabLabel: String = "",
     modifier: Modifier = Modifier
 ) {
     val colors = NeoTheme.colors
+    val uiConfig = NeoTheme.uiConfig
     val focusManager = LocalFocusManager.current
-    val haptic = LocalHapticFeedback.current
+    val view = LocalView.current
     var isFocused by remember { mutableStateOf(false) }
 
     val popularSuggestions = remember {
@@ -547,199 +528,220 @@ fun PillSearchBar(
     }
 
     val isActive = isFocused || query.isNotEmpty()
-    val searchRadius = 16.dp
-    val searchShape = RoundedCornerShape(searchRadius)
+    val searchShape = RoundedCornerShape(16.dp)
     val searchBorderColor = when {
         isListening -> colors.error
         isActive -> colors.accent
         else -> colors.border
     }
-    val searchShadowColor = when {
-        isListening -> colors.error.copy(alpha = 0.5f)
-        isActive -> colors.accent.copy(alpha = 0.5f)
-        else -> colors.shadow
-    }
+    val borderStrokeWidth = if (isActive || isListening) 1.5.dp else 1.dp
     val searchIconTint = when {
         isListening -> colors.error
         isActive -> colors.accent
-        else -> colors.textPrimary
+        else -> colors.textSecondary
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
-        // Joined 58dp bar with flush right-edge GO block
-        Row(
+        Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(end = NeoDimens.ShadowOffsetX, bottom = NeoDimens.ShadowOffsetY)
-                .height(58.dp)
-                .neoHardShadow(
-                    cornerRadius = searchRadius,
-                    shadowColor = searchShadowColor
-                )
-                .clip(searchShape)
-                .background(colors.card)
-                .border(NeoDimens.BorderWidth, searchBorderColor, searchShape),
-            verticalAlignment = Alignment.CenterVertically
+                .height(54.dp),
+            shape = searchShape,
+            color = colors.card,
+            border = BorderStroke(borderStrokeWidth, searchBorderColor),
+            shadowElevation = if (isFocused && !colors.isAmoled) 2.dp else 0.dp
         ) {
-            Spacer(modifier = Modifier.width(14.dp))
-
-            Icon(
-                imageVector = if (isListening) Icons.Default.GraphicEq else Icons.Default.Search,
-                contentDescription = if (isListening) "Listening" else "Search Icon",
-                tint = searchIconTint,
-                modifier = Modifier.size(21.dp)
-            )
-
-            Spacer(modifier = Modifier.width(10.dp))
-
-            Box(
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight(),
-                contentAlignment = Alignment.CenterStart
+                    .fillMaxSize()
+                    .padding(start = 14.dp, end = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                val activeValue = if (isListening && partialVoiceText.isNotEmpty()) {
-                    TextFieldValue(text = partialVoiceText, selection = TextRange(partialVoiceText.length))
-                } else {
-                    textFieldValue
-                }
-
-                if (activeValue.text.isEmpty()) {
-                    Text(
-                        text = if (isListening) "LISTENING... SPEAK NOW" else placeholderText,
-                        style = if (isListening) NeoTextStyles.MonoSmall else NeoTextStyles.Body.copy(fontSize = 14.5.sp),
-                        color = if (isListening) colors.error else colors.textSecondary.copy(alpha = 0.8f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                BasicTextField(
-                    value = activeValue,
-                    onValueChange = { newVal ->
-                        textFieldValue = newVal
-                        onQueryChange(newVal.text)
-                    },
-                    singleLine = true,
-                    textStyle = NeoTextStyles.Body.copy(
-                        color = colors.textPrimary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp
-                    ),
-                    cursorBrush = SolidColor(colors.accent),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(
-                        onSearch = {
-                            focusManager.clearFocus()
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onSearch()
-                        }
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("search_field_input")
-                        .onFocusChanged { isFocused = it.isFocused }
-                )
-            }
-
-            // Clear (X) button before vertical divider when typed
-            if (query.isNotEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onQueryChange("")
-                        }
-                        .testTag("clear_search_query"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Clear search",
-                        tint = colors.textSecondary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
-            // Vertical divider + Mic icon
-            if (voiceSearchEnabled) {
-                Box(
-                    modifier = Modifier
-                        .width(1.5.dp)
-                        .height(26.dp)
-                        .background(colors.divider)
+                Icon(
+                    imageVector = if (isListening) Icons.Default.GraphicEq else Icons.Default.Search,
+                    contentDescription = if (isListening) "Listening" else "Search",
+                    tint = searchIconTint,
+                    modifier = Modifier.size(20.dp)
                 )
 
+                Spacer(modifier = Modifier.width(10.dp))
+
                 Box(
                     modifier = Modifier
-                        .width(44.dp)
-                        .fillMaxHeight()
-                        .background(if (isListening) colors.error.copy(alpha = 0.16f) else Color.Transparent)
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onVoiceClick()
-                        }
-                        .testTag("voice_search_button"),
-                    contentAlignment = Alignment.Center
+                        .weight(1f)
+                        .fillMaxHeight(),
+                    contentAlignment = Alignment.CenterStart
                 ) {
-                    Icon(
-                        imageVector = if (isListening) Icons.Default.Mic else Icons.Default.MicNone,
-                        contentDescription = if (isListening) "Stop voice search" else "Voice search",
-                        tint = if (isListening) colors.error else colors.textPrimary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-
-            // Flush right-edge GO block with its own 2.5dp left border and accent fill
-            val goInteraction = remember { MutableInteractionSource() }
-            val goPressed by goInteraction.collectIsPressedAsState()
-
-            Box(
-                modifier = Modifier
-                    .width(NeoDimens.BorderWidth)
-                    .fillMaxHeight()
-                    .background(searchBorderColor)
-            )
-
-            Box(
-                modifier = Modifier
-                    .width(64.dp)
-                    .fillMaxHeight()
-                    .background(if (goPressed) colors.selectedChipBg else colors.accent)
-                    .clickable(
-                        interactionSource = goInteraction,
-                        indication = null
-                    ) {
-                        focusManager.clearFocus()
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onSearch()
+                    val activeValue = if (isListening && partialVoiceText.isNotEmpty()) {
+                        TextFieldValue(text = partialVoiceText, selection = TextRange(partialVoiceText.length))
+                    } else {
+                        textFieldValue
                     }
-                    .testTag("search_button"),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "GO",
-                    style = NeoTextStyles.Button.copy(fontSize = 15.sp, letterSpacing = 1.2.sp),
-                    color = if (goPressed) colors.selectedChipText else colors.onAccent
-                )
+
+                    if (activeValue.text.isEmpty()) {
+                        Text(
+                            text = if (isListening) "Listening… speak now" else placeholderText,
+                            style = NeoTextStyles.Body.copy(fontSize = 14.sp),
+                            color = if (isListening) colors.error else colors.textSecondary.copy(alpha = 0.8f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    BasicTextField(
+                        value = activeValue,
+                        onValueChange = { newVal ->
+                            textFieldValue = newVal
+                            onQueryChange(newVal.text)
+                        },
+                        singleLine = true,
+                        textStyle = NeoTextStyles.Body.copy(
+                            color = colors.textPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.sp
+                        ),
+                        cursorBrush = SolidColor(colors.accent),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = {
+                                focusManager.clearFocus()
+                                performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
+                                onSearch()
+                            }
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("search_field_input")
+                            .onFocusChanged { isFocused = it.isFocused }
+                    )
+                }
+
+                if (query.isNotEmpty()) {
+                    IconButton(
+                        onClick = {
+                            performConfiguredHaptic(view, uiConfig.hapticStrength)
+                            onQueryChange("")
+                        },
+                        modifier = Modifier
+                            .size(38.dp)
+                            .testTag("clear_search_query")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Clear search",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                if (onScanClick != null && query.isEmpty()) {
+                    IconButton(
+                        onClick = {
+                            performConfiguredHaptic(view, uiConfig.hapticStrength)
+                            onScanClick()
+                        },
+                        modifier = Modifier
+                            .size(38.dp)
+                            .testTag("inline_scan_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.QrCodeScanner,
+                            contentDescription = "Scan IMEI or model",
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+
+                if (voiceSearchEnabled) {
+                    IconButton(
+                        onClick = {
+                            performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
+                            onVoiceClick()
+                        },
+                        modifier = Modifier
+                            .size(38.dp)
+                            .testTag("voice_search_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isListening) Icons.Default.Mic else Icons.Default.MicNone,
+                            contentDescription = if (isListening) "Stop voice search" else "Voice search",
+                            tint = if (isListening) colors.error else colors.textPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(4.dp))
+
+                Surface(
+                    onClick = {
+                        focusManager.clearFocus()
+                        performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
+                        onSearch()
+                    },
+                    shape = RoundedCornerShape(11.dp),
+                    color = colors.accent,
+                    contentColor = colors.onAccent,
+                    modifier = Modifier
+                        .height(40.dp)
+                        .defaultMinSize(minWidth = 52.dp)
+                        .testTag("search_button")
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Go",
+                            style = NeoTextStyles.Button.copy(fontSize = 14.sp),
+                            color = colors.onAccent
+                        )
+                    }
+                }
             }
         }
 
-        // Idle hint under the bar in mono
-        if (query.isEmpty() && !isListening) {
-            Text(
-                text = "TIP · TYPE 2+ CHARACTERS OR USE VOICE",
-                style = NeoTextStyles.MonoSmall.copy(fontSize = 10.sp, letterSpacing = 1.2.sp),
-                color = colors.textSecondary,
-                modifier = Modifier.padding(top = 6.dp, start = 2.dp)
-            )
+        val showClipboardPaste = !clipboardHint.isNullOrBlank() && onPasteClipboardClick != null &&
+            !clipboardHint.equals(query.trim(), ignoreCase = true) && !isListening
+        val showSyncChip = query.isNotBlank() && onSyncToOtherTabClick != null && otherTabLabel.isNotBlank()
+
+        if (showClipboardPaste || showSyncChip) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (showClipboardPaste) {
+                    NeoDashedChip(
+                        label = "Paste: ${clipboardHint!!.take(18)}",
+                        onClick = {
+                            performConfiguredHaptic(view, uiConfig.hapticStrength)
+                            onPasteClipboardClick?.invoke()
+                        },
+                        modifier = Modifier.testTag("paste_clipboard_chip"),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+                if (showSyncChip) {
+                    NeoChip(
+                        label = "Check in $otherTabLabel",
+                        selected = false,
+                        leadingIcon = Icons.Default.SwapHoriz,
+                        onClick = {
+                            performConfiguredHaptic(view, uiConfig.hapticStrength)
+                            onSyncToOtherTabClick?.invoke()
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("sync_other_tab_chip")
+                    )
+                }
+            }
         }
 
-        // Live voice speech feedback while listening
         AnimatedVisibility(
             visible = isListening,
             enter = expandVertically() + fadeIn(),
@@ -749,7 +751,7 @@ fun PillSearchBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 10.dp),
-                cornerRadius = 16.dp,
+                cornerRadius = 14.dp,
                 backgroundColor = colors.secondaryCard,
                 borderColor = colors.error,
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
@@ -760,14 +762,13 @@ fun PillSearchBar(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(10.dp)
+                            .size(9.dp)
                             .clip(CircleShape)
                             .background(colors.error)
-                            .border(1.5.dp, colors.border, CircleShape)
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = if (partialVoiceText.isNotBlank()) partialVoiceText else "Listening... (e.g. \"V70 Elite\", \"Reno 12\")",
+                        text = if (partialVoiceText.isNotBlank()) partialVoiceText else "Listening… try \"V70 Elite\" or \"Reno 12\"",
                         style = NeoTextStyles.Body,
                         color = colors.textPrimary,
                         maxLines = 1,
@@ -776,7 +777,7 @@ fun PillSearchBar(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "TAP MIC",
+                        text = "Tap mic",
                         style = NeoTextStyles.MonoSmall,
                         color = colors.error
                     )
@@ -784,12 +785,11 @@ fun PillSearchBar(
             }
         }
 
-        // "Did you mean:" suggestions chips
         if (didYouMeanSuggestions.isNotEmpty()) {
             Spacer(modifier = Modifier.height(10.dp))
             NeoCard(
                 modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 18.dp,
+                cornerRadius = 16.dp,
                 backgroundColor = colors.secondaryCard,
                 contentPadding = PaddingValues(12.dp)
             ) {
@@ -799,10 +799,9 @@ fun PillSearchBar(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     NeoStickerLabel(
-                        text = "DID YOU MEAN",
-                        rotationDegrees = -2f,
-                        backgroundColor = colors.accent,
-                        textColor = colors.onAccent,
+                        text = "Did you mean",
+                        backgroundColor = colors.accentContainer,
+                        textColor = colors.onAccentContainer,
                         icon = Icons.Default.AutoAwesome
                     )
                     NeoIconButton(
@@ -815,9 +814,7 @@ fun PillSearchBar(
                     )
                 }
                 Spacer(modifier = Modifier.height(10.dp))
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(
                         items = didYouMeanSuggestions,
                         key = { it },
@@ -828,7 +825,7 @@ fun PillSearchBar(
                             selected = false,
                             leadingIcon = Icons.Default.Search,
                             onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
                                 onSuggestionClick(suggestion)
                             }
                         )
@@ -837,12 +834,9 @@ fun PillSearchBar(
             }
         }
 
-        // Auto-suggestions row while typing
         if (filteredSuggestions.isNotEmpty() && isFocused) {
             Spacer(modifier = Modifier.height(10.dp))
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(
                     items = filteredSuggestions,
                     key = { it },
@@ -853,7 +847,7 @@ fun PillSearchBar(
                         selected = false,
                         leadingIcon = Icons.Default.NorthWest,
                         onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
                             onQueryChange(suggestion)
                             focusManager.clearFocus()
                             onSearch()
@@ -863,17 +857,16 @@ fun PillSearchBar(
             }
         }
 
-        // Recent searches chips row
         if (recentSearches.isNotEmpty() && query.isEmpty()) {
             Spacer(modifier = Modifier.height(10.dp))
             RecentSearchesRow(
                 searches = recentSearches,
                 onSearchClick = { q ->
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
                     onRecentSearchClick(q)
                 },
                 onDeleteClick = { q ->
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    performConfiguredHaptic(view, uiConfig.hapticStrength)
                     onDeleteRecentSearch(q)
                 }
             )
@@ -882,7 +875,7 @@ fun PillSearchBar(
 }
 
 /**
- * Category Chip Row with Parent and Subcategory hierarchy in Neo-Brutalist chips.
+ * Category Chip Row with Parent and Subcategory hierarchy in clean Material 3 filter chips.
  */
 @Composable
 fun CategoryChipRow(
@@ -891,7 +884,8 @@ fun CategoryChipRow(
     onCategorySelected: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val haptic = LocalHapticFeedback.current
+    val view = LocalView.current
+    val uiConfig = NeoTheme.uiConfig
 
     val parents = remember(categories) {
         categories.filter { it.parentTitle == null }
@@ -931,10 +925,10 @@ fun CategoryChipRow(
         ) {
             item(key = "all_brands", contentType = "brand_chip") {
                 NeoChip(
-                    label = "ALL BRANDS",
+                    label = "All Brands",
                     selected = selectedCategoryId.isEmpty(),
                     onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        performConfiguredHaptic(view, uiConfig.hapticStrength)
                         onCategorySelected("")
                     }
                 )
@@ -946,10 +940,10 @@ fun CategoryChipRow(
                 contentType = { "brand_chip" }
             ) { parent ->
                 NeoChip(
-                    label = parent.title.uppercase(),
+                    label = parent.title,
                     selected = activeParentTitle == parent.title,
                     onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        performConfiguredHaptic(view, uiConfig.hapticStrength)
                         onCategorySelected(parent.id)
                     }
                 )
@@ -968,10 +962,10 @@ fun CategoryChipRow(
                     contentType = { "sub_brand_chip" }
                 ) { subcat ->
                     NeoChip(
-                        label = subcat.title.uppercase(),
+                        label = subcat.title,
                         selected = selectedCategoryId == subcat.id,
                         onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            performConfiguredHaptic(view, uiConfig.hapticStrength)
                             onCategorySelected(subcat.id)
                         },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
@@ -983,7 +977,9 @@ fun CategoryChipRow(
 }
 
 /**
- * Product Card for Meibo server styled in Neo-Brutalism matching the mockup.
+ * Product Card for Meibo server in Material 3 Executive style:
+ * Supports LIST, COMPACT, and 2-Column GRID view modes, Pin/Bookmark toggle,
+ * clickable lightbox thumbnail, and Copy / WhatsApp / Share actions.
  */
 @Composable
 fun ProductCard(
@@ -994,14 +990,23 @@ fun ProductCard(
     onCopyClick: (String) -> Unit,
     onShareClick: (ProductItem) -> Unit,
     onModelSearch: (String) -> Unit = {},
+    isPinned: Boolean = false,
+    onTogglePin: (() -> Unit)? = null,
+    onImageClick: ((String, String, String) -> Unit)? = null,
+    layoutMode: CatalogLayoutMode = LocalAppUiConfig.current.catalogLayoutMode,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
-    val design = LocalDesignConfig.current
+    val view = LocalView.current
+    val uiConfig = NeoTheme.uiConfig
     val colors = NeoTheme.colors
-    val pad = if (design.isCompact) 14.dp else 18.dp
-    val cardRadius = design.cornerRadiusDp.coerceIn(20, 28).dp
+    val isCompactLayout = uiConfig.isCompact || layoutMode == CatalogLayoutMode.COMPACT
+    val pad = when (layoutMode) {
+        CatalogLayoutMode.GRID_2_COL -> 12.dp
+        CatalogLayoutMode.COMPACT -> 12.dp
+        CatalogLayoutMode.LIST -> if (uiConfig.isCompact) 14.dp else 16.dp
+    }
+    val cardRadius = uiConfig.cornerRadiusDp.coerceIn(8, 24).dp
 
     val cardFormattedText = remember(product, includeDetails) {
         formatSingleCardText(
@@ -1013,20 +1018,116 @@ fun ProductCard(
         )
     }
 
-    val darkTagBg = if (colors.isDark) NeoDarkBackground else NeoInkDark
-    val darkTagFg = if (colors.isDark) NeoDarkTextPrimary else Color.White
     val subtitleText = remember(product) {
         buildString {
-            if (product.goodsNo.isNotBlank()) {
-                append(product.goodsNo.uppercase())
-            } else {
-                append("MEIBO CATALOG")
-            }
-            if (product.stock > 0) {
-                append(" · STOCK ${product.stock}")
-            }
+            if (product.goodsNo.isNotBlank()) append(product.goodsNo.uppercase()) else append("Meibo")
+            if (product.stock > 0) append(" · Stock ${product.stock}")
         }
     }
+
+    if (layoutMode == CatalogLayoutMode.GRID_2_COL) {
+        NeoCard(
+            modifier = modifier
+                .fillMaxWidth()
+                .testTag("product_card_${product.id}"),
+            cornerRadius = cardRadius,
+            backgroundColor = colors.card,
+            contentPadding = PaddingValues(12.dp)
+        ) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                ItemImage(
+                    imageUrl = product.imageUrl,
+                    sizeDp = 96.dp,
+                    onClick = if (product.imageUrl.isNotEmpty() && onImageClick != null) {
+                        { onImageClick(product.imageUrl, product.title, subtitleText) }
+                    } else null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(92.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .border(1.dp, colors.border, RoundedCornerShape(10.dp))
+                )
+                if (onTogglePin != null) {
+                    NeoIconButton(
+                        icon = if (isPinned) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                        contentDescription = if (isPinned) "Unpin" else "Pin",
+                        onClick = onTogglePin,
+                        size = 30.dp,
+                        iconSize = 15.dp,
+                        backgroundColor = if (isPinned) colors.accent else colors.card,
+                        iconTint = if (isPinned) colors.onAccent else colors.textPrimary,
+                        cornerRadius = 8.dp,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(4.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Text(
+                text = product.title,
+                style = NeoTextStyles.CardTitle.copy(fontSize = 13.5.sp, lineHeight = 17.sp),
+                color = colors.textPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Spacer(modifier = Modifier.height(3.dp))
+            Text(
+                text = "${product.mobiles.size} models · ${product.categoryTitle.ifEmpty { "Guard" }}",
+                style = NeoTextStyles.MonoSmall.copy(fontSize = 10.sp),
+                color = colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+            DeviceChips(
+                devices = product.mobiles.take(3),
+                searchHighlight = searchHighlight,
+                highlightColor = colors.accent,
+                compact = true,
+                onModelClick = { model ->
+                    performConfiguredHaptic(view, uiConfig.hapticStrength)
+                    onCopyClick(model)
+                }
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                NeoCardActionButton(
+                    label = "Copy",
+                    icon = Icons.Default.ContentCopy,
+                    backgroundColor = colors.secondaryCard,
+                    contentColor = colors.textPrimary,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
+                        onCopyClick(cardFormattedText)
+                    }
+                )
+                NeoCardActionButton(
+                    label = "",
+                    icon = Icons.AutoMirrored.Filled.Chat,
+                    backgroundColor = WhatsAppGreen,
+                    contentColor = Color.White,
+                    onClick = {
+                        performConfiguredHaptic(view, uiConfig.hapticStrength)
+                        shareToWhatsApp(context, cardFormattedText)
+                        onShareClick(product)
+                    }
+                )
+            }
+        }
+        return
+    }
+
+    val thumbSize = if (isCompactLayout) 50.dp else 62.dp
 
     NeoCard(
         modifier = modifier
@@ -1036,7 +1137,6 @@ fun ProductCard(
         backgroundColor = colors.card,
         contentPadding = PaddingValues(pad)
     ) {
-        // Top row: 64dp bordered thumbnail + bold title (2 lines max) + top-right copy button + mono subtitle + flat dark tag
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Top,
@@ -1044,10 +1144,14 @@ fun ProductCard(
         ) {
             ItemImage(
                 imageUrl = product.imageUrl,
+                sizeDp = thumbSize,
+                onClick = if (product.imageUrl.isNotEmpty() && onImageClick != null) {
+                    { onImageClick(product.imageUrl, product.title, subtitleText) }
+                } else null,
                 modifier = Modifier
-                    .size(64.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .border(NeoDimens.BorderWidth, colors.border, RoundedCornerShape(14.dp))
+                    .size(thumbSize)
+                    .clip(RoundedCornerShape(12.dp))
+                    .border(1.dp, colors.border, RoundedCornerShape(12.dp))
             )
 
             Column(modifier = Modifier.weight(1f)) {
@@ -1059,57 +1163,72 @@ fun ProductCard(
                     Text(
                         text = product.title,
                         style = NeoTextStyles.CardTitle.copy(
-                            fontSize = if (design.isCompact) 15.sp else 17.sp,
-                            lineHeight = if (design.isCompact) 19.sp else 21.sp
+                            fontSize = if (isCompactLayout) 15.sp else 16.5.sp,
+                            lineHeight = if (isCompactLayout) 19.sp else 21.sp
                         ),
                         color = colors.textPrimary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .weight(1f)
-                            .padding(end = 8.dp)
+                            .padding(end = 6.dp)
                     )
 
-                    NeoIconButton(
-                        icon = Icons.Default.ContentCopy,
-                        contentDescription = "Copy name ${product.title}",
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onCopyClick(product.title)
-                        },
-                        size = 32.dp,
-                        iconSize = 15.dp,
-                        backgroundColor = colors.secondaryCard,
-                        cornerRadius = 9.dp
-                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (onTogglePin != null) {
+                            NeoIconButton(
+                                icon = if (isPinned) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                contentDescription = if (isPinned) "Remove pin" else "Pin glass",
+                                onClick = {
+                                    performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                    onTogglePin()
+                                },
+                                size = 34.dp,
+                                iconSize = 16.dp,
+                                backgroundColor = if (isPinned) colors.accent else colors.secondaryCard,
+                                iconTint = if (isPinned) colors.onAccent else colors.textPrimary,
+                                cornerRadius = 9.dp
+                            )
+                        }
+                        NeoIconButton(
+                            icon = Icons.Default.ContentCopy,
+                            contentDescription = "Copy name ${product.title}",
+                            onClick = {
+                                performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                onCopyClick(product.title)
+                            },
+                            size = 34.dp,
+                            iconSize = 16.dp,
+                            backgroundColor = colors.secondaryCard,
+                            cornerRadius = 9.dp
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(3.dp))
 
                 Text(
                     text = subtitleText,
-                    style = NeoTextStyles.MonoSmall.copy(fontSize = 10.5.sp),
+                    style = NeoTextStyles.MonoSmall.copy(fontSize = 11.sp),
                     color = colors.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(7.dp))
 
-                // Flat unrotated dark-filled tag
                 NeoFlatTag(
-                    text = product.categoryTitle.ifEmpty { "SCREEN GUARD" },
-                    backgroundColor = darkTagBg,
-                    textColor = darkTagFg
+                    text = product.categoryTitle.ifEmpty { "Screen Guard" },
+                    backgroundColor = colors.accentContainer,
+                    textColor = colors.onAccentContainer
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(if (isCompactLayout) 10.dp else 13.dp))
         NeoDivider()
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(if (isCompactLayout) 9.dp else 11.dp))
 
-        // Section row: MODELS + count badge on left; labeled COPY (neutral) and SHARE (accent) on right
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1120,45 +1239,56 @@ fun ProductCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = "MODELS",
-                    style = NeoTextStyles.MonoSmall.copy(letterSpacing = 1.2.sp),
+                    text = "Models",
+                    style = NeoTextStyles.MonoSmall.copy(fontWeight = FontWeight.Medium),
                     color = colors.textSecondary
                 )
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
                         .background(colors.secondaryCard)
-                        .border(1.5.dp, colors.border, RoundedCornerShape(6.dp))
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = "${product.mobiles.size}",
-                        style = NeoTextStyles.MonoSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                        style = NeoTextStyles.MonoSmall.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold),
                         color = colors.textPrimary
                     )
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 NeoCardActionButton(
-                    label = "COPY",
+                    label = "Copy",
                     icon = Icons.Default.ContentCopy,
                     backgroundColor = colors.secondaryCard,
                     contentColor = colors.textPrimary,
                     onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
                         onCopyClick(cardFormattedText)
                     }
                 )
 
                 NeoCardActionButton(
-                    label = "SHARE",
+                    label = "WA",
+                    icon = Icons.AutoMirrored.Filled.Chat,
+                    backgroundColor = WhatsAppGreen,
+                    contentColor = Color.White,
+                    onClick = {
+                        performConfiguredHaptic(view, uiConfig.hapticStrength)
+                        shareToWhatsApp(context, cardFormattedText)
+                        onShareClick(product)
+                    }
+                )
+
+                NeoCardActionButton(
+                    label = "Share",
                     icon = Icons.Default.Share,
                     backgroundColor = colors.accent,
                     contentColor = colors.onAccent,
                     onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        performConfiguredHaptic(view, uiConfig.hapticStrength)
                         executeAppShare(context, cardFormattedText, shareMethod)
                         onShareClick(product)
                     }
@@ -1172,8 +1302,9 @@ fun ProductCard(
             devices = product.mobiles,
             searchHighlight = searchHighlight,
             highlightColor = colors.accent,
+            compact = isCompactLayout,
             onModelClick = { model ->
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                performConfiguredHaptic(view, uiConfig.hapticStrength)
                 onCopyClick(model)
             }
         )
@@ -1181,7 +1312,7 @@ fun ProductCard(
 }
 
 /**
- * Product Card for NE-Minute server styled in Neo-Brutalism matching the mockup.
+ * Product Card for NE-Minute server in Material 3 Executive style.
  */
 @Composable
 fun NEMinuteProductCard(
@@ -1192,14 +1323,23 @@ fun NEMinuteProductCard(
     onCopyClick: (String) -> Unit,
     onShareClick: (NEMinuteItem) -> Unit,
     onModelSearch: (String) -> Unit = {},
+    isPinned: Boolean = false,
+    onTogglePin: (() -> Unit)? = null,
+    onImageClick: ((String, String, String) -> Unit)? = null,
+    layoutMode: CatalogLayoutMode = LocalAppUiConfig.current.catalogLayoutMode,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
-    val design = LocalDesignConfig.current
+    val view = LocalView.current
+    val uiConfig = NeoTheme.uiConfig
     val colors = NeoTheme.colors
-    val pad = if (design.isCompact) 14.dp else 18.dp
-    val cardRadius = design.cornerRadiusDp.coerceIn(20, 28).dp
+    val isCompactLayout = uiConfig.isCompact || layoutMode == CatalogLayoutMode.COMPACT
+    val pad = when (layoutMode) {
+        CatalogLayoutMode.GRID_2_COL -> 12.dp
+        CatalogLayoutMode.COMPACT -> 12.dp
+        CatalogLayoutMode.LIST -> if (uiConfig.isCompact) 14.dp else 16.dp
+    }
+    val cardRadius = uiConfig.cornerRadiusDp.coerceIn(8, 24).dp
 
     val allList = remember(item) {
         if (item.deviceGroups.isNotEmpty()) item.deviceGroups.flatMap { it.devices } else item.compatibleDevices
@@ -1214,6 +1354,105 @@ fun NEMinuteProductCard(
         )
     }
 
+    if (layoutMode == CatalogLayoutMode.GRID_2_COL) {
+        NeoCard(
+            modifier = modifier
+                .fillMaxWidth()
+                .testTag("ne_minute_card_${item.title}"),
+            cornerRadius = cardRadius,
+            backgroundColor = colors.card,
+            contentPadding = PaddingValues(12.dp)
+        ) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                ItemImage(
+                    imageUrl = item.imageUrl,
+                    sizeDp = 96.dp,
+                    onClick = if (item.imageUrl.isNotEmpty() && onImageClick != null) {
+                        { onImageClick(item.imageUrl, item.title, item.type.ifEmpty { "NE-Minute" }) }
+                    } else null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(92.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .border(1.dp, colors.border, RoundedCornerShape(10.dp))
+                )
+                if (onTogglePin != null) {
+                    NeoIconButton(
+                        icon = if (isPinned) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                        contentDescription = if (isPinned) "Unpin" else "Pin",
+                        onClick = onTogglePin,
+                        size = 30.dp,
+                        iconSize = 15.dp,
+                        backgroundColor = if (isPinned) colors.accent else colors.card,
+                        iconTint = if (isPinned) colors.onAccent else colors.textPrimary,
+                        cornerRadius = 8.dp,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(4.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = item.title,
+                style = NeoTextStyles.CardTitle.copy(fontSize = 13.5.sp, lineHeight = 17.sp),
+                color = colors.textPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(3.dp))
+            Text(
+                text = "${allList.size} devices · ${item.type.ifEmpty { "Temper" }}",
+                style = NeoTextStyles.MonoSmall.copy(fontSize = 10.sp),
+                color = colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            DeviceChips(
+                devices = allList.take(3),
+                searchHighlight = searchHighlight,
+                highlightColor = colors.accent,
+                compact = true,
+                onModelClick = { dev ->
+                    performConfiguredHaptic(view, uiConfig.hapticStrength)
+                    onCopyClick(dev)
+                }
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                NeoCardActionButton(
+                    label = "Copy",
+                    icon = Icons.Default.ContentCopy,
+                    backgroundColor = colors.secondaryCard,
+                    contentColor = colors.textPrimary,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
+                        onCopyClick(cardFormattedText)
+                    }
+                )
+                NeoCardActionButton(
+                    label = "",
+                    icon = Icons.AutoMirrored.Filled.Chat,
+                    backgroundColor = WhatsAppGreen,
+                    contentColor = Color.White,
+                    onClick = {
+                        performConfiguredHaptic(view, uiConfig.hapticStrength)
+                        shareToWhatsApp(context, cardFormattedText)
+                        onShareClick(item)
+                    }
+                )
+            }
+        }
+        return
+    }
+
+    val thumbSize = if (isCompactLayout) 50.dp else 62.dp
+
     NeoCard(
         modifier = modifier
             .fillMaxWidth()
@@ -1222,7 +1461,6 @@ fun NEMinuteProductCard(
         backgroundColor = colors.card,
         contentPadding = PaddingValues(pad)
     ) {
-        // Top row: 64dp bordered thumbnail + bold title (2 lines max) + top-right copy button + mono subtitle + flat accent tag
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Top,
@@ -1230,10 +1468,14 @@ fun NEMinuteProductCard(
         ) {
             ItemImage(
                 imageUrl = item.imageUrl,
+                sizeDp = thumbSize,
+                onClick = if (item.imageUrl.isNotEmpty() && onImageClick != null) {
+                    { onImageClick(item.imageUrl, item.title, item.type.ifEmpty { "NE-Minute" }) }
+                } else null,
                 modifier = Modifier
-                    .size(64.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .border(NeoDimens.BorderWidth, colors.border, RoundedCornerShape(14.dp))
+                    .size(thumbSize)
+                    .clip(RoundedCornerShape(12.dp))
+                    .border(1.dp, colors.border, RoundedCornerShape(12.dp))
             )
 
             Column(modifier = Modifier.weight(1f)) {
@@ -1245,57 +1487,73 @@ fun NEMinuteProductCard(
                     Text(
                         text = item.title,
                         style = NeoTextStyles.CardTitle.copy(
-                            fontSize = if (design.isCompact) 15.sp else 17.sp,
-                            lineHeight = if (design.isCompact) 19.sp else 21.sp
+                            fontSize = if (isCompactLayout) 15.sp else 16.5.sp,
+                            lineHeight = if (isCompactLayout) 19.sp else 21.sp
                         ),
                         color = colors.textPrimary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .weight(1f)
-                            .padding(end = 8.dp)
+                            .padding(end = 6.dp)
                     )
 
-                    NeoIconButton(
-                        icon = Icons.Default.ContentCopy,
-                        contentDescription = "Copy name ${item.title}",
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onCopyClick(item.title)
-                        },
-                        size = 32.dp,
-                        iconSize = 15.dp,
-                        backgroundColor = colors.secondaryCard,
-                        cornerRadius = 9.dp
-                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (onTogglePin != null) {
+                            NeoIconButton(
+                                icon = if (isPinned) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                contentDescription = if (isPinned) "Remove pin" else "Pin glass",
+                                onClick = {
+                                    performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                    onTogglePin()
+                                },
+                                size = 34.dp,
+                                iconSize = 16.dp,
+                                backgroundColor = if (isPinned) colors.accent else colors.secondaryCard,
+                                iconTint = if (isPinned) colors.onAccent else colors.textPrimary,
+                                cornerRadius = 9.dp
+                            )
+                        }
+                        NeoIconButton(
+                            icon = Icons.Default.ContentCopy,
+                            contentDescription = "Copy name ${item.title}",
+                            onClick = {
+                                performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                onCopyClick(item.title)
+                            },
+                            size = 34.dp,
+                            iconSize = 16.dp,
+                            backgroundColor = colors.secondaryCard,
+                            cornerRadius = 9.dp
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(3.dp))
 
                 Text(
-                    text = item.type.ifEmpty { "TEMPERED GLASS" }.uppercase(),
-                    style = NeoTextStyles.MonoSmall.copy(fontSize = 10.5.sp),
+                    text = item.type.ifEmpty { "Tempered Glass" },
+                    style = NeoTextStyles.MonoSmall.copy(fontSize = 11.sp),
                     color = colors.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(7.dp))
 
-                // Flat unrotated accent-filled tag for NE-Minute
                 NeoFlatTag(
-                    text = "NE-MINUTE TEMPER",
-                    backgroundColor = colors.accent,
-                    textColor = colors.onAccent
+                    text = "NE-Minute Temper",
+                    backgroundColor = colors.accentContainer,
+                    textColor = colors.onAccentContainer
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(if (isCompactLayout) 10.dp else 13.dp))
         NeoDivider()
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(if (isCompactLayout) 9.dp else 11.dp))
 
-        val totalDevices = if (item.deviceGroups.isNotEmpty()) item.deviceGroups.sumOf { it.devices.size } else item.compatibleDevices.size
+        val totalDevices = allList.size
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1306,45 +1564,56 @@ fun NEMinuteProductCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = "DEVICES",
-                    style = NeoTextStyles.MonoSmall.copy(letterSpacing = 1.2.sp),
+                    text = "Devices",
+                    style = NeoTextStyles.MonoSmall.copy(fontWeight = FontWeight.Medium),
                     color = colors.textSecondary
                 )
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
                         .background(colors.secondaryCard)
-                        .border(1.5.dp, colors.border, RoundedCornerShape(6.dp))
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = "$totalDevices",
-                        style = NeoTextStyles.MonoSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                        style = NeoTextStyles.MonoSmall.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold),
                         color = colors.textPrimary
                     )
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 NeoCardActionButton(
-                    label = "COPY",
+                    label = "Copy",
                     icon = Icons.Default.ContentCopy,
                     backgroundColor = colors.secondaryCard,
                     contentColor = colors.textPrimary,
                     onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
                         onCopyClick(cardFormattedText)
                     }
                 )
 
                 NeoCardActionButton(
-                    label = "SHARE",
+                    label = "WA",
+                    icon = Icons.AutoMirrored.Filled.Chat,
+                    backgroundColor = WhatsAppGreen,
+                    contentColor = Color.White,
+                    onClick = {
+                        performConfiguredHaptic(view, uiConfig.hapticStrength)
+                        shareToWhatsApp(context, cardFormattedText)
+                        onShareClick(item)
+                    }
+                )
+
+                NeoCardActionButton(
+                    label = "Share",
                     icon = Icons.Default.Share,
                     backgroundColor = colors.accent,
                     contentColor = colors.onAccent,
                     onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        performConfiguredHaptic(view, uiConfig.hapticStrength)
                         executeAppShare(context, cardFormattedText, shareMethod)
                         onShareClick(item)
                     }
@@ -1357,12 +1626,12 @@ fun NEMinuteProductCard(
         if (item.deviceGroups.isNotEmpty()) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 item.deviceGroups.forEachIndexed { index, group ->
-                    if (index > 0) Spacer(modifier = Modifier.height(12.dp))
-                    val rawName = group.groupName.trim().uppercase()
-                    val labelText = if (rawName.contains("MODEL CODE")) rawName else "$rawName (MODEL CODE)"
+                    if (index > 0) Spacer(modifier = Modifier.height(10.dp))
+                    val rawName = group.groupName.trim()
+                    val labelText = if (rawName.contains("model code", ignoreCase = true)) rawName else "$rawName (Model Code)"
                     Text(
                         text = labelText,
-                        style = NeoTextStyles.MonoSmall.copy(fontSize = 10.5.sp, letterSpacing = 1.sp),
+                        style = NeoTextStyles.MonoSmall.copy(fontSize = 11.sp),
                         color = colors.textSecondary,
                         modifier = Modifier.padding(bottom = 8.dp)
                     )
@@ -1370,8 +1639,9 @@ fun NEMinuteProductCard(
                         devices = group.devices,
                         searchHighlight = searchHighlight,
                         highlightColor = colors.accent,
+                        compact = isCompactLayout,
                         onModelClick = { dev ->
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            performConfiguredHaptic(view, uiConfig.hapticStrength)
                             onCopyClick(dev)
                         }
                     )
@@ -1380,8 +1650,8 @@ fun NEMinuteProductCard(
         } else {
             if (item.title.isNotBlank()) {
                 Text(
-                    text = "${item.title.trim().uppercase()} (MODEL CODE)",
-                    style = NeoTextStyles.MonoSmall.copy(fontSize = 10.5.sp, letterSpacing = 1.sp),
+                    text = "${item.title.trim()} (Model Code)",
+                    style = NeoTextStyles.MonoSmall.copy(fontSize = 11.sp),
                     color = colors.textSecondary,
                     modifier = Modifier.padding(bottom = 8.dp)
                 )
@@ -1390,8 +1660,9 @@ fun NEMinuteProductCard(
                 devices = item.compatibleDevices,
                 searchHighlight = searchHighlight,
                 highlightColor = colors.accent,
+                compact = isCompactLayout,
                 onModelClick = { dev ->
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    performConfiguredHaptic(view, uiConfig.hapticStrength)
                     onCopyClick(dev)
                 }
             )
@@ -1400,11 +1671,12 @@ fun NEMinuteProductCard(
 }
 
 /**
- * Flat Neo-Brutalist skeleton loader using solid blocks and animated segmented progress (NO gradients).
+ * Material 3 Skeleton Loader with GPU-cached tonal shimmer and segmented progress bar.
  */
 @Composable
 fun SkeletonLoadingList(modifier: Modifier = Modifier, count: Int = 4) {
     val colors = NeoTheme.colors
+    val shimmerProgress = rememberNeoShimmerProgress()
     var activeStep by remember { mutableStateOf(1) }
 
     LaunchedEffect(Unit) {
@@ -1427,7 +1699,7 @@ fun SkeletonLoadingList(modifier: Modifier = Modifier, count: Int = 4) {
                 contentPadding = PaddingValues(14.dp)
             ) {
                 Text(
-                    text = "LOADING COMPATIBILITY DATA...",
+                    text = "Loading compatibility data...",
                     style = NeoTextStyles.MonoSmall,
                     color = colors.textSecondary
                 )
@@ -1441,49 +1713,13 @@ fun SkeletonLoadingList(modifier: Modifier = Modifier, count: Int = 4) {
             key = { index -> "skeleton_card_$index" },
             contentType = { "skeleton_card" }
         ) {
-            NeoCard(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = NeoDimens.CardRadius,
-                backgroundColor = colors.card,
-                contentPadding = PaddingValues(18.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(0.6f)
-                        .height(18.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(colors.switchOffTrack)
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(0.35f)
-                        .height(14.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(colors.switchOffTrack)
-                )
-                Spacer(modifier = Modifier.height(14.dp))
-                NeoDivider()
-                Spacer(modifier = Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    repeat(3) {
-                        Box(
-                            modifier = Modifier
-                                .width(74.dp)
-                                .height(28.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(colors.switchOffTrack)
-                                .border(1.5.dp, colors.border.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
-                        )
-                    }
-                }
-            }
+            NeoSkeletonShimmerCard(shimmerProgress = shimmerProgress)
         }
     }
 }
 
 /**
- * Empty state card with Neo-Brutalist styling and technician tips.
+ * Empty state card with clean Material 3 styling and search tips.
  */
 @Composable
 fun EmptyStateView(
@@ -1508,8 +1744,7 @@ fun EmptyStateView(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 NeoStickerLabel(
-                    text = "NO MATCHES",
-                    rotationDegrees = -2f,
+                    text = "No matches",
                     backgroundColor = colors.secondaryCard,
                     textColor = colors.textPrimary
                 )
@@ -1519,9 +1754,9 @@ fun EmptyStateView(
                 NeoLeadingIconSquare(
                     icon = Icons.Default.SearchOff,
                     size = 56.dp,
-                    iconSize = 28.dp,
-                    tintColor = colors.accent,
-                    iconColor = colors.onAccent
+                    iconSize = 26.dp,
+                    tintColor = colors.accentContainer,
+                    iconColor = colors.onAccentContainer
                 )
 
                 Spacer(modifier = Modifier.height(14.dp))
@@ -1538,13 +1773,13 @@ fun EmptyStateView(
                 Spacer(modifier = Modifier.height(12.dp))
 
                 Text(
-                    text = "TECHNICIAN TIPS",
+                    text = "Search tips",
                     style = NeoTextStyles.MonoSmall,
                     color = colors.textSecondary
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "• Try entering just the model number (e.g. \"V70\")\n• Remove \"Pro\" or \"5G\" for broader cross-matches\n• Check both Meibo & NE-Minute tabs below",
+                    text = "• Try entering just the model number (e.g. \"V70\")\n• Remove \"Pro\" or \"5G\" for broader cross-matches\n• Check both Meibo and NE-Minute tabs below",
                     style = NeoTextStyles.Subtitle,
                     color = colors.textSecondary,
                     textAlign = TextAlign.Center,
@@ -1556,7 +1791,7 @@ fun EmptyStateView(
 }
 
 /**
- * Recent searches row with rotated sticker pill label and NeoChips.
+ * Recent searches row with clean tonal badge and chips.
  */
 @Composable
 fun RecentSearchesRow(
@@ -1573,14 +1808,12 @@ fun RecentSearchesRow(
             .fillMaxWidth()
             .padding(vertical = 2.dp)
     ) {
-        NeoStickerLabel(
-            text = "RECENT SEARCHES",
-            rotationDegrees = -2f,
-            backgroundColor = colors.secondaryCard,
-            textColor = colors.textPrimary
+        Text(
+            text = "Recent searches",
+            style = NeoTextStyles.MonoSmall.copy(fontSize = 11.sp),
+            color = colors.textSecondary,
+            modifier = Modifier.padding(start = 2.dp, bottom = 6.dp)
         )
-
-        Spacer(modifier = Modifier.height(8.dp))
 
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1601,15 +1834,14 @@ fun RecentSearchesRow(
                                 .size(18.dp)
                                 .clip(CircleShape)
                                 .background(colors.secondaryCard)
-                                .border(1.5.dp, colors.border, CircleShape)
                                 .clickable { onDeleteClick(search.query) },
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Clear,
                                 contentDescription = "Delete",
-                                tint = colors.textPrimary,
-                                modifier = Modifier.size(11.dp)
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(12.dp)
                             )
                         }
                     },
@@ -1621,46 +1853,86 @@ fun RecentSearchesRow(
 }
 
 /**
- * 64dp product thumbnail loader:
- * - Loads product image when imageUrl is present
- * - Shows tempered glass fallback icon when imageUrl is empty
- * - Shows search icon when the image fails to load
+ * Exact-sized product thumbnail loader respecting [ImageLoadMode].
  */
 @Composable
 fun ItemImage(
     imageUrl: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    sizeDp: Dp = 64.dp,
+    onClick: (() -> Unit)? = null
 ) {
     val colors = NeoTheme.colors
-    if (imageUrl.isNotEmpty()) {
+    val imageLoadMode = NeoTheme.uiConfig.imageLoadMode
+    val clickMod = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
+
+    if (imageUrl.isNotEmpty() && imageLoadMode != ImageLoadMode.TEXT_ONLY_TURBO) {
         var isError by remember(imageUrl) { mutableStateOf(false) }
         val context = LocalContext.current
-        val imageRequest = ImageRequest.Builder(context)
-            .data(imageUrl)
-            .crossfade(true)
-            .size(256)
-            .memoryCachePolicy(CachePolicy.ENABLED)
-            .diskCachePolicy(CachePolicy.ENABLED)
-            .build()
+        val density = LocalDensity.current
+        val targetPx = remember(sizeDp, imageLoadMode, density) {
+            val rawPx = with(density) { sizeDp.roundToPx() }.coerceIn(48, 256)
+            when (imageLoadMode) {
+                ImageLoadMode.FAST_LIGHT -> rawPx.coerceAtMost(144)
+                ImageLoadMode.AUTO_HD -> rawPx.coerceAtMost(256)
+                ImageLoadMode.TEXT_ONLY_TURBO -> 64
+            }
+        }
+
+        val imageRequest = remember(imageUrl, targetPx, context) {
+            ImageRequest.Builder(context)
+                .data(imageUrl)
+                .crossfade(false)
+                .bitmapConfig(Bitmap.Config.RGB_565)
+                .size(targetPx, targetPx)
+                .memoryCachePolicy(CachePolicy.ENABLED)
+                .diskCachePolicy(CachePolicy.ENABLED)
+                .build()
+        }
 
         if (!isError) {
-            AsyncImage(
-                model = imageRequest,
-                contentDescription = "Product image",
-                modifier = modifier.background(colors.secondaryCard),
-                contentScale = ContentScale.Crop,
-                onError = { isError = true }
-            )
+            Box(modifier = modifier.then(clickMod)) {
+                AsyncImage(
+                    model = imageRequest,
+                    contentDescription = "Product image",
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(colors.secondaryCard),
+                    contentScale = ContentScale.Crop,
+                    onError = { isError = true }
+                )
+                if (onClick != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(3.dp)
+                            .size(16.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(colors.card.copy(alpha = 0.88f))
+                            .border(1.dp, colors.border, RoundedCornerShape(4.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ZoomIn,
+                            contentDescription = "Zoom product image",
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(11.dp)
+                        )
+                    }
+                }
+            }
         } else {
             Box(
-                modifier = modifier.background(colors.secondaryCard),
+                modifier = modifier
+                    .background(colors.secondaryCard)
+                    .then(clickMod),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Default.Search,
                     contentDescription = "Image unavailable",
                     tint = colors.textSecondary,
-                    modifier = Modifier.size(24.dp)
+                    modifier = Modifier.size(22.dp)
                 )
             }
         }
@@ -1686,12 +1958,14 @@ fun DeviceChips(
     devices: List<String>,
     searchHighlight: String,
     highlightColor: Color = NeoTheme.colors.accent,
+    compact: Boolean = false,
     onModelClick: (String) -> Unit = {}
 ) {
     var isExpanded by remember { mutableStateOf(false) }
-    val displayLimit = 6
+    val displayLimit = if (compact) 4 else 6
     val hasMore = devices.size > displayLimit
     val colors = NeoTheme.colors
+    val uiConfig = NeoTheme.uiConfig
 
     val sortedDevices = remember(devices, searchHighlight) {
         if (searchHighlight.isBlank()) devices
@@ -1710,7 +1984,11 @@ fun DeviceChips(
         }
     }
 
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (!uiConfig.animationsDisabled) Modifier.animateContentSize() else Modifier)
+    ) {
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1729,35 +2007,33 @@ fun DeviceChips(
             if (!isExpanded && hasMore) {
                 val remaining = sortedDevices.size - displayLimit
                 NeoDashedChip(
-                    label = "+$remaining MORE",
+                    label = "+$remaining more",
                     onClick = { isExpanded = true },
-                    cornerRadius = 11.dp,
+                    cornerRadius = 10.dp,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                 )
             }
         }
 
         if (hasMore) {
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
             NeoSecondaryButton(
-                text = if (isExpanded) "SHOW LESS" else "SHOW ALL (${devices.size})",
+                text = if (isExpanded) "Show Less" else "Show All (${devices.size})",
                 leadingIcon = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
                 onClick = { isExpanded = !isExpanded },
                 backgroundColor = colors.secondaryCard,
-                cornerRadius = 14.dp,
+                cornerRadius = 12.dp,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(44.dp)
+                    .height(42.dp)
             )
         }
     }
 }
 
 /**
- * Model chip without copy icon:
- * - Tapping copies that model name
- * - Matched/searched model gets accent fill + leading star icon
+ * Clean Material 3 model chip with tap-to-copy and query match highlighting.
  */
 @Composable
 fun DeviceChipItem(
@@ -1767,6 +2043,8 @@ fun DeviceChipItem(
     onClick: () -> Unit
 ) {
     val colors = NeoTheme.colors
+    val uiConfig = NeoTheme.uiConfig
+    val view = LocalView.current
     val isHighlighted = remember(device, searchHighlight) {
         if (searchHighlight.isBlank()) false
         else {
@@ -1776,31 +2054,36 @@ fun DeviceChipItem(
         }
     }
 
-    val shape = RoundedCornerShape(11.dp)
+    val shape = RoundedCornerShape(9.dp)
     val bg = if (isHighlighted) highlightColor else colors.secondaryCard
     val fg = if (isHighlighted) colors.onAccent else colors.textPrimary
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
+    val stroke = if (isHighlighted) null else BorderStroke(1.dp, colors.border.copy(alpha = 0.85f))
 
-    Box(
-        modifier = Modifier
-            .graphicsLayer {
-                if (isPressed) {
-                    translationX = 1.5.dp.toPx()
-                    translationY = 1.5.dp.toPx()
-                }
-            }
-            .clip(shape)
-            .background(if (isPressed) colors.selectedChipBg else bg)
-            .border(2.dp, colors.border, shape)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick
+    val formattedLabel = remember(device, searchHighlight, isHighlighted, fg, colors.card) {
+        if (isHighlighted) {
+            highlightModelText(
+                text = device,
+                query = searchHighlight,
+                highlightBg = colors.card.copy(alpha = 0.22f),
+                highlightFg = fg
             )
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+        } else {
+            androidx.compose.ui.text.AnnotatedString(device)
+        }
+    }
+
+    Surface(
+        onClick = {
+            performConfiguredHaptic(view, uiConfig.hapticStrength)
+            onClick()
+        },
+        shape = shape,
+        color = bg,
+        contentColor = fg,
+        border = stroke
     ) {
         Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
@@ -1808,26 +2091,27 @@ fun DeviceChipItem(
                 Icon(
                     imageVector = Icons.Default.Star,
                     contentDescription = "Matched model",
-                    tint = if (isPressed) colors.selectedChipText else fg,
-                    modifier = Modifier.size(13.dp)
+                    tint = fg,
+                    modifier = Modifier.size(12.dp)
                 )
             }
             Text(
-                text = device,
+                text = formattedLabel,
                 style = NeoTextStyles.MonoSmall.copy(
-                    fontSize = 11.sp,
-                    letterSpacing = 0.3.sp,
-                    fontWeight = FontWeight.Bold
+                    fontSize = 11.5.sp,
+                    letterSpacing = 0.2.sp,
+                    fontWeight = if (isHighlighted) FontWeight.SemiBold else FontWeight.Medium
                 ),
-                color = if (isPressed) colors.selectedChipText else fg
+                color = fg
             )
         }
     }
 }
 
 /**
- * Live Neo-Brutalist Preview Card in Settings responding to Theme, Accent Color, Corner Radius & Density.
+ * Interactive Live Material 3 Theme & Surface Preview Card in Appearance Settings.
  */
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun SettingsPreviewCard(
     cardStyle: String,
@@ -1838,13 +2122,16 @@ fun SettingsPreviewCard(
     modifier: Modifier = Modifier
 ) {
     val colors = NeoTheme.colors
-    val radius = cornerRadiusDp.coerceIn(20, 28).dp
+    val uiConfig = NeoTheme.uiConfig
+    val radius = cornerRadiusDp.coerceIn(8, 24).dp
+    var previewPinned by remember { mutableStateOf(true) }
+    val themeName = AppThemeMode.fromKey(uiConfig.themeMode).label
 
     NeoCard(
         modifier = modifier.fillMaxWidth(),
         cornerRadius = radius,
         backgroundColor = colors.secondaryCard,
-        contentPadding = PaddingValues(if (isCompact) 14.dp else 18.dp)
+        contentPadding = PaddingValues(if (isCompact) 14.dp else 16.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1858,7 +2145,7 @@ fun SettingsPreviewCard(
             ) {
                 NeoLeadingIconSquare(
                     icon = Icons.Default.Style,
-                    size = 42.dp,
+                    size = if (isCompact) 38.dp else 42.dp,
                     iconSize = 20.dp
                 )
                 Column {
@@ -1868,46 +2155,61 @@ fun SettingsPreviewCard(
                         color = colors.textPrimary
                     )
                     Text(
-                        text = "ACCENT: ${accentColor.uppercase()} • ${radius.value.toInt()}DP",
-                        style = NeoTextStyles.MonoSmall.copy(fontSize = 9.5.sp),
+                        text = "$themeName · ${uiConfig.neoStylePreset.label}",
+                        style = NeoTextStyles.MonoSmall.copy(fontSize = 10.5.sp),
                         color = colors.textSecondary
                     )
                 }
             }
 
+            NeoIconButton(
+                icon = if (previewPinned) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                contentDescription = "Preview pin toggle",
+                onClick = { previewPinned = !previewPinned },
+                size = 34.dp,
+                iconSize = 16.dp,
+                backgroundColor = if (previewPinned) colors.accent else colors.card,
+                iconTint = if (previewPinned) colors.onAccent else colors.textPrimary,
+                cornerRadius = 10.dp
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        NeoDivider()
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                DeviceChipItem(
+                    device = "V70 Elite",
+                    searchHighlight = "V70",
+                    highlightColor = colors.accent,
+                    onClick = {}
+                )
+                DeviceChipItem(
+                    device = "V70 Pro",
+                    searchHighlight = "",
+                    highlightColor = colors.accent,
+                    onClick = {}
+                )
+            }
             NeoStickerLabel(
-                text = "MATCH",
-                rotationDegrees = 2f,
+                text = "${radius.value.toInt()}dp",
                 backgroundColor = colors.accent,
                 textColor = colors.onAccent
             )
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
-        NeoDivider()
-        Spacer(modifier = Modifier.height(12.dp))
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            DeviceChipItem(
-                device = "V70 Elite",
-                searchHighlight = "V70",
-                highlightColor = colors.accent,
-                onClick = {}
-            )
-            DeviceChipItem(
-                device = "V70 Pro",
-                searchHighlight = "",
-                highlightColor = colors.accent,
-                onClick = {}
-            )
-        }
-
-        Spacer(modifier = Modifier.height(12.dp))
-        NeoProgressSegments(totalSegments = 4, filledSegments = 3, segmentHeight = 10.dp)
+        Spacer(modifier = Modifier.height(10.dp))
+        NeoProgressSegments(totalSegments = 4, filledSegments = 3, segmentHeight = 8.dp)
     }
 }
 
-// ================= BRAND LOGOS (FLAT NEO-BRUTALIST) =================
+// ================= BRAND LOGOS =================
 
 @Composable
 fun MeiboLogoIcon(modifier: Modifier = Modifier) {
@@ -1947,7 +2249,7 @@ fun MeiboFullBrandLogo(modifier: Modifier = Modifier) {
                 text = "MEIBO",
                 style = NeoTextStyles.ScreenTitle.copy(
                     fontSize = 22.sp,
-                    fontWeight = FontWeight.Black,
+                    fontWeight = FontWeight.Bold,
                     letterSpacing = 1.5.sp
                 ),
                 color = colors.textPrimary
@@ -1957,7 +2259,6 @@ fun MeiboFullBrandLogo(modifier: Modifier = Modifier) {
                     .size(10.dp)
                     .clip(RoundedCornerShape(3.dp))
                     .background(colors.accent)
-                    .border(1.5.dp, colors.border, RoundedCornerShape(3.dp))
             )
         }
         Text(
@@ -2060,7 +2361,7 @@ fun NEMinuteFullBrandLogo(modifier: Modifier = Modifier) {
                     text = "NE MIN",
                     style = NeoTextStyles.ScreenTitle.copy(
                         fontSize = 18.sp,
-                        fontWeight = FontWeight.Black,
+                        fontWeight = FontWeight.Bold,
                         fontStyle = FontStyle.Italic
                     ),
                     color = colors.textPrimary
@@ -2094,7 +2395,7 @@ fun NEMinuteFullBrandLogo(modifier: Modifier = Modifier) {
                     text = "TE",
                     style = NeoTextStyles.ScreenTitle.copy(
                         fontSize = 18.sp,
-                        fontWeight = FontWeight.Black,
+                        fontWeight = FontWeight.Bold,
                         fontStyle = FontStyle.Italic
                     ),
                     color = colors.textPrimary
@@ -2112,7 +2413,7 @@ fun NEMinuteFullBrandLogo(modifier: Modifier = Modifier) {
 }
 
 /**
- * 3-slide Neo-Brutalist intro modal with rotated sticker badge and segmented progress bar.
+ * 3-slide Material 3 onboarding dialog with segmented progress bar.
  */
 @Composable
 fun FirstTimeTipsDialog(
@@ -2131,13 +2432,13 @@ fun FirstTimeTipsDialog(
             ),
             Triple(
                 Icons.Default.SwapHoriz,
-                "Switch brands",
+                "Switch catalogs",
                 "Use the Meibo and NE-Minute tabs at the bottom to check both catalogs."
             ),
             Triple(
                 Icons.Default.Share,
                 "Copy & Share",
-                "Tap copy or WhatsApp on any result to share compatible models instantly."
+                "Tap Copy or WhatsApp on any result to share compatible models instantly."
             )
         )
     }
@@ -2145,7 +2446,7 @@ fun FirstTimeTipsDialog(
     NeoDialogContainer(
         onDismissRequest = onDismiss,
         title = slides[currentSlide].second,
-        badgeText = "TIP ${currentSlide + 1} OF 3",
+        badgeText = "Tip ${currentSlide + 1} of 3",
         icon = slides[currentSlide].first
     ) {
         Text(
@@ -2159,7 +2460,7 @@ fun FirstTimeTipsDialog(
         NeoProgressSegments(
             totalSegments = 3,
             filledSegments = currentSlide + 1,
-            segmentHeight = 12.dp
+            segmentHeight = 10.dp
         )
 
         Spacer(modifier = Modifier.height(20.dp))
@@ -2203,7 +2504,7 @@ fun FirstTimeTipsDialog(
 }
 
 /**
- * Compact Neo-Brutalist banner shown at the top of search results whenever SmartQueryEngine
+ * Compact Material 3 banner shown at the top of search results whenever SmartQueryEngine
  * matched via a fallback query or offers identical-screen twin phone aliases.
  */
 @Composable
@@ -2237,15 +2538,15 @@ fun NeoFallbackMatchBanner(
 
     val colors = NeoTheme.colors
     val haptic = LocalHapticFeedback.current
-    val badgeColor = if (resolution.isLastResortTrim) AccentAmber else colors.accent
-    val badgeTextColor = if (resolution.isLastResortTrim) NeoInkDark else colors.onAccent
-    val badgeLabel = if (resolution.isLastResortTrim) "VERIFY FIT" else "AUTO-MATCHED"
+    val badgeColor = if (resolution.isLastResortTrim) AccentAmber.copy(alpha = 0.16f) else colors.accentContainer
+    val badgeTextColor = if (resolution.isLastResortTrim) AccentAmber else colors.onAccentContainer
+    val badgeLabel = if (resolution.isLastResortTrim) "Verify fit" else "Auto-matched"
 
     NeoCard(
         modifier = modifier
             .fillMaxWidth()
             .testTag("fallback_match_banner"),
-        cornerRadius = 18.dp,
+        cornerRadius = 16.dp,
         backgroundColor = colors.secondaryCard,
         contentPadding = PaddingValues(14.dp)
     ) {
@@ -2256,7 +2557,6 @@ fun NeoFallbackMatchBanner(
         ) {
             NeoStickerLabel(
                 text = badgeLabel,
-                rotationDegrees = -2f,
                 backgroundColor = badgeColor,
                 textColor = badgeTextColor,
                 icon = if (resolution.isLastResortTrim) Icons.Default.WarningAmber else Icons.Default.AutoAwesome
@@ -2265,8 +2565,8 @@ fun NeoFallbackMatchBanner(
             Column(modifier = Modifier.weight(1f)) {
                 if (showFallback) {
                     Text(
-                        text = "AUTO-MATCHED: \"${resolution.matchedQuery}\"",
-                        style = NeoTextStyles.MonoSmall.copy(fontWeight = FontWeight.Bold, fontSize = 11.sp),
+                        text = "Matched: \"${resolution.matchedQuery}\"",
+                        style = NeoTextStyles.MonoSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp),
                         color = colors.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -2280,8 +2580,8 @@ fun NeoFallbackMatchBanner(
                     )
                 } else {
                     Text(
-                        text = "TWIN SCREEN ALIASES AVAILABLE",
-                        style = NeoTextStyles.MonoSmall.copy(fontWeight = FontWeight.Bold, fontSize = 11.sp),
+                        text = "Twin screen aliases available",
+                        style = NeoTextStyles.MonoSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp),
                         color = colors.textPrimary
                     )
                     Text(
@@ -2298,8 +2598,8 @@ fun NeoFallbackMatchBanner(
             NeoDivider()
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = if (resolution.aliasSuggestions.isNotEmpty()) "TWIN MODELS & TRIED QUERIES" else "ALTERNATIVE QUERIES",
-                style = NeoTextStyles.MonoSmall.copy(fontSize = 9.5.sp, letterSpacing = 1.sp),
+                text = if (resolution.aliasSuggestions.isNotEmpty()) "Twin models & tried queries" else "Alternative queries",
+                style = NeoTextStyles.MonoSmall.copy(fontSize = 10.5.sp),
                 color = colors.textSecondary
             )
             Spacer(modifier = Modifier.height(6.dp))
@@ -2326,4 +2626,3 @@ fun NeoFallbackMatchBanner(
         }
     }
 }
-

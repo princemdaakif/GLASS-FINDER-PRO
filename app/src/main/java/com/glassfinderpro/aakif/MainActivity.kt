@@ -1,6 +1,7 @@
 package com.glassfinderpro.aakif
 
 import android.Manifest
+import android.app.Activity
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
@@ -16,12 +17,12 @@ import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -32,23 +33,30 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.core.view.WindowCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.glassfinderpro.aakif.ui.*
 import com.glassfinderpro.aakif.ui.theme.*
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
 
@@ -56,44 +64,47 @@ class MainActivity : ComponentActivity() {
     private val neMinuteViewModel: NEMinuteViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        // Enable high refresh rate support on supported displays
-        try {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
-                val display = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                    display
-                } else {
-                    @Suppress("DEPRECATION")
-                    windowManager.defaultDisplay
-                }
-                display?.supportedModes?.maxByOrNull { it.refreshRate }?.let { mode ->
-                    window.attributes = window.attributes.apply {
-                        preferredDisplayModeId = mode.modeId
-                    }
-                }
-            }
-        } catch (_: Throwable) {}
-
         val themePreferences = ThemePreferences(applicationContext)
-        val database = AppDatabase.getDatabase(applicationContext)
+        val pinnedStorage = PinnedGlassStorage(applicationContext)
+        val database by lazy { AppDatabase.getDatabase(applicationContext) }
 
         setContent {
             val scope = rememberCoroutineScope()
             val haptic = LocalHapticFeedback.current
 
-            // Observe persisted design, appearance & performance preferences
-            val themeMode by themePreferences.themeMode.collectAsState(initial = "system")
-            val accentColor by themePreferences.accentColor.collectAsState(initial = "coral")
-            val cardStyle by themePreferences.cardStyle.collectAsState(initial = "neo")
-            val cornerRadius by themePreferences.cornerRadius.collectAsState(initial = 24)
-            val fontSize by themePreferences.fontSize.collectAsState(initial = "medium")
-            val isCompact by themePreferences.isCompact.collectAsState(initial = false)
-            val fastMode by themePreferences.fastMode.collectAsState(initial = true)
-            val smoothAnimations by themePreferences.smoothAnimations.collectAsState(initial = true)
-            val reduceAnimations by themePreferences.reduceAnimations.collectAsState(initial = false)
+            // Zero-flash synchronous initial theme/accent snapshot, kept synced with DataStore
+            val initialUiConfig = remember { themePreferences.getInitialUiConfig() }
+            val appUiConfig by themePreferences.appUiConfigFlow.collectAsStateWithLifecycle(initialValue = initialUiConfig)
             val noSearchHistory by themePreferences.noSearchHistory.collectAsState(initial = false)
+
+            // Live 90Hz/120Hz High Refresh Rate switching
+            LaunchedEffect(appUiConfig.highRefreshRate) {
+                try {
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                        val display = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                            display
+                        } else {
+                            @Suppress("DEPRECATION")
+                            windowManager.defaultDisplay
+                        }
+                        if (appUiConfig.highRefreshRate) {
+                            display?.supportedModes?.maxByOrNull { it.refreshRate }?.let { mode ->
+                                window.attributes = window.attributes.apply {
+                                    preferredDisplayModeId = mode.modeId
+                                }
+                            }
+                        } else {
+                            window.attributes = window.attributes.apply {
+                                preferredDisplayModeId = 0
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {}
+            }
 
             // Copy & Share preferences
             val includeDetailsShare by themePreferences.includeDetailsShare.collectAsState(initial = false)
@@ -112,31 +123,53 @@ class MainActivity : ComponentActivity() {
             val appLockPin by themePreferences.appLockPin.collectAsState(initial = "")
             val voiceSearchEnabled by themePreferences.voiceSearchEnabled.collectAsState(initial = true)
 
-            val recentSearches by database.searchDao().getRecentSearches().collectAsState(initial = emptyList())
+            // Non-blocking SQLite open & recent search collection off Frame 1
+            val recentSearches by produceState<List<RecentSearch>>(initialValue = emptyList(), database) {
+                val dao = withContext(Dispatchers.IO) { database.searchDao() }
+                dao.getRecentSearches().collect { value = it }
+            }
+            val pinnedItems by pinnedStorage.pinnedItems.collectAsStateWithLifecycle(initialValue = emptyList())
+            val pinnedIds by pinnedStorage.pinnedIds.collectAsStateWithLifecycle(initialValue = emptySet())
 
-            val designConfig = remember(cardStyle, cornerRadius, fontSize, isCompact, reduceAnimations, smoothAnimations) {
+            val reduceAnimations = appUiConfig.animationsDisabled
+
+            val designConfig = remember(appUiConfig) {
                 AppDesignConfig(
-                    cardStyle = cardStyle,
-                    cornerRadiusDp = cornerRadius,
-                    fontSize = fontSize,
-                    isCompact = isCompact,
-                    reduceAnimations = reduceAnimations,
-                    smoothAnimations = smoothAnimations
+                    cardStyle = appUiConfig.cardStyle,
+                    cornerRadiusDp = appUiConfig.cornerRadiusDp,
+                    fontSize = appUiConfig.fontSize,
+                    isCompact = appUiConfig.isCompact,
+                    reduceAnimations = appUiConfig.animationsDisabled,
+                    smoothAnimations = appUiConfig.smoothAnimations
                 )
             }
 
             MyApplicationTheme(
-                themeMode = themeMode,
-                accentColor = accentColor,
-                designConfig = designConfig
+                themeMode = appUiConfig.themeMode,
+                accentColor = appUiConfig.accentColor,
+                designConfig = designConfig,
+                uiConfig = appUiConfig
             ) {
+                // Dynamically sync status/navigation bar icon brightness to active Light/Dark theme
+                val view = LocalView.current
+                val isDarkTheme = NeoTheme.colors.isDark
+                if (!view.isInEditMode) {
+                    SideEffect {
+                        val window = (view.context as? Activity)?.window
+                        if (window != null) {
+                            WindowCompat.getInsetsController(window, view).apply {
+                                isAppearanceLightStatusBars = !isDarkTheme
+                                isAppearanceLightNavigationBars = !isDarkTheme
+                            }
+                        }
+                    }
+                }
+
                 val isOnline by checkConnectionState()
                 var wasOffline by remember { mutableStateOf(false) }
 
-                // App Lock State: locked until user enters correct PIN
                 var isAppUnlocked by remember(appLockEnabled) { mutableStateOf(!appLockEnabled) }
 
-                // Observe first-time tips preference
                 val hasSeenTips by themePreferences.hasSeenTips.collectAsState(initial = true)
                 var showFirstTimeTipsDialog by remember { mutableStateOf(false) }
                 var pendingUpdateRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
@@ -147,26 +180,26 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Defer all non-critical startup I/O off the main thread after first Compose frame
+                // Defer all background startup I/O off the main thread after first frame
                 LaunchedEffect(Unit) {
                     val appCtx = applicationContext
-                    val startupExceptionHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> }
-                    launch(kotlinx.coroutines.Dispatchers.IO + startupExceptionHandler) {
+                    val startupExceptionHandler = CoroutineExceptionHandler { _, _ -> }
+                    launch(Dispatchers.IO + startupExceptionHandler) {
                         try {
                             OnDeviceAiModelManager.initStatusOnceAsync(appCtx)
                         } catch (_: Throwable) {}
                     }
-                    launch(kotlinx.coroutines.Dispatchers.IO + startupExceptionHandler) {
+                    launch(Dispatchers.IO + startupExceptionHandler) {
                         try {
                             AppUpdateManager.cleanupOldApksAsync(appCtx)
                         } catch (_: Throwable) {}
                     }
-                    launch(kotlinx.coroutines.Dispatchers.IO + startupExceptionHandler) {
+                    launch(Dispatchers.IO + startupExceptionHandler) {
                         try {
                             SmartQueryEngine.warmPublicAliasesInBackground(appCtx)
                         } catch (_: Throwable) {}
                     }
-                    launch(kotlinx.coroutines.Dispatchers.IO + startupExceptionHandler) {
+                    launch(Dispatchers.IO + startupExceptionHandler) {
                         try {
                             when (val res = AppUpdateManager.checkForUpdate(
                                 context = appCtx,
@@ -215,7 +248,6 @@ class MainActivity : ComponentActivity() {
                 var loadingImeiNumber by remember { mutableStateOf("") }
                 var phonecheckResult by remember { mutableStateOf<PhonecheckResult?>(null) }
 
-                // Synchronized search across both Meibo and NE-Minute tabs
                 fun executeMeiboSearch(query: String) {
                     val q = query.trim()
                     if (q.isNotEmpty()) {
@@ -225,7 +257,7 @@ class MainActivity : ComponentActivity() {
                         neMinuteViewModel.searchWithQuery(q)
 
                         if (!noSearchHistory) {
-                            scope.launch {
+                            scope.launch(Dispatchers.IO) {
                                 try {
                                     database.searchDao().recordSearch(q)
                                 } catch (_: Exception) {}
@@ -243,7 +275,7 @@ class MainActivity : ComponentActivity() {
                         neMinuteViewModel.searchWithQuery(q)
 
                         if (!noSearchHistory) {
-                            scope.launch {
+                            scope.launch(Dispatchers.IO) {
                                 try {
                                     database.searchDao().recordSearch(q)
                                 } catch (_: Exception) {}
@@ -260,7 +292,6 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Handle valid IMEI scan or manual entry
                 fun handleValidImei(imei: String) {
                     showCameraScanner = false
                     showManualImeiDialog = false
@@ -332,7 +363,6 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Camera launcher to capture photo and redirect it to Google Lens
                 val takeLensPhotoLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.TakePicture()
                 ) { isSuccess ->
@@ -374,7 +404,7 @@ class MainActivity : ComponentActivity() {
                         currentLensPhotoUri = photoUri
                         Toast.makeText(context, "Take a photo to scan with Google Lens", Toast.LENGTH_SHORT).show()
                         takeLensPhotoLauncher.launch(photoUri)
-                    } catch (e: Exception) {
+                    } catch (_: Exception) {
                         waitingForScan = false
                         GoogleLensHelper.openGoogleLensDirectly(context) { errMsg ->
                             scope.launch { snackbarHostState.showSnackbar(errMsg) }
@@ -402,11 +432,20 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Google Lens resume lifecycle observer with clean disposal
+                var clipboardHint by remember { mutableStateOf<String?>(null) }
+                fun refreshClipboardHint() {
+                    val raw = GoogleLensHelper.getClipboardText(context).trim()
+                    clipboardHint = if (raw.length in 2..28 && !raw.contains('\n') && !raw.startsWith("http", ignoreCase = true)) {
+                        raw
+                    } else null
+                }
+
                 val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
                 DisposableEffect(lifecycleOwner) {
+                    refreshClipboardHint()
                     val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
                         if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                            refreshClipboardHint()
                             if (waitingForScan) {
                                 waitingForScan = false
                                 val newClipboard = GoogleLensHelper.getClipboardText(context)
@@ -434,7 +473,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                 } else {
                                     scope.launch {
-                                        snackbarHostState.showSnackbar("Tap 'Copy text' in Google Lens, then come back")
+                                        snackbarHostState.showSnackbar("Tap 'Copy text' in Google Lens, then return")
                                     }
                                 }
                             }
@@ -487,7 +526,7 @@ class MainActivity : ComponentActivity() {
                                                 meiboViewModel.resetState()
                                                 neMinuteViewModel.resetState()
                                                 scope.launch {
-                                                    snackbarHostState.showSnackbar("Search reset.")
+                                                    snackbarHostState.showSnackbar("Search reset")
                                                 }
                                             },
                                             onRefreshClick = {
@@ -523,6 +562,10 @@ class MainActivity : ComponentActivity() {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 currentTab = target
                                             }
+                                        },
+                                        onQuickScanClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            showCameraScanner = true
                                         }
                                     )
                                 }
@@ -536,7 +579,17 @@ class MainActivity : ComponentActivity() {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .then(if (activeTool == null) Modifier.padding(innerPadding) else Modifier)
+                                    .then(
+                                        if (activeTool == null && !showSettings) {
+                                            Modifier
+                                                .padding(top = innerPadding.calculateTopPadding())
+                                                .imePadding()
+                                        } else if (activeTool == null) {
+                                            Modifier.padding(innerPadding)
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
                             ) {
                                 if (activeTool != null) {
                                     when (activeTool) {
@@ -597,7 +650,7 @@ class MainActivity : ComponentActivity() {
                                                     neMinuteViewModel.updateInputText("")
                                                 } else {
                                                     debounceJob = scope.launch {
-                                                        delay(300)
+                                                        delay(280)
                                                         meiboViewModel.updateInputText(newText)
                                                         neMinuteViewModel.updateInputText(newText)
                                                     }
@@ -615,7 +668,7 @@ class MainActivity : ComponentActivity() {
                                                 executeSearchForCurrentTab(query)
                                             },
                                             onDeleteRecentSearch = { query ->
-                                                scope.launch {
+                                                scope.launch(Dispatchers.IO) {
                                                     try {
                                                         database.searchDao().deleteSearchCaseInsensitive(query)
                                                     } catch (_: Exception) {}
@@ -647,12 +700,44 @@ class MainActivity : ComponentActivity() {
                                             onDismissSuggestions = {
                                                 didYouMeanSuggestions = emptyList()
                                             },
+                                            onScanClick = { showCameraScanner = true },
+                                            clipboardHint = clipboardHint,
+                                            onPasteClipboardClick = {
+                                                clipboardHint?.let { clip ->
+                                                    executeSearchForCurrentTab(clip)
+                                                    clipboardHint = null
+                                                }
+                                            },
+                                            onSyncToOtherTabClick = {
+                                                val targetTab = if (currentTab == 0) 1 else 0
+                                                currentTab = targetTab
+                                                if (currentSearchText.isNotBlank()) {
+                                                    executeSearchForCurrentTab(currentSearchText)
+                                                }
+                                            },
+                                            otherTabLabel = if (currentTab == 0) "NE-Minute" else "Meibo",
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(horizontal = NeoDimens.ScreenPadding, vertical = 8.dp)
+                                                .padding(horizontal = NeoDimens.ScreenPadding, vertical = 10.dp)
                                         )
 
-                                        val transitionTweenDuration = if (reduceAnimations) 40 else 180
+                                        val cycleLayoutMode = remember(appUiConfig.catalogLayoutMode) {
+                                            {
+                                                val modes = CatalogLayoutMode.entries
+                                                val next = modes[(modes.indexOf(appUiConfig.catalogLayoutMode) + 1) % modes.size]
+                                                scope.launch {
+                                                    themePreferences.setCatalogLayoutMode(next)
+                                                    snackbarHostState.showSnackbar("View: ${next.label}")
+                                                }
+                                                Unit
+                                            }
+                                        }
+
+                                        val transitionTweenDuration = when {
+                                            reduceAnimations -> 1
+                                            appUiConfig.motionProfile == MotionProfile.SNAPPY_FAST -> 110
+                                            else -> 180
+                                        }
                                         AnimatedContent(
                                             targetState = currentTab,
                                             modifier = Modifier
@@ -660,7 +745,7 @@ class MainActivity : ComponentActivity() {
                                                 .weight(1f),
                                             transitionSpec = {
                                                 if (reduceAnimations) {
-                                                    fadeIn(tween(40)).togetherWith(fadeOut(tween(40)))
+                                                    fadeIn(tween(1)).togetherWith(fadeOut(tween(1)))
                                                 } else if (targetState > initialState) {
                                                     (slideInHorizontally(
                                                         animationSpec = tween(transitionTweenDuration, easing = FastOutSlowInEasing),
@@ -670,7 +755,7 @@ class MainActivity : ComponentActivity() {
                                                             slideOutHorizontally(
                                                                 animationSpec = tween(transitionTweenDuration, easing = FastOutSlowInEasing),
                                                                 targetOffsetX = { fullWidth -> (-fullWidth * 0.12f).toInt() }
-                                                            ) + fadeOut(tween(transitionTweenDuration - 20, easing = FastOutLinearInEasing))
+                                                            ) + fadeOut(tween((transitionTweenDuration - 20).coerceAtLeast(10), easing = FastOutLinearInEasing))
                                                         )
                                                 } else {
                                                     (slideInHorizontally(
@@ -681,7 +766,7 @@ class MainActivity : ComponentActivity() {
                                                             slideOutHorizontally(
                                                                 animationSpec = tween(transitionTweenDuration, easing = FastOutSlowInEasing),
                                                                 targetOffsetX = { fullWidth -> (fullWidth * 0.12f).toInt() }
-                                                            ) + fadeOut(tween(transitionTweenDuration - 20, easing = FastOutLinearInEasing))
+                                                            ) + fadeOut(tween((transitionTweenDuration - 20).coerceAtLeast(10), easing = FastOutLinearInEasing))
                                                         )
                                                 }
                                             },
@@ -698,6 +783,19 @@ class MainActivity : ComponentActivity() {
                                                     includeDetailsShare = includeDetailsShare,
                                                     shareMethod = shareMethod,
                                                     shareAllSeparator = shareAllSeparator,
+                                                    pinnedItems = pinnedItems,
+                                                    pinnedIds = pinnedIds,
+                                                    onTogglePinProduct = { prod ->
+                                                        scope.launch {
+                                                            val added = pinnedStorage.togglePinProduct(prod, meiboSearchText)
+                                                            snackbarHostState.showSnackbar(if (added) "Pinned glass ✓" else "Removed pin")
+                                                        }
+                                                    },
+                                                    onUnpinItem = { id ->
+                                                        scope.launch { pinnedStorage.removePin(id) }
+                                                    },
+                                                    layoutMode = appUiConfig.catalogLayoutMode,
+                                                    onCycleLayoutMode = cycleLayoutMode,
                                                     viewModel = meiboViewModel
                                                 )
                                                 1 -> NEMinuteScreen(
@@ -710,6 +808,19 @@ class MainActivity : ComponentActivity() {
                                                     includeDetailsShare = includeDetailsShare,
                                                     shareMethod = shareMethod,
                                                     shareAllSeparator = shareAllSeparator,
+                                                    pinnedItems = pinnedItems,
+                                                    pinnedIds = pinnedIds,
+                                                    onTogglePinItem = { item ->
+                                                        scope.launch {
+                                                            val added = pinnedStorage.togglePinNEMinute(item, neMinuteSearchText)
+                                                            snackbarHostState.showSnackbar(if (added) "Pinned glass ✓" else "Removed pin")
+                                                        }
+                                                    },
+                                                    onUnpinItem = { id ->
+                                                        scope.launch { pinnedStorage.removePin(id) }
+                                                    },
+                                                    layoutMode = appUiConfig.catalogLayoutMode,
+                                                    onCycleLayoutMode = cycleLayoutMode,
                                                     viewModel = neMinuteViewModel
                                                 )
                                             }
@@ -719,7 +830,6 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        // Dialogs & Modals
                         if (showCameraScanner) {
                             ImeiCameraScanner(
                                 initialTorchOn = scannerFlashlight,
@@ -828,36 +938,34 @@ class MainActivity : ComponentActivity() {
 }
 
 /**
- * Neo-Brutalist Snackbar toast with thick border and hard shadow.
+ * Clean Material 3 Snackbar pill.
  */
 @Composable
 fun NeoSnackbar(message: String) {
     val colors = NeoTheme.colors
-    Box(
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = NeoDimens.ScreenPadding, vertical = 10.dp)
+            .padding(horizontal = NeoDimens.ScreenPadding, vertical = 10.dp),
+        shape = RoundedCornerShape(14.dp),
+        color = colors.selectedChipBg,
+        contentColor = colors.selectedChipText,
+        shadowElevation = if (colors.isAmoled) 0.dp else 4.dp
     ) {
-        NeoCard(
-            modifier = Modifier.fillMaxWidth(),
-            cornerRadius = 16.dp,
-            backgroundColor = colors.selectedChipBg,
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
-        ) {
-            Text(
-                text = message.uppercase(),
-                style = NeoTextStyles.MonoSmall.copy(fontSize = 11.5.sp),
-                color = colors.selectedChipText
-            )
-        }
+        Text(
+            text = message,
+            style = NeoTextStyles.Subtitle.copy(
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium
+            ),
+            color = colors.selectedChipText,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp)
+        )
     }
 }
 
 /**
- * Simplified Neo-Brutalist Home Header (identical on both Meibo and NE-Minute tabs):
- * - Top-left: 3-dot Tools button
- * - Center/left: 42dp bordered app icon square + "Glass Finder" heavy title + "GLASS CATALOG" mono subtitle
- * - Right: Refresh button
+ * Clean Material 3 Home Header with Tools menu, App Brand + Active Catalog indicator, and Refresh action.
  */
 @Composable
 fun OptInTopBar(
@@ -868,241 +976,228 @@ fun OptInTopBar(
 ) {
     val colors = NeoTheme.colors
     val iconShape = RoundedCornerShape(12.dp)
+    val catalogLabel = if (currentTab == 0) "Meibo Catalog" else "NE-Minute Catalog"
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(horizontal = NeoDimens.ScreenPadding, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+            .background(colors.background)
     ) {
         Row(
             modifier = Modifier
-                .weight(1f)
-                .padding(end = 10.dp),
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = NeoDimens.ScreenPadding, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            // Top-left 3-dot Tools menu button
-            NeoIconButton(
-                icon = Icons.Default.MoreVert,
-                contentDescription = "Open Tools menu",
-                onClick = onToolsClick,
-                size = 42.dp,
-                iconSize = 20.dp,
-                modifier = Modifier.testTag("tools_menu_button")
-            )
-
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onTitleClick
-                    )
-                    .testTag("top_bar_title"),
+                    .padding(end = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // 42dp bordered square with app icon
-                Box(
-                    modifier = Modifier
-                        .padding(end = 2.5.dp, bottom = 3.dp)
-                        .size(42.dp)
-                        .neoHardShadow(
-                            cornerRadius = 12.dp,
-                            shadowColor = colors.shadow,
-                            offsetX = 2.5.dp,
-                            offsetY = 3.dp
-                        )
-                        .clip(iconShape)
-                        .background(Color(0xFF161C28))
-                        .border(NeoDimens.BorderWidth, colors.border, iconShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.app_logo),
-                        contentDescription = "Glass Finder icon",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
+                NeoIconButton(
+                    icon = Icons.Default.MoreVert,
+                    contentDescription = "Open Tools menu",
+                    onClick = onToolsClick,
+                    size = 42.dp,
+                    iconSize = 20.dp,
+                    modifier = Modifier.testTag("tools_menu_button")
+                )
 
-                Column(verticalArrangement = Arrangement.Center) {
-                    Text(
-                        text = "Glass Finder",
-                        style = NeoTextStyles.ScreenTitle.copy(
-                            fontSize = 15.5.sp,
-                            fontWeight = FontWeight.Black,
-                            letterSpacing = 0.2.sp,
-                            lineHeight = 18.sp
-                        ),
-                        color = colors.textPrimary,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "GLASS CATALOG",
-                        style = NeoTextStyles.MonoSmall.copy(
-                            fontSize = 9.5.sp,
-                            letterSpacing = 1.4.sp
-                        ),
-                        color = colors.textSecondary,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                    )
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onTitleClick
+                        )
+                        .testTag("top_bar_title"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(iconShape)
+                            .background(Color(0xFF161C28))
+                            .border(1.dp, colors.border, iconShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.app_logo),
+                            contentDescription = "Glass Finder icon",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
+                    Column(verticalArrangement = Arrangement.Center) {
+                        Text(
+                            text = "Glass Finder",
+                            style = NeoTextStyles.ScreenTitle.copy(
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.sp,
+                                lineHeight = 20.sp
+                            ),
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = catalogLabel,
+                            style = NeoTextStyles.MonoSmall.copy(
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
-        }
 
-        NeoIconButton(
-            icon = Icons.Default.Refresh,
-            contentDescription = "Refresh search results",
-            onClick = onRefreshClick,
-            size = 42.dp,
-            iconSize = 19.dp,
-            modifier = Modifier.testTag("refresh_action_button")
-        )
+            NeoIconButton(
+                icon = Icons.Default.Refresh,
+                contentDescription = "Refresh search results",
+                onClick = onRefreshClick,
+                size = 42.dp,
+                iconSize = 20.dp,
+                modifier = Modifier.testTag("refresh_action_button")
+            )
+        }
+        NeoDivider()
     }
 }
 
 /**
- * Neo-Brutalist Bottom Tab Bar with 2.5dp top border and two big buttons:
- * MEIBO (badge MB) and NE-MINUTE (badge NM).
- * Selected tab is cream-filled in dark theme / near-black in light theme with an accent badge.
+ * Clean Material 3 NavigationBar for switching between Meibo, NE-Minute, and Quick IMEI Scan.
  */
 @Composable
 fun NeoBottomNavigationBar(
     currentTab: Int,
-    onTabSelected: (Int) -> Unit
+    onTabSelected: (Int) -> Unit,
+    onQuickScanClick: (() -> Unit)? = null
 ) {
     val colors = NeoTheme.colors
+    val uiConfig = NeoTheme.uiConfig
+    val view = LocalView.current
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(colors.card)
             .testTag("bottom_navigation")
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(NeoDimens.BorderWidth)
-                .background(colors.border)
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(horizontal = NeoDimens.ScreenPadding, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        NeoDivider()
+        NavigationBar(
+            containerColor = colors.card,
+            contentColor = colors.textPrimary,
+            tonalElevation = 0.dp,
+            windowInsets = WindowInsets.navigationBars
         ) {
-            NeoBottomNavTab(
-                label = "MEIBO",
-                badge = "MB",
+            NavigationBarItem(
                 selected = currentTab == 0,
-                onClick = { onTabSelected(0) },
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("tab_meibo")
+                onClick = {
+                    performConfiguredHaptic(view, uiConfig.hapticStrength)
+                    onTabSelected(0)
+                },
+                icon = {
+                    Icon(
+                        imageVector = Icons.Default.Layers,
+                        contentDescription = "Meibo Catalog"
+                    )
+                },
+                label = {
+                    Text(
+                        text = "Meibo",
+                        style = NeoTextStyles.MonoSmall.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                        maxLines = 1
+                    )
+                },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = colors.onAccentContainer,
+                    selectedTextColor = colors.accent,
+                    indicatorColor = colors.accentContainer,
+                    unselectedIconColor = colors.textSecondary,
+                    unselectedTextColor = colors.textSecondary
+                ),
+                modifier = Modifier.testTag("tab_meibo")
             )
-            NeoBottomNavTab(
-                label = "NE-MINUTE",
-                badge = "NM",
+
+            NavigationBarItem(
                 selected = currentTab == 1,
-                onClick = { onTabSelected(1) },
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("tab_ne_minute")
+                onClick = {
+                    performConfiguredHaptic(view, uiConfig.hapticStrength)
+                    onTabSelected(1)
+                },
+                icon = {
+                    Icon(
+                        imageVector = Icons.Default.Speed,
+                        contentDescription = "NE-Minute Catalog"
+                    )
+                },
+                label = {
+                    Text(
+                        text = "NE-Minute",
+                        style = NeoTextStyles.MonoSmall.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                        maxLines = 1
+                    )
+                },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = colors.onAccentContainer,
+                    selectedTextColor = colors.accent,
+                    indicatorColor = colors.accentContainer,
+                    unselectedIconColor = colors.textSecondary,
+                    unselectedTextColor = colors.textSecondary
+                ),
+                modifier = Modifier.testTag("tab_ne_minute")
             )
-        }
-    }
-}
 
-@Composable
-private fun NeoBottomNavTab(
-    label: String,
-    badge: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val colors = NeoTheme.colors
-    val shape = RoundedCornerShape(16.dp)
-    val badgeShape = RoundedCornerShape(8.dp)
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val showShadow = !selected && !isPressed
-
-    val bg = if (selected) colors.selectedChipBg else colors.card
-    val fg = if (selected) colors.selectedChipText else colors.textPrimary
-    val badgeBg = if (selected) colors.accent else colors.secondaryCard
-    val badgeFg = if (selected) colors.onAccent else colors.textPrimary
-    val badgeBorder = if (selected) colors.selectedChipText.copy(alpha = 0.85f) else colors.border
-
-    Box(
-        modifier = modifier
-            .defaultMinSize(minHeight = 52.dp)
-            .padding(end = NeoDimens.ShadowOffsetX, bottom = NeoDimens.ShadowOffsetY)
-            .neoHardShadow(
-                cornerRadius = 16.dp,
-                shadowColor = colors.shadow,
-                visible = showShadow
-            )
-            .graphicsLayer {
-                if (isPressed) {
-                    translationX = NeoDimens.ShadowOffsetX.toPx()
-                    translationY = NeoDimens.ShadowOffsetY.toPx()
-                }
-            }
-            .clip(shape)
-            .background(bg)
-            .border(NeoDimens.BorderWidth, colors.border, shape)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick
-            )
-            .padding(horizontal = 12.dp, vertical = 9.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .clip(badgeShape)
-                    .background(badgeBg)
-                    .border(2.dp, badgeBorder, badgeShape)
-                    .padding(horizontal = 7.dp, vertical = 4.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = badge,
-                    style = NeoTextStyles.MonoSmall.copy(
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.6.sp
+            if (onQuickScanClick != null) {
+                NavigationBarItem(
+                    selected = false,
+                    onClick = {
+                        performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
+                        onQuickScanClick()
+                    },
+                    icon = {
+                        Icon(
+                            imageVector = Icons.Default.QrCodeScanner,
+                            contentDescription = "Scan IMEI"
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = "Scan",
+                            style = NeoTextStyles.MonoSmall.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                            maxLines = 1
+                        )
+                    },
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = colors.onAccentContainer,
+                        selectedTextColor = colors.accent,
+                        indicatorColor = colors.accentContainer,
+                        unselectedIconColor = colors.accent,
+                        unselectedTextColor = colors.accent
                     ),
-                    color = badgeFg
+                    modifier = Modifier.testTag("dock_scan_button")
                 )
             }
-            Text(
-                text = label,
-                style = NeoTextStyles.Button.copy(fontSize = 13.sp, letterSpacing = 0.8.sp),
-                color = fg,
-                maxLines = 1
-            )
         }
     }
 }
 
 /**
- * Neo-Brutalist App Lock Screen with segmented PIN indicator and chunky tactile keypad.
+ * Material 3 App Lock Screen with segmented PIN indicator and clean tactile keypad.
  */
 @Composable
 fun AppLockScreen(
@@ -1138,8 +1233,10 @@ fun AppLockScreen(
         contentAlignment = Alignment.Center
     ) {
         NeoCard(
-            modifier = Modifier.fillMaxWidth(),
-            cornerRadius = NeoDimens.CardRadius,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 420.dp),
+            cornerRadius = 20.dp,
             backgroundColor = colors.card,
             contentPadding = PaddingValues(24.dp)
         ) {
@@ -1148,10 +1245,9 @@ fun AppLockScreen(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 NeoStickerLabel(
-                    text = if (isError) "WRONG PIN" else "LOCKED",
-                    rotationDegrees = -2f,
-                    backgroundColor = if (isError) colors.error else colors.accent,
-                    textColor = colors.onAccent,
+                    text = if (isError) "Wrong PIN" else "Locked",
+                    backgroundColor = if (isError) colors.error else colors.accentContainer,
+                    textColor = if (isError) Color.White else colors.onAccentContainer,
                     icon = Icons.Default.Lock
                 )
 
@@ -1167,8 +1263,8 @@ fun AppLockScreen(
                 Spacer(modifier = Modifier.height(4.dp))
 
                 Text(
-                    text = if (isError) "INCORRECT PIN — TRY AGAIN" else "ENTER 4-DIGIT PIN TO UNLOCK",
-                    style = NeoTextStyles.MonoSmall,
+                    text = if (isError) "Incorrect PIN — try again" else "Enter 4-digit PIN to unlock",
+                    style = NeoTextStyles.Subtitle,
                     color = if (isError) colors.error else colors.textSecondary,
                     textAlign = TextAlign.Center
                 )
@@ -1178,9 +1274,9 @@ fun AppLockScreen(
                 NeoProgressSegments(
                     totalSegments = 4,
                     filledSegments = enteredPin.length,
-                    segmentHeight = 14.dp,
+                    segmentHeight = 10.dp,
                     spacing = 10.dp,
-                    modifier = Modifier.fillMaxWidth(0.75f)
+                    modifier = Modifier.fillMaxWidth(0.65f)
                 )
 
                 Spacer(modifier = Modifier.height(24.dp))
@@ -1194,10 +1290,10 @@ fun AppLockScreen(
                     listOf("C", "0", "⌫")
                 )
 
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     keys.forEach { row ->
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             row.forEach { key ->
@@ -1213,10 +1309,10 @@ fun AppLockScreen(
                                         }
                                     },
                                     backgroundColor = if (isAction) colors.secondaryCard else colors.card,
-                                    cornerRadius = 16.dp,
+                                    cornerRadius = 14.dp,
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(58.dp),
+                                        .height(54.dp),
                                     contentPadding = PaddingValues(0.dp)
                                 )
                             }

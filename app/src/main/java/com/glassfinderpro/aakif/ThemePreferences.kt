@@ -1,9 +1,12 @@
 package com.glassfinderpro.aakif
 
 import android.content.Context
+import android.content.SharedPreferences
+import androidx.compose.runtime.Immutable
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
+import com.glassfinderpro.aakif.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -11,7 +14,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import androidx.compose.runtime.Immutable
 import java.io.File
 
 val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "theme_prefs")
@@ -24,8 +26,22 @@ data class ScanHistoryRecord(
     val timestamp: Long
 )
 
+@Immutable
+data class StorageBreakdown(
+    val httpCacheBytes: Long = 0L,
+    val imageCacheBytes: Long = 0L,
+    val searchDbBytes: Long = 0L,
+    val aiModelsBytes: Long = 0L,
+    val otherBytes: Long = 0L
+) {
+    val totalBytes: Long
+        get() = httpCacheBytes + imageCacheBytes + searchDbBytes + aiModelsBytes + otherBytes
+}
+
 class ThemePreferences(private val context: Context) {
     companion object {
+        private const val BOOT_PREFS_NAME = "glass_finder_boot_ui"
+
         val THEME_MODE_KEY = stringPreferencesKey("theme_mode")
         val ACCENT_COLOR_KEY = stringPreferencesKey("accent_color")
         val CARD_STYLE_KEY = stringPreferencesKey("card_style")
@@ -38,29 +54,37 @@ class ThemePreferences(private val context: Context) {
         val NO_SEARCH_HISTORY_KEY = booleanPreferencesKey("no_search_history")
         val HAS_SEEN_TIPS_KEY = booleanPreferencesKey("has_seen_tips")
 
-        // Part 4 Appearance
+        val MOTION_PROFILE_KEY = stringPreferencesKey("motion_profile")
+        val HIGH_REFRESH_RATE_KEY = booleanPreferencesKey("high_refresh_rate")
+        val NEO_STYLE_PRESET_KEY = stringPreferencesKey("neo_style_preset")
+        val GRAIN_TEXTURE_MODE_KEY = stringPreferencesKey("grain_texture_mode")
+        val HAP_STRENGTH_KEY = stringPreferencesKey("haptic_strength")
+        val IMAGE_LOAD_MODE_KEY = stringPreferencesKey("image_load_mode")
+        val CATALOG_LAYOUT_MODE_KEY = stringPreferencesKey("catalog_layout_mode")
+
+        // Appearance
         val LANGUAGE_KEY = stringPreferencesKey("app_language")
         val HAPTIC_ENABLED_KEY = booleanPreferencesKey("haptic_feedback_enabled")
 
-        // Part 4 Copy & Share
+        // Copy & Share
         val INCLUDE_DETAILS_SHARE_KEY = booleanPreferencesKey("include_details_share")
-        val SHARE_METHOD_KEY = stringPreferencesKey("share_method") // "whatsapp" or "system"
-        val SHARE_ALL_SEPARATOR_KEY = stringPreferencesKey("share_all_separator") // "blank", "line", "numbered"
+        val SHARE_METHOD_KEY = stringPreferencesKey("share_method")
+        val SHARE_ALL_SEPARATOR_KEY = stringPreferencesKey("share_all_separator")
 
-        // Part 4 Scanner (IMEI)
+        // Scanner (IMEI)
         val AUTO_SEARCH_AFTER_SCAN_KEY = booleanPreferencesKey("auto_search_after_scan")
         val SCANNER_FLASHLIGHT_KEY = booleanPreferencesKey("scanner_flashlight_default")
         val SCANNER_FEEDBACK_KEY = booleanPreferencesKey("scanner_feedback_enabled")
         val SAVE_SCAN_HISTORY_KEY = booleanPreferencesKey("save_scan_history")
         val SCAN_HISTORY_KEY = stringPreferencesKey("scan_history_json")
 
-        // Part 4 Performance & Data
-        val AUTO_REFRESH_INTERVAL_KEY = stringPreferencesKey("auto_refresh_interval") // "off", "daily", "weekly"
+        // Performance & Data
+        val AUTO_REFRESH_INTERVAL_KEY = stringPreferencesKey("auto_refresh_interval")
         val UPDATE_ON_WIFI_ONLY_KEY = booleanPreferencesKey("update_on_wifi_only")
         val LAST_UPDATED_TIME_KEY = longPreferencesKey("last_updated_time")
         val SHOW_OFFLINE_INDICATOR_KEY = booleanPreferencesKey("show_offline_indicator")
 
-        // Part 4 Privacy & Security
+        // Privacy & Security
         val APP_LOCK_ENABLED_KEY = booleanPreferencesKey("app_lock_enabled")
         val APP_LOCK_PIN_KEY = stringPreferencesKey("app_lock_pin")
 
@@ -74,21 +98,156 @@ class ThemePreferences(private val context: Context) {
         val CACHED_RELEASE_VERSION_KEY = stringPreferencesKey("cached_release_version")
     }
 
+    private val bootPrefs: SharedPreferences by lazy {
+        context.applicationContext.getSharedPreferences(BOOT_PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
+    /**
+     * Synchronous ~0.1ms snapshot for Frame 1 theme & accent hydration (prevents cold-start flash).
+     */
+    fun getInitialUiConfig(): AppUiConfig {
+        return try {
+            val themeMode = AppThemeMode.normalizeKey(bootPrefs.getString("theme_mode", AppThemeMode.SYSTEM.key))
+            val accentColor = NeoAccent.normalizeKey(bootPrefs.getString("accent_color", NeoAccent.COBALT.key))
+            val cardStyle = bootPrefs.getString("card_style", "sleek") ?: "sleek"
+            val cornerRadius = bootPrefs.getInt("corner_radius", 14).coerceIn(8, 24)
+            val fontSize = bootPrefs.getString("font_size", "medium") ?: "medium"
+            val isCompact = bootPrefs.getBoolean("is_compact", false)
+            val motionProfile = MotionProfile.fromKey(bootPrefs.getString("motion_profile", MotionProfile.ULTRA_SMOOTH.key))
+            val highRefreshRate = bootPrefs.getBoolean("high_refresh_rate", true)
+            val stylePreset = NeoStylePreset.fromKey(bootPrefs.getString("neo_style_preset", NeoStylePreset.SLEEK_MODERN.key))
+            val grainMode = GrainTextureMode.fromKey(bootPrefs.getString("grain_texture_mode", GrainTextureMode.OFF.key))
+            val hapticStrength = HapticStrength.fromKey(bootPrefs.getString("haptic_strength", HapticStrength.STRONG.key))
+            val imageLoadMode = ImageLoadMode.fromKey(bootPrefs.getString("image_load_mode", ImageLoadMode.AUTO_HD.key))
+            val layoutMode = CatalogLayoutMode.fromKey(bootPrefs.getString("catalog_layout_mode", CatalogLayoutMode.LIST.key))
+            AppUiConfig(
+                themeMode = themeMode,
+                accentColor = accentColor,
+                cardStyle = cardStyle,
+                cornerRadiusDp = cornerRadius,
+                fontSize = fontSize,
+                isCompact = isCompact || layoutMode == CatalogLayoutMode.COMPACT,
+                reduceAnimations = motionProfile == MotionProfile.ZERO_MOTION,
+                smoothAnimations = motionProfile != MotionProfile.ZERO_MOTION,
+                motionProfile = motionProfile,
+                highRefreshRate = highRefreshRate,
+                neoStylePreset = stylePreset,
+                grainTextureMode = grainMode,
+                hapticStrength = hapticStrength,
+                imageLoadMode = imageLoadMode,
+                catalogLayoutMode = layoutMode
+            )
+        } catch (_: Throwable) {
+            AppUiConfig()
+        }
+    }
+
+    private fun mirrorBootPrefs(prefs: Preferences) {
+        try {
+            val motionRaw = prefs[MOTION_PROFILE_KEY]
+            val reduceAnim = prefs[REDUCE_ANIMATIONS_KEY] ?: false
+            val smoothAnim = prefs[SMOOTH_ANIMATIONS_KEY] ?: true
+            val resolvedMotion = when {
+                motionRaw != null -> MotionProfile.fromKey(motionRaw)
+                reduceAnim -> MotionProfile.ZERO_MOTION
+                !smoothAnim -> MotionProfile.SNAPPY_FAST
+                else -> MotionProfile.ULTRA_SMOOTH
+            }
+            val hapticEnabled = prefs[HAPTIC_ENABLED_KEY] ?: true
+            val hapticRaw = prefs[HAP_STRENGTH_KEY]
+            val resolvedHaptic = when {
+                hapticRaw != null -> HapticStrength.fromKey(hapticRaw)
+                !hapticEnabled -> HapticStrength.OFF
+                else -> HapticStrength.STRONG
+            }
+            val isCompact = prefs[IS_COMPACT_KEY] ?: false
+            val layoutRaw = prefs[CATALOG_LAYOUT_MODE_KEY]
+            val resolvedLayout = when {
+                layoutRaw != null -> CatalogLayoutMode.fromKey(layoutRaw)
+                isCompact -> CatalogLayoutMode.COMPACT
+                else -> CatalogLayoutMode.LIST
+            }
+            bootPrefs.edit()
+                .putString("theme_mode", AppThemeMode.normalizeKey(prefs[THEME_MODE_KEY]))
+                .putString("accent_color", NeoAccent.normalizeKey(prefs[ACCENT_COLOR_KEY]))
+                .putString("card_style", prefs[CARD_STYLE_KEY] ?: "sleek")
+                .putInt("corner_radius", (prefs[CORNER_RADIUS_KEY] ?: 14).coerceIn(8, 24))
+                .putString("font_size", prefs[FONT_SIZE_KEY] ?: "medium")
+                .putBoolean("is_compact", isCompact || resolvedLayout == CatalogLayoutMode.COMPACT)
+                .putString("motion_profile", resolvedMotion.key)
+                .putBoolean("high_refresh_rate", prefs[HIGH_REFRESH_RATE_KEY] ?: true)
+                .putString("neo_style_preset", NeoStylePreset.fromKey(prefs[NEO_STYLE_PRESET_KEY]).key)
+                .putString("grain_texture_mode", GrainTextureMode.fromKey(prefs[GRAIN_TEXTURE_MODE_KEY]).key)
+                .putString("haptic_strength", resolvedHaptic.key)
+                .putString("image_load_mode", ImageLoadMode.fromKey(prefs[IMAGE_LOAD_MODE_KEY]).key)
+                .putString("catalog_layout_mode", resolvedLayout.key)
+                .apply()
+        } catch (_: Throwable) {}
+    }
+
+    val appUiConfigFlow: Flow<AppUiConfig> = context.dataStore.data.map { prefs ->
+        val motionRaw = prefs[MOTION_PROFILE_KEY]
+        val reduceAnim = prefs[REDUCE_ANIMATIONS_KEY] ?: false
+        val smoothAnim = prefs[SMOOTH_ANIMATIONS_KEY] ?: true
+        val resolvedMotion = when {
+            motionRaw != null -> MotionProfile.fromKey(motionRaw)
+            reduceAnim -> MotionProfile.ZERO_MOTION
+            !smoothAnim -> MotionProfile.SNAPPY_FAST
+            else -> MotionProfile.ULTRA_SMOOTH
+        }
+
+        val hapticEnabled = prefs[HAPTIC_ENABLED_KEY] ?: true
+        val hapticRaw = prefs[HAP_STRENGTH_KEY]
+        val resolvedHaptic = when {
+            hapticRaw != null -> HapticStrength.fromKey(hapticRaw)
+            !hapticEnabled -> HapticStrength.OFF
+            else -> HapticStrength.STRONG
+        }
+
+        val isCompact = prefs[IS_COMPACT_KEY] ?: false
+        val layoutRaw = prefs[CATALOG_LAYOUT_MODE_KEY]
+        val resolvedLayout = when {
+            layoutRaw != null -> CatalogLayoutMode.fromKey(layoutRaw)
+            isCompact -> CatalogLayoutMode.COMPACT
+            else -> CatalogLayoutMode.LIST
+        }
+
+        mirrorBootPrefs(prefs)
+
+        AppUiConfig(
+            themeMode = AppThemeMode.normalizeKey(prefs[THEME_MODE_KEY]),
+            accentColor = NeoAccent.normalizeKey(prefs[ACCENT_COLOR_KEY]),
+            cardStyle = prefs[CARD_STYLE_KEY] ?: "sleek",
+            cornerRadiusDp = (prefs[CORNER_RADIUS_KEY] ?: 14).coerceIn(8, 24),
+            fontSize = prefs[FONT_SIZE_KEY] ?: "medium",
+            isCompact = isCompact || resolvedLayout == CatalogLayoutMode.COMPACT,
+            reduceAnimations = reduceAnim || resolvedMotion == MotionProfile.ZERO_MOTION,
+            smoothAnimations = smoothAnim && resolvedMotion != MotionProfile.ZERO_MOTION,
+            motionProfile = resolvedMotion,
+            highRefreshRate = prefs[HIGH_REFRESH_RATE_KEY] ?: true,
+            neoStylePreset = NeoStylePreset.fromKey(prefs[NEO_STYLE_PRESET_KEY]),
+            grainTextureMode = GrainTextureMode.fromKey(prefs[GRAIN_TEXTURE_MODE_KEY]),
+            hapticStrength = resolvedHaptic,
+            imageLoadMode = ImageLoadMode.fromKey(prefs[IMAGE_LOAD_MODE_KEY]),
+            catalogLayoutMode = resolvedLayout
+        )
+    }
+
     // Appearance
     val themeMode: Flow<String> = context.dataStore.data.map { preferences ->
-        preferences[THEME_MODE_KEY] ?: "system"
+        AppThemeMode.normalizeKey(preferences[THEME_MODE_KEY])
     }
 
     val accentColor: Flow<String> = context.dataStore.data.map { preferences ->
-        preferences[ACCENT_COLOR_KEY] ?: "coral"
+        NeoAccent.normalizeKey(preferences[ACCENT_COLOR_KEY])
     }
 
     val cardStyle: Flow<String> = context.dataStore.data.map { preferences ->
-        preferences[CARD_STYLE_KEY] ?: "neo"
+        preferences[CARD_STYLE_KEY] ?: "sleek"
     }
 
     val cornerRadius: Flow<Int> = context.dataStore.data.map { preferences ->
-        preferences[CORNER_RADIUS_KEY] ?: 24
+        (preferences[CORNER_RADIUS_KEY] ?: 14).coerceIn(8, 24)
     }
 
     val fontSize: Flow<String> = context.dataStore.data.map { preferences ->
@@ -105,6 +264,43 @@ class ThemePreferences(private val context: Context) {
 
     val hapticEnabled: Flow<Boolean> = context.dataStore.data.map { preferences ->
         preferences[HAPTIC_ENABLED_KEY] ?: true
+    }
+
+    val motionProfile: Flow<MotionProfile> = context.dataStore.data.map { preferences ->
+        val raw = preferences[MOTION_PROFILE_KEY]
+        if (raw != null) MotionProfile.fromKey(raw)
+        else if (preferences[REDUCE_ANIMATIONS_KEY] == true) MotionProfile.ZERO_MOTION
+        else MotionProfile.ULTRA_SMOOTH
+    }
+
+    val highRefreshRate: Flow<Boolean> = context.dataStore.data.map { preferences ->
+        preferences[HIGH_REFRESH_RATE_KEY] ?: true
+    }
+
+    val neoStylePreset: Flow<NeoStylePreset> = context.dataStore.data.map { preferences ->
+        NeoStylePreset.fromKey(preferences[NEO_STYLE_PRESET_KEY])
+    }
+
+    val grainTextureMode: Flow<GrainTextureMode> = context.dataStore.data.map { preferences ->
+        GrainTextureMode.fromKey(preferences[GRAIN_TEXTURE_MODE_KEY])
+    }
+
+    val hapticStrength: Flow<HapticStrength> = context.dataStore.data.map { preferences ->
+        val raw = preferences[HAP_STRENGTH_KEY]
+        if (raw != null) HapticStrength.fromKey(raw)
+        else if (preferences[HAPTIC_ENABLED_KEY] == false) HapticStrength.OFF
+        else HapticStrength.STRONG
+    }
+
+    val imageLoadMode: Flow<ImageLoadMode> = context.dataStore.data.map { preferences ->
+        ImageLoadMode.fromKey(preferences[IMAGE_LOAD_MODE_KEY])
+    }
+
+    val catalogLayoutMode: Flow<CatalogLayoutMode> = context.dataStore.data.map { preferences ->
+        val raw = preferences[CATALOG_LAYOUT_MODE_KEY]
+        if (raw != null) CatalogLayoutMode.fromKey(raw)
+        else if (preferences[IS_COMPACT_KEY] == true) CatalogLayoutMode.COMPACT
+        else CatalogLayoutMode.LIST
     }
 
     // Copy & Share
@@ -229,6 +425,72 @@ class ThemePreferences(private val context: Context) {
     }
 
     // Setters
+    suspend fun setMotionProfile(profile: MotionProfile) {
+        context.dataStore.edit { preferences ->
+            preferences[MOTION_PROFILE_KEY] = profile.key
+            when (profile) {
+                MotionProfile.ULTRA_SMOOTH, MotionProfile.SNAPPY_FAST -> {
+                    preferences[SMOOTH_ANIMATIONS_KEY] = true
+                    preferences[REDUCE_ANIMATIONS_KEY] = false
+                }
+                MotionProfile.ZERO_MOTION -> {
+                    preferences[SMOOTH_ANIMATIONS_KEY] = false
+                    preferences[REDUCE_ANIMATIONS_KEY] = true
+                }
+            }
+            mirrorBootPrefs(preferences)
+        }
+    }
+
+    suspend fun setHighRefreshRate(enabled: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[HIGH_REFRESH_RATE_KEY] = enabled
+            mirrorBootPrefs(preferences)
+        }
+    }
+
+    suspend fun setNeoStylePreset(preset: NeoStylePreset) {
+        context.dataStore.edit { preferences ->
+            preferences[NEO_STYLE_PRESET_KEY] = preset.key
+            preferences[CARD_STYLE_KEY] = when (preset) {
+                NeoStylePreset.BOLD_BRUTAL -> "elevated"
+                NeoStylePreset.SLEEK_MODERN -> "sleek"
+                NeoStylePreset.CLEAN_FLAT -> "flat"
+            }
+            mirrorBootPrefs(preferences)
+        }
+    }
+
+    suspend fun setGrainTextureMode(mode: GrainTextureMode) {
+        context.dataStore.edit { preferences ->
+            preferences[GRAIN_TEXTURE_MODE_KEY] = mode.key
+            mirrorBootPrefs(preferences)
+        }
+    }
+
+    suspend fun setHapticStrength(strength: HapticStrength) {
+        context.dataStore.edit { preferences ->
+            preferences[HAP_STRENGTH_KEY] = strength.key
+            preferences[HAPTIC_ENABLED_KEY] = strength != HapticStrength.OFF
+            mirrorBootPrefs(preferences)
+        }
+    }
+
+    suspend fun setImageLoadMode(mode: ImageLoadMode) {
+        context.dataStore.edit { preferences ->
+            preferences[IMAGE_LOAD_MODE_KEY] = mode.key
+            mirrorBootPrefs(preferences)
+        }
+    }
+
+    suspend fun setCatalogLayoutMode(mode: CatalogLayoutMode) {
+        context.dataStore.edit { preferences ->
+            preferences[CATALOG_LAYOUT_MODE_KEY] = mode.key
+            preferences[IS_COMPACT_KEY] = mode == CatalogLayoutMode.COMPACT
+            mirrorBootPrefs(preferences)
+        }
+    }
+
     suspend fun setLastUpdateCheckTime(timestamp: Long) {
         context.dataStore.edit { preferences ->
             preferences[LAST_UPDATE_CHECK_TIME_KEY] = timestamp
@@ -255,38 +517,48 @@ class ThemePreferences(private val context: Context) {
     }
 
     suspend fun setThemeMode(mode: String) {
+        val normalized = AppThemeMode.normalizeKey(mode)
         context.dataStore.edit { preferences ->
-            preferences[THEME_MODE_KEY] = mode
+            preferences[THEME_MODE_KEY] = normalized
+            mirrorBootPrefs(preferences)
         }
     }
 
     suspend fun setAccentColor(color: String) {
+        val normalized = NeoAccent.normalizeKey(color)
         context.dataStore.edit { preferences ->
-            preferences[ACCENT_COLOR_KEY] = color
+            preferences[ACCENT_COLOR_KEY] = normalized
+            mirrorBootPrefs(preferences)
         }
     }
 
     suspend fun setCardStyle(style: String) {
         context.dataStore.edit { preferences ->
             preferences[CARD_STYLE_KEY] = style
+            mirrorBootPrefs(preferences)
         }
     }
 
     suspend fun setCornerRadius(radius: Int) {
         context.dataStore.edit { preferences ->
-            preferences[CORNER_RADIUS_KEY] = radius
+            preferences[CORNER_RADIUS_KEY] = radius.coerceIn(8, 24)
+            mirrorBootPrefs(preferences)
         }
     }
 
     suspend fun setFontSize(size: String) {
         context.dataStore.edit { preferences ->
             preferences[FONT_SIZE_KEY] = size
+            mirrorBootPrefs(preferences)
         }
     }
 
     suspend fun setIsCompact(compact: Boolean) {
         context.dataStore.edit { preferences ->
             preferences[IS_COMPACT_KEY] = compact
+            preferences[CATALOG_LAYOUT_MODE_KEY] =
+                if (compact) CatalogLayoutMode.COMPACT.key else CatalogLayoutMode.LIST.key
+            mirrorBootPrefs(preferences)
         }
     }
 
@@ -299,6 +571,9 @@ class ThemePreferences(private val context: Context) {
     suspend fun setHapticEnabled(enabled: Boolean) {
         context.dataStore.edit { preferences ->
             preferences[HAPTIC_ENABLED_KEY] = enabled
+            preferences[HAP_STRENGTH_KEY] =
+                if (enabled) HapticStrength.STRONG.key else HapticStrength.OFF.key
+            mirrorBootPrefs(preferences)
         }
     }
 
@@ -357,7 +632,6 @@ class ThemePreferences(private val context: Context) {
                     put("timestamp", record.timestamp)
                 }
                 newArr.put(newObj)
-                // keep up to 50 entries
                 for (i in 0 until minOf(arr.length(), 49)) {
                     val item = arr.getJSONObject(i)
                     if (item.getString("imei") != record.imei) {
@@ -386,7 +660,11 @@ class ThemePreferences(private val context: Context) {
             preferences[SMOOTH_ANIMATIONS_KEY] = enabled
             if (enabled) {
                 preferences[REDUCE_ANIMATIONS_KEY] = false
+                preferences[MOTION_PROFILE_KEY] = MotionProfile.ULTRA_SMOOTH.key
+            } else {
+                preferences[MOTION_PROFILE_KEY] = MotionProfile.SNAPPY_FAST.key
             }
+            mirrorBootPrefs(preferences)
         }
     }
 
@@ -395,7 +673,12 @@ class ThemePreferences(private val context: Context) {
             preferences[REDUCE_ANIMATIONS_KEY] = enabled
             if (enabled) {
                 preferences[SMOOTH_ANIMATIONS_KEY] = false
+                preferences[MOTION_PROFILE_KEY] = MotionProfile.ZERO_MOTION.key
+            } else {
+                preferences[SMOOTH_ANIMATIONS_KEY] = true
+                preferences[MOTION_PROFILE_KEY] = MotionProfile.ULTRA_SMOOTH.key
             }
+            mirrorBootPrefs(preferences)
         }
     }
 
@@ -447,6 +730,20 @@ class ThemePreferences(private val context: Context) {
         }
     }
 
+    suspend fun applyTurboSpeedBoost(): Long = withContext(Dispatchers.IO) {
+        context.dataStore.edit { prefs ->
+            prefs[FAST_MODE_KEY] = true
+            prefs[HIGH_REFRESH_RATE_KEY] = true
+            prefs[MOTION_PROFILE_KEY] = MotionProfile.SNAPPY_FAST.key
+            prefs[SMOOTH_ANIMATIONS_KEY] = true
+            prefs[REDUCE_ANIMATIONS_KEY] = false
+            prefs[GRAIN_TEXTURE_MODE_KEY] = GrainTextureMode.OFF.key
+            prefs[IMAGE_LOAD_MODE_KEY] = ImageLoadMode.FAST_LIGHT.key
+            mirrorBootPrefs(prefs)
+        }
+        clearCache()
+    }
+
     suspend fun clearCache(): Long = withContext(Dispatchers.IO) {
         var bytesFreed = 0L
         fun getDirSize(dir: File): Long {
@@ -484,8 +781,7 @@ class ThemePreferences(private val context: Context) {
         } catch (_: Exception) {}
     }
 
-    suspend fun calculateTotalStorageUsed(): Long = withContext(Dispatchers.IO) {
-        var size = 0L
+    suspend fun calculateStorageBreakdown(): StorageBreakdown = withContext(Dispatchers.IO) {
         fun getDirSize(dir: File?): Long {
             if (dir == null || !dir.exists()) return 0L
             var total = 0L
@@ -494,21 +790,48 @@ class ThemePreferences(private val context: Context) {
             }
             return total
         }
-        size += getDirSize(context.cacheDir)
-        size += getDirSize(context.externalCacheDir)
-        size += getDirSize(context.filesDir)
-        size
+
+        val httpBytes = getDirSize(File(context.cacheDir, "http_cache"))
+        val imgBytes = getDirSize(File(context.cacheDir, "image_cache"))
+        val aiBytes = getDirSize(File(context.filesDir, "ai_models"))
+
+        val dbDir = context.getDatabasePath("glassfinder_db").parentFile
+        val dbBytes = getDirSize(dbDir)
+
+        val totalCache = getDirSize(context.cacheDir) + getDirSize(context.externalCacheDir)
+        val totalFiles = getDirSize(context.filesDir)
+        val otherBytes = ((totalCache - httpBytes - imgBytes).coerceAtLeast(0L)) +
+                ((totalFiles - aiBytes).coerceAtLeast(0L))
+
+        StorageBreakdown(
+            httpCacheBytes = httpBytes,
+            imageCacheBytes = imgBytes,
+            searchDbBytes = dbBytes,
+            aiModelsBytes = aiBytes,
+            otherBytes = otherBytes
+        )
+    }
+
+    suspend fun calculateTotalStorageUsed(): Long = withContext(Dispatchers.IO) {
+        calculateStorageBreakdown().totalBytes
     }
 
     suspend fun exportSettingsJson(): String = withContext(Dispatchers.IO) {
         val prefs = context.dataStore.data.first()
         val json = JSONObject()
-        json.put("theme_mode", prefs[THEME_MODE_KEY] ?: "system")
-        json.put("accent_color", prefs[ACCENT_COLOR_KEY] ?: "coral")
-        json.put("card_style", prefs[CARD_STYLE_KEY] ?: "neo")
-        json.put("corner_radius", prefs[CORNER_RADIUS_KEY] ?: 24)
+        json.put("theme_mode", AppThemeMode.normalizeKey(prefs[THEME_MODE_KEY]))
+        json.put("accent_color", NeoAccent.normalizeKey(prefs[ACCENT_COLOR_KEY]))
+        json.put("card_style", prefs[CARD_STYLE_KEY] ?: "sleek")
+        json.put("corner_radius", (prefs[CORNER_RADIUS_KEY] ?: 14).coerceIn(8, 24))
         json.put("font_size", prefs[FONT_SIZE_KEY] ?: "medium")
         json.put("is_compact", prefs[IS_COMPACT_KEY] ?: false)
+        json.put("motion_profile", prefs[MOTION_PROFILE_KEY] ?: MotionProfile.ULTRA_SMOOTH.key)
+        json.put("high_refresh_rate", prefs[HIGH_REFRESH_RATE_KEY] ?: true)
+        json.put("neo_style_preset", prefs[NEO_STYLE_PRESET_KEY] ?: NeoStylePreset.SLEEK_MODERN.key)
+        json.put("grain_texture_mode", prefs[GRAIN_TEXTURE_MODE_KEY] ?: GrainTextureMode.OFF.key)
+        json.put("haptic_strength", prefs[HAP_STRENGTH_KEY] ?: HapticStrength.STRONG.key)
+        json.put("image_load_mode", prefs[IMAGE_LOAD_MODE_KEY] ?: ImageLoadMode.AUTO_HD.key)
+        json.put("catalog_layout_mode", prefs[CATALOG_LAYOUT_MODE_KEY] ?: CatalogLayoutMode.LIST.key)
         json.put("app_language", prefs[LANGUAGE_KEY] ?: "en")
         json.put("haptic_feedback_enabled", prefs[HAPTIC_ENABLED_KEY] ?: true)
         json.put("include_details_share", prefs[INCLUDE_DETAILS_SHARE_KEY] ?: false)
@@ -533,12 +856,19 @@ class ThemePreferences(private val context: Context) {
         try {
             val json = JSONObject(jsonStr)
             context.dataStore.edit { prefs ->
-                if (json.has("theme_mode")) prefs[THEME_MODE_KEY] = json.getString("theme_mode")
-                if (json.has("accent_color")) prefs[ACCENT_COLOR_KEY] = json.getString("accent_color")
+                if (json.has("theme_mode")) prefs[THEME_MODE_KEY] = AppThemeMode.normalizeKey(json.getString("theme_mode"))
+                if (json.has("accent_color")) prefs[ACCENT_COLOR_KEY] = NeoAccent.normalizeKey(json.getString("accent_color"))
                 if (json.has("card_style")) prefs[CARD_STYLE_KEY] = json.getString("card_style")
-                if (json.has("corner_radius")) prefs[CORNER_RADIUS_KEY] = json.getInt("corner_radius")
+                if (json.has("corner_radius")) prefs[CORNER_RADIUS_KEY] = json.getInt("corner_radius").coerceIn(8, 24)
                 if (json.has("font_size")) prefs[FONT_SIZE_KEY] = json.getString("font_size")
                 if (json.has("is_compact")) prefs[IS_COMPACT_KEY] = json.getBoolean("is_compact")
+                if (json.has("motion_profile")) prefs[MOTION_PROFILE_KEY] = json.getString("motion_profile")
+                if (json.has("high_refresh_rate")) prefs[HIGH_REFRESH_RATE_KEY] = json.getBoolean("high_refresh_rate")
+                if (json.has("neo_style_preset")) prefs[NEO_STYLE_PRESET_KEY] = json.getString("neo_style_preset")
+                if (json.has("grain_texture_mode")) prefs[GRAIN_TEXTURE_MODE_KEY] = json.getString("grain_texture_mode")
+                if (json.has("haptic_strength")) prefs[HAP_STRENGTH_KEY] = json.getString("haptic_strength")
+                if (json.has("image_load_mode")) prefs[IMAGE_LOAD_MODE_KEY] = json.getString("image_load_mode")
+                if (json.has("catalog_layout_mode")) prefs[CATALOG_LAYOUT_MODE_KEY] = json.getString("catalog_layout_mode")
                 if (json.has("app_language")) prefs[LANGUAGE_KEY] = json.getString("app_language")
                 if (json.has("haptic_feedback_enabled")) prefs[HAPTIC_ENABLED_KEY] = json.getBoolean("haptic_feedback_enabled")
                 if (json.has("include_details_share")) prefs[INCLUDE_DETAILS_SHARE_KEY] = json.getBoolean("include_details_share")
@@ -556,6 +886,7 @@ class ThemePreferences(private val context: Context) {
                 if (json.has("update_on_wifi_only")) prefs[UPDATE_ON_WIFI_ONLY_KEY] = json.getBoolean("update_on_wifi_only")
                 if (json.has("show_offline_indicator")) prefs[SHOW_OFFLINE_INDICATOR_KEY] = json.getBoolean("show_offline_indicator")
                 if (json.has("voice_search_enabled")) prefs[VOICE_SEARCH_ENABLED_KEY] = json.getBoolean("voice_search_enabled")
+                mirrorBootPrefs(prefs)
             }
             true
         } catch (_: Exception) {
@@ -565,12 +896,19 @@ class ThemePreferences(private val context: Context) {
 
     suspend fun resetToDefaults() {
         context.dataStore.edit { prefs ->
-            prefs[THEME_MODE_KEY] = "system"
-            prefs[ACCENT_COLOR_KEY] = "coral"
-            prefs[CARD_STYLE_KEY] = "neo"
-            prefs[CORNER_RADIUS_KEY] = 24
+            prefs[THEME_MODE_KEY] = AppThemeMode.SYSTEM.key
+            prefs[ACCENT_COLOR_KEY] = NeoAccent.COBALT.key
+            prefs[CARD_STYLE_KEY] = "sleek"
+            prefs[CORNER_RADIUS_KEY] = 14
             prefs[FONT_SIZE_KEY] = "medium"
             prefs[IS_COMPACT_KEY] = false
+            prefs[MOTION_PROFILE_KEY] = MotionProfile.ULTRA_SMOOTH.key
+            prefs[HIGH_REFRESH_RATE_KEY] = true
+            prefs[NEO_STYLE_PRESET_KEY] = NeoStylePreset.SLEEK_MODERN.key
+            prefs[GRAIN_TEXTURE_MODE_KEY] = GrainTextureMode.OFF.key
+            prefs[HAP_STRENGTH_KEY] = HapticStrength.STRONG.key
+            prefs[IMAGE_LOAD_MODE_KEY] = ImageLoadMode.AUTO_HD.key
+            prefs[CATALOG_LAYOUT_MODE_KEY] = CatalogLayoutMode.LIST.key
             prefs[LANGUAGE_KEY] = "en"
             prefs[HAPTIC_ENABLED_KEY] = true
             prefs[INCLUDE_DETAILS_SHARE_KEY] = false
@@ -588,6 +926,7 @@ class ThemePreferences(private val context: Context) {
             prefs[UPDATE_ON_WIFI_ONLY_KEY] = false
             prefs[SHOW_OFFLINE_INDICATOR_KEY] = true
             prefs[VOICE_SEARCH_ENABLED_KEY] = true
+            mirrorBootPrefs(prefs)
         }
     }
 }

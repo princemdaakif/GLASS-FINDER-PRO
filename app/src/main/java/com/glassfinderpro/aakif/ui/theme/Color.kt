@@ -2,43 +2,160 @@ package com.glassfinderpro.aakif.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Neo-Brutalism Light Palette (Paper/Grain)
-val NeoLightBackground = Color(0xFFE9E4D0)
-val NeoLightCard = Color(0xFFFDF8E3)
-val NeoLightSecondaryCard = Color(0xFFF8F1D9)
-val NeoLightBorder = Color(0xFF1A1A1A)
-val NeoLightShadow = Color(0xFF1A1A1A)
-val NeoLightTextPrimary = Color(0xFF1A1A1A)
-val NeoLightTextSecondary = Color(0xFF5C5648)
-val NeoLightSelectedChipBg = Color(0xFF1A1A1A)
-val NeoLightSelectedChipText = Color(0xFFFFFFFF)
-val NeoLightSwitchOffTrack = Color(0xFFD6D1C2)
-val NeoLightDivider = Color(0x331A1A1A)
+// 1. Pure Light Palette (Default Light — crisp modern executive canvas)
+val PureLightBackground = Color(0xFFF8FAFC)
+val PureLightCard = Color(0xFFFFFFFF)
+val PureLightSecondaryCard = Color(0xFFF1F5F9)
+val PureLightContainerHigh = Color(0xFFE2E8F0)
+val PureLightBorder = Color(0xFFDCE3EC)
+val PureLightShadow = Color(0x140F172A)
+val PureLightTextPrimary = Color(0xFF0F172A)
+val PureLightTextSecondary = Color(0xFF64748B)
+val PureLightSelectedChipBg = Color(0xFF0F172A)
+val PureLightSelectedChipText = Color(0xFFFFFFFF)
+val PureLightSwitchOffTrack = Color(0xFFCBD5E1)
+val PureLightDivider = Color(0xFFE2E8F0)
 
-// Neo-Brutalism Dark Palette (Charcoal Paper/Grain)
-val NeoDarkBackground = Color(0xFF1A1613)
-val NeoDarkCard = Color(0xFF2A2420)
-val NeoDarkSecondaryCard = Color(0xFF231E1A)
-val NeoDarkBorder = Color(0xFFC9BFA5)
-val NeoDarkShadow = Color(0x99000000) // #000000 at 60% opacity
-val NeoDarkTextPrimary = Color(0xFFF2EBDD)
-val NeoDarkTextSecondary = Color(0xFFA89F8C)
-val NeoDarkSelectedChipBg = Color(0xFFDDD5BF)
-val NeoDarkSelectedChipText = Color(0xFF1A1613)
-val NeoDarkSwitchOffTrack = Color(0xFF3A332D)
-val NeoDarkDivider = Color(0x33C9BFA5)
+// 2. Warm Paper Light Palette
+val WarmPaperBackground = Color(0xFFFAF8F5)
+val WarmPaperCard = Color(0xFFFFFFFF)
+val WarmPaperSecondaryCard = Color(0xFFF3EFE8)
+val WarmPaperContainerHigh = Color(0xFFE8E2D7)
+val WarmPaperBorder = Color(0xFFE0D9CC)
+val WarmPaperShadow = Color(0x141C1917)
+val WarmPaperTextPrimary = Color(0xFF1C1917)
+val WarmPaperTextSecondary = Color(0xFF6B655D)
+val WarmPaperSelectedChipBg = Color(0xFF1C1917)
+val WarmPaperSelectedChipText = Color(0xFFFFFFFF)
+val WarmPaperSwitchOffTrack = Color(0xFFD6CFC2)
+val WarmPaperDivider = Color(0xFFE6DFD3)
 
-// User-selectable 10 Accent Colors (Default is Coral)
+// 3. Professional Dark Palette (Default Dark — rich cool obsidian slate)
+val ProDarkBackground = Color(0xFF0F1218)
+val ProDarkCard = Color(0xFF171B24)
+val ProDarkSecondaryCard = Color(0xFF1F2532)
+val ProDarkContainerHigh = Color(0xFF283041)
+val ProDarkBorder = Color(0xFF2B3445)
+val ProDarkShadow = Color(0x66000000)
+val ProDarkTextPrimary = Color(0xFFF1F5F9)
+val ProDarkTextSecondary = Color(0xFF94A3B8)
+val ProDarkSelectedChipBg = Color(0xFFE2E8F0)
+val ProDarkSelectedChipText = Color(0xFF0F1218)
+val ProDarkSwitchOffTrack = Color(0xFF334155)
+val ProDarkDivider = Color(0xFF252D3D)
+
+// 4. AMOLED Pitch Black Palette (#000000 pure OLED)
+val AmoledBackground = Color(0xFF000000)
+val AmoledCard = Color(0xFF0C0E12)
+val AmoledSecondaryCard = Color(0xFF151921)
+val AmoledContainerHigh = Color(0xFF1E2430)
+val AmoledBorder = Color(0xFF242B38)
+val AmoledShadow = Color(0x88000000)
+val AmoledTextPrimary = Color(0xFFF8FAFC)
+val AmoledTextSecondary = Color(0xFF94A3B8)
+val AmoledSelectedChipBg = Color(0xFFF1F5F9)
+val AmoledSelectedChipText = Color(0xFF000000)
+val AmoledSwitchOffTrack = Color(0xFF262D3B)
+val AmoledDivider = Color(0xFF1E2430)
+
+// 5. Midnight Navy Palette (Deep executive navy blue)
+val MidnightNavyBackground = Color(0xFF0B1120)
+val MidnightNavyCard = Color(0xFF131C31)
+val MidnightNavySecondaryCard = Color(0xFF1B2640)
+val MidnightNavyContainerHigh = Color(0xFF243252)
+val MidnightNavyBorder = Color(0xFF29395C)
+val MidnightNavyShadow = Color(0x66040814)
+val MidnightNavyTextPrimary = Color(0xFFF1F5F9)
+val MidnightNavyTextSecondary = Color(0xFF93A5C6)
+val MidnightNavySelectedChipBg = Color(0xFFE2E8F0)
+val MidnightNavySelectedChipText = Color(0xFF0B1120)
+val MidnightNavySwitchOffTrack = Color(0xFF2D3E63)
+val MidnightNavyDivider = Color(0xFF22304D)
+
+// 6. Forest Slate Dark Palette (Deep emerald charcoal)
+val ForestSlateBackground = Color(0xFF0B1412)
+val ForestSlateCard = Color(0xFF121F1C)
+val ForestSlateSecondaryCard = Color(0xFF1A2B27)
+val ForestSlateContainerHigh = Color(0xFF233833)
+val ForestSlateBorder = Color(0xFF28423C)
+val ForestSlateShadow = Color(0x66030A08)
+val ForestSlateTextPrimary = Color(0xFFECFDF5)
+val ForestSlateTextSecondary = Color(0xFF8EB0A5)
+val ForestSlateSelectedChipBg = Color(0xFFD1FAE5)
+val ForestSlateSelectedChipText = Color(0xFF0B1412)
+val ForestSlateSwitchOffTrack = Color(0xFF2B453E)
+val ForestSlateDivider = Color(0xFF1E322D)
+
+// Legacy aliases retained for full compatibility with existing scanner/AI screens
+val NeoLightBackground = PureLightBackground
+val NeoLightCard = PureLightCard
+val NeoLightSecondaryCard = PureLightSecondaryCard
+val NeoLightBorder = PureLightBorder
+val NeoLightShadow = PureLightShadow
+val NeoLightTextPrimary = PureLightTextPrimary
+val NeoLightTextSecondary = PureLightTextSecondary
+val NeoLightSelectedChipBg = PureLightSelectedChipBg
+val NeoLightSelectedChipText = PureLightSelectedChipText
+val NeoLightSwitchOffTrack = PureLightSwitchOffTrack
+val NeoLightDivider = PureLightDivider
+
+val NeoCreamBackground = WarmPaperBackground
+val NeoCreamCard = WarmPaperCard
+val NeoCreamSecondaryCard = WarmPaperSecondaryCard
+val NeoCreamBorder = WarmPaperBorder
+val NeoCreamShadow = WarmPaperShadow
+val NeoCreamTextPrimary = WarmPaperTextPrimary
+val NeoCreamTextSecondary = WarmPaperTextSecondary
+val NeoCreamSelectedChipBg = WarmPaperSelectedChipBg
+val NeoCreamSelectedChipText = WarmPaperSelectedChipText
+val NeoCreamSwitchOffTrack = WarmPaperSwitchOffTrack
+val NeoCreamDivider = WarmPaperDivider
+
+val NeoDarkBackground = ProDarkBackground
+val NeoDarkCard = ProDarkCard
+val NeoDarkSecondaryCard = ProDarkSecondaryCard
+val NeoDarkBorder = ProDarkBorder
+val NeoDarkShadow = ProDarkShadow
+val NeoDarkTextPrimary = ProDarkTextPrimary
+val NeoDarkTextSecondary = ProDarkTextSecondary
+val NeoDarkSelectedChipBg = ProDarkSelectedChipBg
+val NeoDarkSelectedChipText = ProDarkSelectedChipText
+val NeoDarkSwitchOffTrack = ProDarkSwitchOffTrack
+val NeoDarkDivider = ProDarkDivider
+
+val NeoAmoledBackground = AmoledBackground
+val NeoAmoledCard = AmoledCard
+val NeoAmoledSecondaryCard = AmoledSecondaryCard
+val NeoAmoledBorder = AmoledBorder
+val NeoAmoledShadow = AmoledShadow
+val NeoAmoledTextPrimary = AmoledTextPrimary
+val NeoAmoledTextSecondary = AmoledTextSecondary
+val NeoAmoledSelectedChipBg = AmoledSelectedChipBg
+val NeoAmoledSelectedChipText = AmoledSelectedChipText
+val NeoAmoledSwitchOffTrack = AmoledSwitchOffTrack
+val NeoAmoledDivider = AmoledDivider
+
+// 10 Professional Accent Colors (Default: Cobalt Blue)
+val AccentCobalt = Color(0xFF2563EB)
+val AccentEmerald = Color(0xFF10B981)
+val AccentIndigo = Color(0xFF4F46E5)
 val AccentCoral = Color(0xFFE8534A)
-val AccentGreen = Color(0xFF2FAE5F)
-val AccentAmber = Color(0xFFE3A82D)
-val AccentPurple = Color(0xFF9B72E0)
-val AccentBlue = Color(0xFF4A8DE8)
-val AccentOrange = Color(0xFFD4741F)
-val AccentPink = Color(0xFFDC5F8A)
-val AccentCyan = Color(0xFF2AA3C2)
-val AccentLime = Color(0xFF76A02B)
-val AccentTeal = Color(0xFF28A89A)
+val AccentTeal = Color(0xFF0D9488)
+val AccentAmber = Color(0xFFD97706)
+val AccentRose = Color(0xFFE11D48)
+val AccentViolet = Color(0xFF7C3AED)
+val AccentCyan = Color(0xFF0891B2)
+val AccentGraphite = Color(0xFF475569)
 
-val NeoInkDark = Color(0xFF1A1A1A)
-val NeoError = Color(0xFFE8534A)
+// Semantic & legacy accent aliases
+val AccentGreen = AccentEmerald
+val AccentBlue = AccentCobalt
+val AccentPurple = AccentViolet
+val AccentOrange = AccentAmber
+val AccentPink = AccentRose
+val AccentLime = Color(0xFF65A30D)
+
+val NeoInkDark = Color(0xFF0F172A)
+val NeoInkLight = Color(0xFFFFFFFF)
+val NeoError = Color(0xFFDC2626)
+val WhatsAppGreen = Color(0xFF16A34A)

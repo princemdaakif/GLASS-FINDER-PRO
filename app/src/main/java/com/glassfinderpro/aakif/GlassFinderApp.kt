@@ -1,6 +1,7 @@
 package com.glassfinderpro.aakif
 
 import android.app.Application
+import android.graphics.Bitmap
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
@@ -11,7 +12,7 @@ class GlassFinderApp : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
-        // Lightweight non-blocking setup only; heavy IO is deferred off main thread in MainActivity/ViewModels.
+        // Zero blocking work on cold start; Room, OkHttp, and Coil initialize lazily off-main.
     }
 
     override fun newImageLoader(): ImageLoader {
@@ -21,29 +22,18 @@ class GlassFinderApp : Application(), ImageLoaderFactory {
                     .maxSizePercent(0.25)
                     .build()
             }
-            .crossfade(150)
+            .bitmapConfig(Bitmap.Config.RGB_565)
+            .crossfade(true)
             .respectCacheHeaders(false)
-
-        try {
-            val imageCacheDir = File(cacheDir, "image_cache")
-            if (!imageCacheDir.exists()) imageCacheDir.mkdirs()
-            builder.diskCache {
+            .diskCache {
                 DiskCache.Builder()
-                    .directory(imageCacheDir)
+                    .directory(File(cacheDir, "image_cache"))
                     .maxSizeBytes(50L * 1024L * 1024L)
                     .build()
             }
-        } catch (_: Throwable) {
-            // Safely continue without disk cache if storage is unavailable
-        }
-
-        try {
-            builder.okHttpClient {
+            .okHttpClient {
                 NetworkHelper.sharedImageClient(this)
             }
-        } catch (_: Throwable) {
-            // Fallback to default Coil OkHttpClient if needed
-        }
 
         return builder.build()
     }

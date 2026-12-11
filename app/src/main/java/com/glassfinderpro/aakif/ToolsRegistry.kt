@@ -1,10 +1,7 @@
 package com.glassfinderpro.aakif
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -14,49 +11,40 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.BlurOn
 import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Handyman
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.glassfinderpro.aakif.ui.NeoCard
 import com.glassfinderpro.aakif.ui.NeoDivider
+import com.glassfinderpro.aakif.ui.NeoIconButton
 import com.glassfinderpro.aakif.ui.NeoLeadingIconSquare
-import com.glassfinderpro.aakif.ui.neoHardShadow
-import com.glassfinderpro.aakif.ui.theme.AccentGreen
-import com.glassfinderpro.aakif.ui.theme.NeoDimens
+import com.glassfinderpro.aakif.ui.theme.AccentEmerald
 import com.glassfinderpro.aakif.ui.theme.NeoTextStyles
 import com.glassfinderpro.aakif.ui.theme.NeoTheme
 import kotlinx.coroutines.launch
@@ -73,17 +61,15 @@ enum class AppToolId {
 
 /**
  * Categories displayed in the Tools sheet.
- * Add a new enum entry and assign it to any item in [AppToolsRegistry.items]
- * to render a new category automatically.
  */
 enum class ToolCategory(val label: String) {
-    SEARCH("SEARCH"),
-    PHOTOS("PHOTOS"),
-    APP("APP")
+    SEARCH("Smart Search"),
+    PHOTOS("On-Device Photo Lab"),
+    APP("App Utilities")
 }
 
 /**
- * Navigation or screen action triggered when tapping a tool row.
+ * Navigation or screen action triggered when tapping a tool tile.
  */
 sealed class ToolAction {
     data object OpenScanner : ToolAction()
@@ -91,10 +77,6 @@ sealed class ToolAction {
     data class OpenToolScreen(val toolId: AppToolId) : ToolAction()
 }
 
-/**
- * Single-entry descriptor for any item in the Tools sheet.
- * Rows, category counts, header totals, and AI model download statuses are all generated from this list.
- */
 data class ToolMenuItem(
     val id: String,
     val title: String,
@@ -106,16 +88,12 @@ data class ToolMenuItem(
     val staticStatus: String? = null
 )
 
-/**
- * Single source of truth for all tools shown in the Tools sheet.
- * Add a new tool or category by adding one entry here.
- */
 object AppToolsRegistry {
     val items: List<ToolMenuItem> = listOf(
         ToolMenuItem(
             id = "scan_model_name",
-            title = "Scan model name",
-            subtitle = "Point at a phone model",
+            title = "Scan IMEI / Model",
+            subtitle = "Camera barcode & Lens OCR",
             icon = Icons.Default.CameraAlt,
             category = ToolCategory.SEARCH,
             action = ToolAction.OpenScanner,
@@ -134,7 +112,7 @@ object AppToolsRegistry {
         ToolMenuItem(
             id = "blur_background",
             title = "Blur Background",
-            subtitle = "Portrait bokeh and cutouts",
+            subtitle = "Portrait bokeh & cutouts",
             icon = Icons.Default.BlurOn,
             category = ToolCategory.PHOTOS,
             action = ToolAction.OpenToolScreen(AppToolId.BLUR_BACKGROUND),
@@ -143,7 +121,7 @@ object AppToolsRegistry {
         ToolMenuItem(
             id = "image_upscaler",
             title = "Image Upscaler",
-            subtitle = "Sharpen 2x or 4x",
+            subtitle = "Sharpen 2x or 4x HD",
             icon = Icons.Default.HighQuality,
             category = ToolCategory.PHOTOS,
             action = ToolAction.OpenToolScreen(AppToolId.IMAGE_UPSCALER),
@@ -151,21 +129,19 @@ object AppToolsRegistry {
         ),
         ToolMenuItem(
             id = "settings",
-            title = "Settings",
-            subtitle = "Theme, AI models, backup",
+            title = "Settings Hub",
+            subtitle = "Themes, speed & backup",
             icon = Icons.Default.Settings,
             category = ToolCategory.APP,
             action = ToolAction.OpenSettings,
             model = null,
-            staticStatus = null
+            staticStatus = "PRO"
         )
     )
 }
 
 /**
- * Neo-Brutalist swipe-to-dismiss Tools Bottom Sheet opened from the top-left 3-dot icon.
- * All categories, counts, rows, and live AI model statuses are generated dynamically
- * from [AppToolsRegistry.items].
+ * Clean Material 3 2-Column Tools Bottom Sheet with live on-device model status indicators.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -186,55 +162,35 @@ fun ToolsMenuDialog(
         }
     }
 
-    val sheetCornerRadius = 28.dp
-    val sheetShape = RoundedCornerShape(topStart = sheetCornerRadius, topEnd = sheetCornerRadius)
+    val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = sheetShape,
-        containerColor = Color.Transparent,
+        containerColor = colors.background,
         contentColor = colors.textPrimary,
         tonalElevation = 0.dp,
-        scrimColor = Color.Black.copy(alpha = 0.62f),
-        dragHandle = null,
+        scrimColor = Color.Black.copy(alpha = 0.56f),
+        dragHandle = {
+            BottomSheetDefaults.DragHandle(
+                color = colors.border,
+                modifier = Modifier.testTag("tools_sheet_drag_handle")
+            )
+        },
         contentWindowInsets = { WindowInsets(0, 0, 0, 0) }
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 580.dp)
-                .clip(sheetShape)
-                .background(colors.background)
-                .neoTopSheetOutline(
-                    cornerRadius = sheetCornerRadius,
-                    borderWidth = NeoDimens.BorderWidth,
-                    borderColor = colors.border
-                )
+                .widthIn(max = 600.dp)
                 .navigationBarsPadding()
                 .testTag("tools_bottom_sheet")
         ) {
-            // Top drag handle
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 12.dp, bottom = 6.dp)
-                    .testTag("tools_sheet_drag_handle"),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(width = 44.dp, height = 5.dp)
-                        .clip(CircleShape)
-                        .background(colors.border.copy(alpha = 0.65f))
-                )
-            }
-
-            // Fixed Sheet Header: coral tools icon, title, dynamic subtitle, round X close button
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                    .padding(horizontal = 20.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -243,8 +199,8 @@ fun ToolsMenuDialog(
                     contentDescription = "Tools",
                     size = 44.dp,
                     iconSize = 22.dp,
-                    tintColor = colors.accent,
-                    iconColor = colors.onAccent
+                    tintColor = colors.accentContainer,
+                    iconColor = colors.onAccentContainer
                 )
 
                 Column(
@@ -252,26 +208,24 @@ fun ToolsMenuDialog(
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
-                        text = "Tools",
-                        style = NeoTextStyles.ScreenTitle.copy(fontSize = 21.sp),
+                        text = "Toolkit & Photo Lab",
+                        style = NeoTextStyles.ScreenTitle.copy(fontSize = 19.sp),
                         color = colors.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${allItems.size} ${if (allItems.size == 1) "tool" else "tools"} · works offline",
-                        style = NeoTextStyles.MonoSmall.copy(
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            letterSpacing = 0.4.sp
-                        ),
+                        text = "${allItems.size} tools · Smart search & offline processing",
+                        style = NeoTextStyles.Subtitle.copy(fontSize = 12.sp),
                         color = colors.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                NeoRoundCloseButton(
+                NeoIconButton(
+                    icon = Icons.Default.Close,
+                    contentDescription = "Close tools",
                     onClick = {
                         scope.launch { sheetState.hide() }.invokeOnCompletion {
                             if (!sheetState.isVisible) {
@@ -279,13 +233,17 @@ fun ToolsMenuDialog(
                             }
                         }
                     },
+                    size = 40.dp,
+                    iconSize = 20.dp,
+                    backgroundColor = colors.secondaryCard,
+                    cornerRadius = 12.dp,
                     modifier = Modifier.testTag("tools_sheet_close_button")
                 )
             }
 
+            Spacer(modifier = Modifier.height(6.dp))
             NeoDivider(modifier = Modifier.padding(horizontal = 20.dp))
 
-            // Scrollable grouped category blocks + footer inside the sheet
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -295,7 +253,7 @@ fun ToolsMenuDialog(
                 verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
                 groupedCategories.forEach { (category, sectionItems) ->
-                    ToolsCategorySection(
+                    ToolsCategoryGridSection(
                         category = category,
                         items = sectionItems,
                         onItemClick = { item ->
@@ -307,18 +265,14 @@ fun ToolsMenuDialog(
                     )
                 }
 
-                // Centered muted footer
                 Text(
-                    text = "AI MODELS DOWNLOAD ONCE · THEN OFFLINE",
-                    style = NeoTextStyles.MonoSmall.copy(
-                        fontSize = 10.sp,
-                        letterSpacing = 1.1.sp
-                    ),
-                    color = colors.textSecondary.copy(alpha = 0.82f),
+                    text = "Models download once and run offline on your device",
+                    style = NeoTextStyles.Subtitle.copy(fontSize = 11.5.sp),
+                    color = colors.textSecondary,
                     textAlign = TextAlign.Center,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 4.dp, bottom = 8.dp)
+                        .padding(top = 4.dp, bottom = 10.dp)
                         .testTag("tools_sheet_footer")
                 )
             }
@@ -327,14 +281,13 @@ fun ToolsMenuDialog(
 }
 
 @Composable
-private fun ToolsCategorySection(
+private fun ToolsCategoryGridSection(
     category: ToolCategory,
     items: List<ToolMenuItem>,
     onItemClick: (ToolMenuItem) -> Unit
 ) {
     val colors = NeoTheme.colors
-    val blockCornerRadius = 20.dp
-    val blockShape = RoundedCornerShape(blockCornerRadius)
+    val rows = remember(items) { items.chunked(2) }
 
     Column(
         modifier = Modifier
@@ -342,35 +295,33 @@ private fun ToolsCategorySection(
             .testTag("tools_section_${category.name.lowercase()}"),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Category header: small coral pill + thin horizontal line + tool count on the right
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(colors.accent)
-                    .border(2.dp, colors.border, CircleShape)
-                    .padding(horizontal = 11.dp, vertical = 4.dp)
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = colors.accentContainer,
+                contentColor = colors.onAccentContainer
             ) {
                 Text(
-                    text = category.label.uppercase(),
+                    text = category.label,
                     style = NeoTextStyles.MonoSmall.copy(
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.3.sp
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.2.sp
                     ),
-                    color = colors.onAccent,
-                    maxLines = 1
+                    color = colors.onAccentContainer,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                 )
             }
 
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(1.5.dp)
+                    .height(1.dp)
                     .background(colors.divider)
             )
 
@@ -378,36 +329,28 @@ private fun ToolsCategorySection(
                 text = items.size.toString(),
                 style = NeoTextStyles.MonoSmall.copy(
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.SemiBold
                 ),
                 color = colors.textSecondary,
                 modifier = Modifier.testTag("tools_section_count_${category.name.lowercase()}")
             )
         }
 
-        // Single rounded cream-outlined container holding all rows in this category
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(end = NeoDimens.ShadowOffsetX, bottom = NeoDimens.ShadowOffsetY)
-                .neoHardShadow(
-                    cornerRadius = blockCornerRadius,
-                    shadowColor = colors.shadow,
-                    offsetX = NeoDimens.ShadowOffsetX,
-                    offsetY = NeoDimens.ShadowOffsetY
-                )
-                .clip(blockShape)
-                .background(colors.card)
-                .border(NeoDimens.BorderWidth, colors.border, blockShape)
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                items.forEachIndexed { index, item ->
-                    ToolSheetRow(
-                        item = item,
-                        onClick = { onItemClick(item) }
-                    )
-                    if (index < items.lastIndex) {
-                        NeoDivider(modifier = Modifier.padding(horizontal = 14.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            rows.forEach { rowItems ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    rowItems.forEach { item ->
+                        ToolGridTile(
+                            item = item,
+                            onClick = { onItemClick(item) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (rowItems.size == 1) {
+                        Spacer(modifier = Modifier.weight(1f))
                     }
                 }
             }
@@ -416,66 +359,54 @@ private fun ToolsCategorySection(
 }
 
 @Composable
-private fun ToolSheetRow(
+private fun ToolGridTile(
     item: ToolMenuItem,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val colors = NeoTheme.colors
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 64.dp)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp)
-            .testTag("tool_item_${item.id}"),
-        verticalAlignment = Alignment.CenterVertically
+    NeoCard(
+        modifier = modifier.testTag("tool_item_${item.id}"),
+        cornerRadius = 16.dp,
+        backgroundColor = colors.card,
+        contentPadding = PaddingValues(14.dp),
+        onClick = onClick
     ) {
-        // Coral leading icon square
-        NeoLeadingIconSquare(
-            icon = item.icon,
-            contentDescription = item.title,
-            size = 40.dp,
-            iconSize = 20.dp,
-            tintColor = colors.accent,
-            iconColor = colors.onAccent
-        )
-
-        Spacer(modifier = Modifier.width(12.dp))
-
-        // Title + single-line muted description with ellipsis
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Top
         ) {
-            Text(
-                text = item.title,
-                style = NeoTextStyles.RowTitle.copy(fontSize = 15.sp),
-                color = colors.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+            NeoLeadingIconSquare(
+                icon = item.icon,
+                contentDescription = item.title,
+                size = 38.dp,
+                iconSize = 19.dp,
+                tintColor = colors.accentContainer,
+                iconColor = colors.onAccentContainer
             )
-            Text(
-                text = item.subtitle,
-                style = NeoTextStyles.Subtitle.copy(fontSize = 12.sp),
-                color = colors.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            ToolRowStatusIndicator(item = item)
         }
 
-        Spacer(modifier = Modifier.width(8.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
-        // Dynamic status badge (AI model status, LIVE badge, or none)
-        ToolRowStatusIndicator(item = item)
+        Text(
+            text = item.title,
+            style = NeoTextStyles.RowTitle.copy(fontSize = 14.sp, lineHeight = 18.sp),
+            color = colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
 
-        Spacer(modifier = Modifier.width(4.dp))
+        Spacer(modifier = Modifier.height(2.dp))
 
-        Icon(
-            imageVector = Icons.Default.ChevronRight,
-            contentDescription = "Open ${item.title}",
-            tint = colors.textSecondary,
-            modifier = Modifier.size(20.dp)
+        Text(
+            text = item.subtitle,
+            style = NeoTextStyles.Subtitle.copy(fontSize = 11.5.sp, lineHeight = 15.sp),
+            color = colors.textSecondary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -488,221 +419,129 @@ private fun ToolRowStatusIndicator(item: ToolMenuItem) {
         val modelState by OnDeviceAiModelManager.observeState(item.model).collectAsStateWithLifecycle()
         when (val state = modelState) {
             is OnDeviceModelState.Ready -> {
-                Row(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(AccentGreen.copy(alpha = 0.14f))
-                        .border(1.2.dp, AccentGreen.copy(alpha = 0.55f), CircleShape)
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                        .testTag("tool_status_${item.id}_ready"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                Surface(
+                    shape = CircleShape,
+                    color = AccentEmerald.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, AccentEmerald.copy(alpha = 0.4f)),
+                    modifier = Modifier.testTag("tool_status_${item.id}_ready")
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(AccentGreen)
-                    )
-                    Text(
-                        text = "READY",
-                        style = NeoTextStyles.MonoSmall.copy(
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.8.sp
-                        ),
-                        color = AccentGreen,
-                        maxLines = 1
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(AccentEmerald)
+                        )
+                        Text(
+                            text = "Ready",
+                            style = NeoTextStyles.MonoSmall.copy(
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = AccentEmerald,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
 
             is OnDeviceModelState.Downloading -> {
                 val pct = (state.progress * 100f).roundToInt().coerceIn(0, 100)
-                Row(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(colors.accent.copy(alpha = 0.14f))
-                        .border(1.2.dp, colors.accent.copy(alpha = 0.55f), CircleShape)
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                        .testTag("tool_status_${item.id}_downloading"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                Surface(
+                    shape = CircleShape,
+                    color = colors.accentContainer,
+                    modifier = Modifier.testTag("tool_status_${item.id}_downloading")
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Download,
-                        contentDescription = "Downloading model",
-                        tint = colors.accent,
-                        modifier = Modifier.size(12.dp)
-                    )
-                    Text(
-                        text = "$pct%",
-                        style = NeoTextStyles.MonoSmall.copy(
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.4.sp
-                        ),
-                        color = colors.accent,
-                        maxLines = 1
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = "Downloading model",
+                            tint = colors.onAccentContainer,
+                            modifier = Modifier.size(11.dp)
+                        )
+                        Text(
+                            text = "$pct%",
+                            style = NeoTextStyles.MonoSmall.copy(
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = colors.onAccentContainer,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
 
             is OnDeviceModelState.NotDownloaded,
             is OnDeviceModelState.Error -> {
-                Row(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(colors.accent.copy(alpha = 0.13f))
-                        .border(1.2.dp, colors.accent.copy(alpha = 0.5f), CircleShape)
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                        .testTag("tool_status_${item.id}_download"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                Surface(
+                    shape = CircleShape,
+                    color = colors.secondaryCard,
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier.testTag("tool_status_${item.id}_download")
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Download,
-                        contentDescription = "Download model",
-                        tint = colors.accent,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Text(
-                        text = formatModelSizeMb(item.model.expectedApproxBytes),
-                        style = NeoTextStyles.MonoSmall.copy(
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.4.sp
-                        ),
-                        color = colors.accent,
-                        maxLines = 1
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = "Download model",
+                            tint = colors.accent,
+                            modifier = Modifier.size(11.dp)
+                        )
+                        Text(
+                            text = formatModelSizeMb(item.model.expectedApproxBytes),
+                            style = NeoTextStyles.MonoSmall.copy(
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = colors.textPrimary,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }
     } else if (!item.staticStatus.isNullOrBlank()) {
-        Row(
-            modifier = Modifier
-                .clip(CircleShape)
-                .background(colors.accent.copy(alpha = 0.13f))
-                .border(1.2.dp, colors.accent.copy(alpha = 0.5f), CircleShape)
-                .padding(horizontal = 8.dp, vertical = 3.dp)
-                .testTag("tool_status_${item.id}_static"),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        Surface(
+            shape = CircleShape,
+            color = colors.accentContainer,
+            modifier = Modifier.testTag("tool_status_${item.id}_static")
         ) {
-            Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(colors.accent)
-            )
-            Text(
-                text = item.staticStatus.uppercase(),
-                style = NeoTextStyles.MonoSmall.copy(
-                    fontSize = 9.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.8.sp
-                ),
-                color = colors.accent,
-                maxLines = 1
-            )
+            Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(colors.accent)
+                )
+                Text(
+                    text = item.staticStatus,
+                    style = NeoTextStyles.MonoSmall.copy(
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.4.sp
+                    ),
+                    color = colors.onAccentContainer,
+                    maxLines = 1
+                )
+            }
         }
     }
-}
-
-/**
- * Round Neo-Brutalist X close button with thick border, hard circular shadow, and press shift.
- */
-@Composable
-private fun NeoRoundCloseButton(
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val colors = NeoTheme.colors
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val offsetX = 2.dp
-    val offsetY = 3.dp
-
-    Box(
-        modifier = modifier
-            .minimumInteractiveComponentSize()
-            .padding(end = offsetX, bottom = offsetY)
-            .size(40.dp)
-            .drawBehind {
-                if (!isPressed) {
-                    drawCircle(
-                        color = colors.shadow,
-                        radius = size.minDimension / 2f,
-                        center = Offset(
-                            x = size.width / 2f + offsetX.toPx(),
-                            y = size.height / 2f + offsetY.toPx()
-                        )
-                    )
-                }
-            }
-            .graphicsLayer {
-                if (isPressed) {
-                    translationX = offsetX.toPx()
-                    translationY = offsetY.toPx()
-                }
-            }
-            .clip(CircleShape)
-            .background(colors.card)
-            .border(NeoDimens.BorderWidth, colors.border, CircleShape)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Button,
-                onClick = onClick
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            imageVector = Icons.Default.Close,
-            contentDescription = "Close tools",
-            tint = colors.textPrimary,
-            modifier = Modifier.size(19.dp)
-        )
-    }
-}
-
-/**
- * Draws a crisp continuous Neo-Brutalist border along the left edge, top-left arc,
- * top edge, top-right arc, and right edge of a bottom sheet (no bottom seam).
- */
-private fun Modifier.neoTopSheetOutline(
-    cornerRadius: Dp,
-    borderWidth: Dp,
-    borderColor: Color
-): Modifier = this.drawWithContent {
-    drawContent()
-    val strokePx = borderWidth.toPx()
-    val half = strokePx / 2f
-    val r = cornerRadius.toPx().coerceAtMost(size.width / 2f)
-    val path = Path().apply {
-        moveTo(half, size.height)
-        lineTo(half, r)
-        arcTo(
-            rect = Rect(half, half, 2f * r - half, 2f * r - half),
-            startAngleDegrees = 180f,
-            sweepAngleDegrees = 90f,
-            forceMoveTo = false
-        )
-        lineTo(size.width - r, half)
-        arcTo(
-            rect = Rect(size.width - 2f * r + half, half, size.width - half, 2f * r - half),
-            startAngleDegrees = 270f,
-            sweepAngleDegrees = 90f,
-            forceMoveTo = false
-        )
-        lineTo(size.width - half, size.height)
-    }
-    drawPath(
-        path = path,
-        color = borderColor,
-        style = Stroke(width = strokePx)
-    )
 }
 
 private fun formatModelSizeMb(bytes: Long): String {
