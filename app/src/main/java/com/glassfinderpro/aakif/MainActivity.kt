@@ -591,8 +591,9 @@ class MainActivity : ComponentActivity() {
                                         }
                                     )
                             ) {
-                                if (activeTool != null) {
-                                    when (activeTool) {
+                                val currentTool = activeTool
+                                if (currentTool != null) {
+                                    when (currentTool) {
                                         AppToolId.AI_PHOTO_EXTENDER -> {
                                             AiPhotoExtenderScreen(
                                                 showSnackbar = { msg ->
@@ -617,7 +618,6 @@ class MainActivity : ComponentActivity() {
                                                 onBackClick = { activeTool = null }
                                             )
                                         }
-                                        null -> Unit
                                     }
                                 } else if (showSettings) {
                                     androidx.activity.compose.BackHandler {

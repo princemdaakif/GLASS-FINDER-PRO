@@ -13,6 +13,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.*
@@ -344,7 +345,7 @@ fun CopyAndShareSettingsPage(
             ModernSwitchRow(
                 title = "Include Model Code & Category",
                 subtitle = "Add product title and category code in copied text",
-                icon = Icons.Default.FormatListBulleted,
+                icon = Icons.AutoMirrored.Filled.FormatListBulleted,
                 checked = includeDetailsShare,
                 onCheckedChange = { enabled ->
                     coroutineScope.launch {

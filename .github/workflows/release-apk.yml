@@ -94,27 +94,65 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          set -o pipefail
+          if [ ! -f .env.example ]; then
+            touch .env.example
+          fi
           chmod +x gradlew
           ./gradlew assembleRelease \
             -PversionName="${{ steps.version.outputs.full_ver }}" \
             -PversionCode="${{ steps.version.outputs.version_code }}" \
+            --console=plain \
             --stacktrace \
-            --no-daemon
+            --no-daemon 2>&1 | tee build.log
 
       - name: Build Debug APK Fallback
         if: steps.signing.outputs.has_keystore != 'true'
         env:
           GRADLE_OPTS: "-Djava.awt.headless=true"
         run: |
-          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
+          set -o pipefail
+          if [ ! -f .env.example ]; then
+            touch .env.example
+          fi
+          if [ ! -s debug.keystore ]; then
+            if [ -s debug.keystore.base64 ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+            fi
+          fi
+          if [ ! -s debug.keystore ]; then
+            echo "Generating ephemeral debug.keystore for CI debug signing..."
+            keytool -genkeypair -noprompt \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
           fi
           chmod +x gradlew
           ./gradlew assembleDebug \
             -PversionName="${{ steps.version.outputs.full_ver }}" \
             -PversionCode="${{ steps.version.outputs.version_code }}" \
+            --console=plain \
             --stacktrace \
-            --no-daemon
+            --no-daemon 2>&1 | tee build.log
+
+      - name: Surface exact build errors in annotations
+        if: failure()
+        run: |
+          if [ -f build.log ]; then
+            echo "=== Extracted Kotlin / Gradle / Resource Errors ==="
+            grep -E "^(e: |FAILURE:|\\* What went wrong:|> |Caused by:|ERROR:)" build.log | head -n 40 | while IFS= read -r line; do
+              echo "::error::${line}"
+            done
+            echo "=== Tail of build.log (last 120 lines) ==="
+            tail -n 120 build.log
+          else
+            echo "::error::Gradle build failed before build.log was created."
+          fi
 
       - name: Package APK & compute SHA-256 checksum
         id: artifact

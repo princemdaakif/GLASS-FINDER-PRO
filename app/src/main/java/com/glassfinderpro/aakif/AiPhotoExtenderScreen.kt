@@ -25,6 +25,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.AlignHorizontalLeft
+import androidx.compose.material.icons.automirrored.filled.AlignHorizontalRight
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.*
@@ -691,9 +693,9 @@ fun AiPhotoExtenderScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         val alignItems = listOf(
-                            Triple(QuickAlignMode.LEFT, "LEFT", Icons.Default.AlignHorizontalLeft),
+                            Triple(QuickAlignMode.LEFT, "LEFT", Icons.AutoMirrored.Filled.AlignHorizontalLeft),
                             Triple(QuickAlignMode.CENTER, "CENTER", Icons.Default.FilterCenterFocus),
-                            Triple(QuickAlignMode.RIGHT, "RIGHT", Icons.Default.AlignHorizontalRight),
+                            Triple(QuickAlignMode.RIGHT, "RIGHT", Icons.AutoMirrored.Filled.AlignHorizontalRight),
                             Triple(QuickAlignMode.TOP, "TOP", Icons.Default.AlignVerticalTop),
                             Triple(QuickAlignMode.BOTTOM, "BOTTOM", Icons.Default.AlignVerticalBottom)
                         )
