@@ -50,11 +50,11 @@ import com.glassfinderpro.aakif.ui.theme.NeoTheme
 import com.glassfinderpro.aakif.ui.theme.SpaceGroteskFontFamily
 
 /**
- * Elevated Material 3 continuous Phone & Tablet autocomplete dropdown rendered directly below PillSearchBar.
- * - Immediately displays 0ms offline Room matches while live GSMArena hits stream in seamlessly
- * - Animates a subtle 2.dp LinearProgressIndicator along the top border while live search runs
- * - Interactive All / Phones / Tablets filter chips with counts
- * - Shows up to 25 scrollable devices with thumbnail, screen size, dimensions, and OFFLINE / LIVE badge
+ * Elevated Material 3 live GSMArena Phone & Tablet autocomplete dropdown rendered directly below PillSearchBar.
+ * - Shows a subtle 2.dp top LinearProgressIndicator while live GSMArena results load
+ * - Interactive All / Phones / Tablets filter pills with dynamic live counts
+ * - Up to 25 scrollable live devices with real GSMArena product photos (42.dp × 54.dp),
+ *   model title, brand subtitle, and LIVE / CACHED badge
  */
 @Composable
 fun SearchAutocompleteDropdown(
@@ -90,7 +90,7 @@ fun SearchAutocompleteDropdown(
         border = BorderStroke(1.dp, colors.border)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Subtle 2.dp top linear progress indicator while live GSMArena results stream in
+            // Subtle 2.dp top linear progress indicator while live GSMArena results fetch
             if (isLiveSearching) {
                 LinearProgressIndicator(
                     modifier = Modifier
@@ -102,7 +102,7 @@ fun SearchAutocompleteDropdown(
                 )
             }
 
-            // Compact header bar with total count + close button
+            // Compact header bar with live count + close button
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -114,7 +114,7 @@ fun SearchAutocompleteDropdown(
                 Text(
                     text = when {
                         visibleSuggestions.isNotEmpty() -> "SELECT DEVICE • ${visibleSuggestions.size}"
-                        isLiveSearching -> "FINDING MODELS..."
+                        isLiveSearching -> "SEARCHING GSMARENA..."
                         else -> "NO ${selectedFilter.label.uppercase()} MATCHED"
                     },
                     style = NeoTextStyles.MonoSmall.copy(
@@ -143,33 +143,35 @@ fun SearchAutocompleteDropdown(
                 }
             }
 
-            // Interactive Filter Pills: All | Phones | Tablets
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.secondaryCard)
-                    .padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                DeviceFilterPill(
-                    label = "All (${suggestions.size})",
-                    selected = selectedFilter == DeviceTypeFilter.ALL,
-                    onClick = { onFilterChange(DeviceTypeFilter.ALL) },
-                    modifier = Modifier.testTag("autocomplete_filter_all")
-                )
-                DeviceFilterPill(
-                    label = "Phones ($phoneCount)",
-                    selected = selectedFilter == DeviceTypeFilter.PHONE,
-                    onClick = { onFilterChange(DeviceTypeFilter.PHONE) },
-                    modifier = Modifier.testTag("autocomplete_filter_phones")
-                )
-                DeviceFilterPill(
-                    label = "Tablets ($tabletCount)",
-                    selected = selectedFilter == DeviceTypeFilter.TABLET,
-                    onClick = { onFilterChange(DeviceTypeFilter.TABLET) },
-                    modifier = Modifier.testTag("autocomplete_filter_tablets")
-                )
+            // Dynamic Filter Pills: All | Phones | Tablets
+            if (suggestions.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.secondaryCard)
+                        .padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    DeviceFilterPill(
+                        label = "All (${suggestions.size})",
+                        selected = selectedFilter == DeviceTypeFilter.ALL,
+                        onClick = { onFilterChange(DeviceTypeFilter.ALL) },
+                        modifier = Modifier.testTag("autocomplete_filter_all")
+                    )
+                    DeviceFilterPill(
+                        label = "Phones ($phoneCount)",
+                        selected = selectedFilter == DeviceTypeFilter.PHONE,
+                        onClick = { onFilterChange(DeviceTypeFilter.PHONE) },
+                        modifier = Modifier.testTag("autocomplete_filter_phones")
+                    )
+                    DeviceFilterPill(
+                        label = "Tablets ($tabletCount)",
+                        selected = selectedFilter == DeviceTypeFilter.TABLET,
+                        onClick = { onFilterChange(DeviceTypeFilter.TABLET) },
+                        modifier = Modifier.testTag("autocomplete_filter_tablets")
+                    )
+                }
             }
 
             HorizontalDivider(thickness = 0.8.dp, color = colors.border.copy(alpha = 0.7f))
@@ -182,7 +184,7 @@ fun SearchAutocompleteDropdown(
                 ) {
                     itemsIndexed(
                         items = visibleSuggestions,
-                        key = { _, item -> "${item.modelKey}_${item.isOffline}" },
+                        key = { _, item -> "${item.modelKey}_${item.isCached}" },
                         contentType = { _, _ -> "autocomplete_device_row" }
                     ) { index, item ->
                         val isTablet = item.isTablet()
@@ -191,16 +193,16 @@ fun SearchAutocompleteDropdown(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 64.dp)
+                                .heightIn(min = 66.dp)
                                 .clickable { onSelect(item) }
                                 .padding(horizontal = 12.dp, vertical = 7.dp)
                                 .testTag("autocomplete_item_$index"),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // 40.dp x 52.dp Product Photo Thumbnail
+                            // 42.dp x 54.dp Real GSMArena Product Photo Thumbnail
                             Box(
                                 modifier = Modifier
-                                    .size(width = 40.dp, height = 52.dp)
+                                    .size(width = 42.dp, height = 54.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(Color.White)
                                     .padding(2.dp),
@@ -319,15 +321,15 @@ fun SearchAutocompleteDropdown(
 
                             Spacer(modifier = Modifier.width(8.dp))
 
-                            // OFFLINE / LIVE badge
-                            val badgeColor = if (item.isOffline) AccentEmerald else colors.accent
+                            // LIVE / CACHED badge
+                            val badgeColor = if (item.isCached) AccentEmerald else colors.accent
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
                                 color = badgeColor.copy(alpha = 0.14f),
                                 border = BorderStroke(0.8.dp, badgeColor.copy(alpha = 0.35f))
                             ) {
                                 Text(
-                                    text = if (item.isOffline) "OFFLINE" else "LIVE",
+                                    text = if (item.isCached) "CACHED" else "LIVE",
                                     style = NeoTextStyles.MonoSmall.copy(
                                         fontSize = 9.5.sp,
                                         fontWeight = FontWeight.Bold

@@ -14,8 +14,10 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.concurrent.CopyOnWriteArraySet
@@ -31,7 +33,9 @@ enum class CatalogApiTab(val label: String) {
 data class UnifiedSearchUiState(
     val activeQuery: String = "",
     val hasSearched: Boolean = false,
-    // Autocomplete (0ms offline + continuous live GSMArena merge, up to 25 Phone & Tablet items)
+    // Top Basic Device Spec Overview (shown immediately on both Select and Submit)
+    val activeDeviceSpec: DeviceSpecEntity? = null,
+    // Live GSMArena Autocomplete (up to 25 dynamic Phone & Tablet items)
     val autocompleteSuggestions: List<AutocompletePhoneItem> = emptyList(),
     val autocompleteDeviceFilter: DeviceTypeFilter = DeviceTypeFilter.ALL,
     val isLiveAutocompleteLoading: Boolean = false,
@@ -63,13 +67,14 @@ data class UnifiedSearchUiState(
 
 /**
  * Single unified ViewModel orchestrating concurrent searches across:
- *   1. Top Section: AI Response & GSMArena Phone/Tablet Spec (AiResponseRepository + GsmArenaRepository)
+ *   1. Top Section: Live GSMArena Device Spec + Glass Finder AI Response
  *   2. Bottom 2-Tab Switcher:
  *      - Tab 1: Meibo Catalog API (WeilitelRepository)
  *      - Tab 2: NE-Minute Catalog API (NEMinuteScraper)
  *
- * Also drives the continuous 25-item Phone + Tablet autocomplete dropdown (0ms local + 100ms live merge)
- * and maintains the in-memory model index for Rambler Voice Search.
+ * Also drives 100% live GSMArena Phone + Tablet autocomplete (120ms debounce, up to 25 items),
+ * persists the 25 most recent searches in Room (`SearchDao`), and maintains the in-memory model
+ * index for Rambler Voice Search.
  */
 class UnifiedSearchViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -78,12 +83,21 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
     private val meiboRepository by lazy { WeilitelRepository() }
     private val neMinuteScraper by lazy { NEMinuteScraper(appContext) }
     private val gsmArenaRepository by lazy { GsmArenaRepository.getInstance(appContext) }
+    private val searchDao by lazy { AppDatabase.getDatabase(appContext).searchDao() }
 
     private val meiboCache = object : LruCache<String, SearchResolutionResult<ProductItem>>(48) {}
     private val neMinuteCache = object : LruCache<String, SearchResolutionResult<NEMinuteItem>>(48) {}
 
     /** Combined in-memory model catalog for Rambler Voice Search hypothesis resolution. */
     val indexedModels = CopyOnWriteArraySet<String>()
+
+    /** Room-backed recent searches (up to 25 unique entries, newest first). */
+    val recentSearches: StateFlow<List<RecentSearch>> = searchDao.getRecentSearches()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = emptyList()
+        )
 
     private val _uiState = MutableStateFlow(UnifiedSearchUiState())
     val uiState: StateFlow<UnifiedSearchUiState> = _uiState.asStateFlow()
@@ -95,6 +109,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
     }
 
     private var searchMasterJob: Job? = null
+    private var specJob: Job? = null
     private var aiJob: Job? = null
     private var meiboJob: Job? = null
     private var neMinuteJob: Job? = null
@@ -107,8 +122,8 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
     private fun hydrateCacheThenRefreshInBackground() {
         viewModelScope.launch(Dispatchers.IO + safeHandler) {
             coroutineScope {
-                val seedDbJob = async {
-                    gsmArenaRepository.ensureOfflineDbSeeded()
+                val cleanupJob = async {
+                    gsmArenaRepository.purgeLegacyOfflineSeedsOnce()
                 }
                 val diskCatsJob = async {
                     val memCats = meiboRepository.getCachedCategories()
@@ -127,7 +142,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                         cachedProducts.forEach { indexedModels.addAll(it.mobiles) }
                     }
                 }
-                seedDbJob.await()
+                cleanupJob.await()
                 diskCatsJob.await()
                 diskProductsJob.await()
             }
@@ -164,32 +179,54 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    fun deleteRecentSearch(query: String) {
+        val clean = query.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
+            searchDao.deleteSearchCaseInsensitive(clean)
+        }
+    }
+
+    fun clearAllRecentSearches() {
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
+            searchDao.clearAll()
+        }
+    }
+
+    private fun saveSearchHistoryAsync(cleanModelName: String) {
+        val clean = cleanModelName.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
+            searchDao.insertSearch(
+                RecentSearch(
+                    query = clean,
+                    timestamp = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
     fun buildExternalAiPrompt(query: String): String = aiRepository.buildExternalAiPrompt(query)
 
     fun getVoiceSearchCatalogSnapshot(): Set<String> {
         val state = _uiState.value
-        val out = LinkedHashSet<String>(indexedModels.size + 64)
+        val out = LinkedHashSet<String>(indexedModels.size + 32)
         out.addAll(indexedModels)
         state.meiboProducts.forEach { out.addAll(it.mobiles) }
         state.neMinuteItems.forEach { item ->
             out.addAll(item.compatibleDevices)
             item.deviceGroups.forEach { g -> out.addAll(g.devices) }
         }
-        out.addAll(
-            listOf(
-                "vivo T5", "vivo T2 Pro 5G", "Nothing Phone 3a Pro", "Redmi Note 14 Pro",
-                "Samsung Galaxy A56", "OnePlus 13R", "iPhone 16", "iPad Air 11", "Redmi Pad Pro"
-            )
-        )
+        recentSearches.value.forEach { out.add(it.query) }
         return out
     }
 
     /**
-     * Continuous, zero-hang Phone & Tablet autocomplete:
-     * 1. Immediately (0ms) emits offline/Room matches (with progressive prefix fallback so the list
-     *    never collapses into a blank "SEARCHING GSMArena..." box).
-     * 2. After a fast 100ms debounce, fetches live GSMArena matches (2.5s timeout + progressive prefix
-     *    fallback + 150-entry LruCache) and merges them seamlessly into up to 25 ranked items.
+     * Fast, race-free 100% live GSMArena autocomplete:
+     * 1. Cancels any in-flight autocomplete job immediately on every keystroke.
+     * 2. Immediately surfaces any previously searched/cached Room match (`CACHED` badge).
+     * 3. After a crisp 120ms debounce, fetches up to 25 live Phone & Tablet devices dynamically
+     *    from GSMArena (`LIVE` badge) and merges them cleanly without flickering.
      */
     fun onQueryTyped(text: String, isOnline: Boolean) {
         autocompleteJob?.cancel()
@@ -212,16 +249,15 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         }
 
         autocompleteJob = viewModelScope.launch(Dispatchers.IO + safeHandler) {
-            // Stage 1: Instant 0ms offline Room lookup (with progressive fallback if full string has 0 hits)
-            val localHits = gsmArenaRepository.searchLocalAutocomplete(
+            // Instant check of user's previously looked-up devices in Room (zero pre-bundled lists)
+            val cachedHits = gsmArenaRepository.searchCachedAutocomplete(
                 query = trimmed,
-                limit = 25,
+                limit = 10,
                 filter = DeviceTypeFilter.ALL
             )
 
-            // Never clear existing matches into a blank box while live hits are fetching
             _uiState.update { state ->
-                val displayNow = if (localHits.isNotEmpty()) localHits else state.autocompleteSuggestions
+                val displayNow = if (cachedHits.isNotEmpty()) cachedHits else state.autocompleteSuggestions
                 state.copy(
                     autocompleteSuggestions = displayNow,
                     isLiveAutocompleteLoading = isOnline,
@@ -232,35 +268,37 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
             if (!isOnline) {
                 _uiState.update {
                     it.copy(
-                        autocompleteSuggestions = localHits,
+                        autocompleteSuggestions = cachedHits,
                         isLiveAutocompleteLoading = false,
-                        showAutocompleteDropdown = localHits.isNotEmpty()
+                        showAutocompleteDropdown = cachedHits.isNotEmpty()
                     )
                 }
                 return@launch
             }
 
-            // Stage 2: Fast 100ms debounce before querying live GSMArena
-            delay(100L)
+            // Crisp 120ms debounce before querying live GSMArena
+            delay(120L)
 
             val liveHits = try {
-                gsmArenaRepository.searchLiveAutocomplete(trimmed, limit = 20)
+                gsmArenaRepository.searchLiveAutocomplete(trimmed, limit = 25)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Throwable) {
                 emptyList()
             }
 
-            val merged = LinkedHashMap<String, AutocompletePhoneItem>(localHits.size + liveHits.size)
-            localHits.forEach { merged[it.modelKey] = it }
+            val merged = LinkedHashMap<String, AutocompletePhoneItem>(cachedHits.size + liveHits.size)
+            cachedHits.forEach { merged[it.modelKey] = it }
             liveHits.forEach { live ->
                 val existing = merged[live.modelKey]
                 if (existing == null) {
                     merged[live.modelKey] = live
-                } else if (existing.imageUrl.isBlank() && live.imageUrl.isNotBlank()) {
+                } else {
                     merged[live.modelKey] = existing.copy(
-                        imageUrl = live.imageUrl,
-                        gsmArenaUrl = existing.gsmArenaUrl.ifBlank { live.gsmArenaUrl }
+                        imageUrl = existing.imageUrl.ifBlank { live.imageUrl },
+                        gsmArenaUrl = existing.gsmArenaUrl.ifBlank { live.gsmArenaUrl },
+                        displayInches = if (existing.displayInches > 4.0) existing.displayInches else live.displayInches,
+                        specSnippet = existing.specSnippet.ifBlank { live.specSnippet }
                     )
                 }
             }
@@ -290,28 +328,55 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    fun selectAutocompletePhone(item: AutocompletePhoneItem) {
+    /**
+     * Immediately populates the Top Basic Device Spec Card from the selected dropdown item at 0ms,
+     * saves to Room search history, and launches full live GSMArena spec + AI + Meibo + NE-Minute concurrently.
+     */
+    fun selectAutocompletePhone(
+        item: AutocompletePhoneItem,
+        saveHistory: Boolean = true,
+        preferenceOverride: AiModelPreference? = null
+    ) {
         val model = item.model.trim()
         if (model.isEmpty()) return
+
+        val immediateSpec = item.cachedSpec ?: DeviceSpecEntity(
+            modelKey = item.modelKey.ifBlank { SmartQueryEngine.normalizeModelKeyForMatch(model) },
+            model = model,
+            brand = item.brand.ifBlank { GsmArenaRepository.extractBrandFromModel(model) },
+            deviceType = item.deviceType,
+            heightMm = item.heightMm,
+            widthMm = item.widthMm,
+            displayInches = item.displayInches,
+            imageUrl = item.imageUrl,
+            gsmArenaUrl = item.gsmArenaUrl
+        )
+
         searchAll(
             query = model,
             bypassCache = false,
-            preferredGsmArenaUrl = item.gsmArenaUrl.ifBlank { null }
+            preferredGsmArenaUrl = item.gsmArenaUrl.ifBlank { null },
+            preferenceOverride = preferenceOverride,
+            saveHistory = saveHistory,
+            initialDeviceSpec = immediateSpec
         )
     }
 
     /**
-     * Single Search Triggers All 3 Engines Simultaneously via coroutineScope { async ... }:
-     *   - Top: AI Response & Device Spec
+     * Single Search Triggers All Engines Simultaneously via coroutineScope { async ... }:
+     *   - Top Spec Card: Live GSMArena Device Spec (immediate on select & direct submit)
+     *   - Top AI Card: Glass Finder AI Consensus (Meibo + NE-Minute + GSMArena)
      *   - Bottom Tab 1: Meibo Catalog API
      *   - Bottom Tab 2: NE-Minute Catalog API
-     * Cancels any stale jobs immediately so rapid queries stay silky fast.
+     * Saves every submitted/selected query to Room Recent Search History (25 unique entries).
      */
     fun searchAll(
         query: String,
         bypassCache: Boolean = false,
         preferredGsmArenaUrl: String? = null,
-        preferenceOverride: AiModelPreference? = null
+        preferenceOverride: AiModelPreference? = null,
+        saveHistory: Boolean = true,
+        initialDeviceSpec: DeviceSpecEntity? = null
     ) {
         val q = query.trim()
         dismissAutocomplete()
@@ -325,23 +390,36 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
             return
         }
 
+        if (saveHistory) {
+            saveSearchHistoryAsync(q)
+        }
+
         val pref = preferenceOverride ?: _uiState.value.aiModelPreference
         val currentCategoryId = _uiState.value.selectedMeiboCategoryId
         _uiState.update {
             it.copy(
                 activeQuery = q,
                 hasSearched = true,
+                activeDeviceSpec = initialDeviceSpec,
                 aiModelPreference = pref
             )
         }
 
         searchMasterJob?.cancel()
+        specJob?.cancel()
         aiJob?.cancel()
         meiboJob?.cancel()
         neMinuteJob?.cancel()
 
         searchMasterJob = viewModelScope.launch(Dispatchers.IO + safeHandler) {
             coroutineScope {
+                async {
+                    runDeviceSpecLookup(
+                        query = q,
+                        preferredGsmArenaUrl = preferredGsmArenaUrl,
+                        bypassCache = bypassCache
+                    )
+                }
                 async {
                     runAiLookup(
                         query = q,
@@ -367,6 +445,47 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    private suspend fun runDeviceSpecLookup(
+        query: String,
+        preferredGsmArenaUrl: String?,
+        bypassCache: Boolean
+    ) {
+        // Instant local cache hit if previously searched
+        if (!bypassCache && _uiState.value.activeDeviceSpec == null) {
+            gsmArenaRepository.findBestLocalSpec(query)?.let { localSpec ->
+                _uiState.update { state ->
+                    if (state.activeQuery.equals(query, ignoreCase = true)) {
+                        state.copy(activeDeviceSpec = localSpec)
+                    } else {
+                        state
+                    }
+                }
+            }
+        }
+
+        val fetched = try {
+            gsmArenaRepository.getDeviceSpec(
+                query = query,
+                preferredDetailUrl = preferredGsmArenaUrl,
+                forceRefresh = bypassCache
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
+
+        if (fetched != null) {
+            _uiState.update { state ->
+                if (state.activeQuery.equals(query, ignoreCase = true)) {
+                    state.copy(activeDeviceSpec = fetched)
+                } else {
+                    state
+                }
+            }
+        }
+    }
+
     private fun launchAiLookup(
         query: String,
         preference: AiModelPreference,
@@ -387,7 +506,12 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
     ) {
         if (!bypassCache && preferredGsmArenaUrl.isNullOrBlank()) {
             aiRepository.getCachedResponse(query, preference)?.let { cached ->
-                _uiState.update { it.copy(aiState = AiResponseUiState.Success(cached)) }
+                _uiState.update { state ->
+                    state.copy(
+                        aiState = AiResponseUiState.Success(cached),
+                        activeDeviceSpec = state.activeDeviceSpec ?: cached.heroSpec
+                    )
+                }
                 return
             }
         }
@@ -397,7 +521,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                 aiState = AiResponseUiState.Loading(
                     query = query,
                     stageAiName = "Glass Finder AI",
-                    stageSubtitle = "Checking factory molds, screen specs & retail consensus..."
+                    stageSubtitle = "Checking factory molds, live GSMArena specs & consensus..."
                 )
             )
         }
@@ -420,7 +544,15 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                     }
                 }
             )
-            _uiState.update { it.copy(aiState = AiResponseUiState.Success(response)) }
+            _uiState.update { state ->
+                val resolvedSpec = response.heroSpec?.takeIf {
+                    it.hasValidDimensions() || it.imageUrl.isNotBlank()
+                } ?: state.activeDeviceSpec ?: response.heroSpec
+                state.copy(
+                    aiState = AiResponseUiState.Success(response),
+                    activeDeviceSpec = resolvedSpec
+                )
+            }
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
@@ -674,7 +806,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                 query = q,
                 preference = _uiState.value.aiModelPreference,
                 bypassCache = true,
-                preferredGsmArenaUrl = null
+                preferredGsmArenaUrl = _uiState.value.activeDeviceSpec?.gsmArenaUrl?.ifBlank { null }
             )
         }
     }
@@ -706,7 +838,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         val state = _uiState.value
         val q = state.activeQuery.trim()
         if (q.isNotEmpty()) {
-            searchAll(query = q, bypassCache = true)
+            searchAll(query = q, bypassCache = true, saveHistory = false)
         } else if (state.selectedMeiboCategoryId.isNotEmpty()) {
             launchMeiboLookup(query = "", categoryId = state.selectedMeiboCategoryId, bypassCache = true)
         } else {
@@ -716,6 +848,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
 
     fun resetAll() {
         searchMasterJob?.cancel()
+        specJob?.cancel()
         aiJob?.cancel()
         meiboJob?.cancel()
         neMinuteJob?.cancel()

@@ -365,10 +365,10 @@ class AiResponseRepository(context: Context) {
         // Audited Offline Verified Twins (0ms)
         val rawStage1Twins = lookupVerifiedTwins(rawInput, normalized)
 
-        // Run all 4 layers concurrently
+        // Run live GSMArena spec lookup + Meibo + NE-Minute + Web Retail concurrently
         val fusionBundle = coroutineScope {
             val gsmSpecDeferred = async {
-                gsmArenaRepository.getOrFetchDeviceSpec(
+                gsmArenaRepository.getDeviceSpec(
                     query = displayTarget,
                     preferredDetailUrl = preferredGsmArenaUrl,
                     forceRefresh = bypassCache
@@ -403,7 +403,17 @@ class AiResponseRepository(context: Context) {
             } else {
                 emptyList()
             }
-            val dualCatalogModels = dualCatalogDeferred.await()
+            val initialCatalogModels = dualCatalogDeferred.await()
+            val liveRebrands = heroSpec?.knownAsList().orEmpty()
+            val dualCatalogModels = if (initialCatalogModels.isEmpty() && shouldRunLiveSources && liveRebrands.isNotEmpty()) {
+                synthesizeFromDualCatalogsStrict(
+                    searchedModel = displayTarget,
+                    verifiedTwins = (rawStage1Twins + liveRebrands).distinct(),
+                    bypassCache = bypassCache
+                )
+            } else {
+                initialCatalogModels
+            }
             val webRetailModels = webRetailDeferred.await()
             ConsensusFusionBundle(
                 heroSpec = heroSpec,
@@ -1375,24 +1385,31 @@ class AiResponseRepository(context: Context) {
             val searchUrl = "https://www.gsmarena.com/res.php3?sSearch=$encoded"
             val searchReq = Request.Builder()
                 .url(searchUrl)
-                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
-                .header("Accept", "text/html")
+                .header(
+                    "User-Agent",
+                    "Mozilla/5.0 (Linux; Android 15; Pixel 9 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                )
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .header("Referer", "https://www.gsmarena.com/")
                 .build()
 
             val detailHref = client.newCall(searchReq).execute().use { resp ->
                 if (!resp.isSuccessful) return null
                 val html = resp.body?.string().orEmpty()
                 if (html.isBlank()) return null
-                val doc = Jsoup.parse(html)
+                val doc = Jsoup.parse(html, "https://www.gsmarena.com/")
                 val links = doc.select("div.makers ul li a")
+                val brRegex = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
                 var bestHref: String? = null
                 var bestScore = 0.0
-                for (a in links.take(6)) {
-                    val name = a.text().trim()
+                for (a in links.take(8)) {
+                    val labelEl = a.selectFirst("strong span") ?: a.selectFirst("span") ?: a
+                    val name = Jsoup.parse(labelEl.html().replace(brRegex, " ")).text().trim()
                     val score = SmartQueryEngine.fuzzyScore(query, name)
                     if (score > bestScore) {
                         bestScore = score
-                        bestHref = a.attr("href")
+                        bestHref = a.absUrl("href").ifBlank { a.attr("href") }
                     }
                 }
                 if (bestScore >= 0.45) bestHref else null

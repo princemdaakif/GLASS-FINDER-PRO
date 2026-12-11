@@ -35,8 +35,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Refresh
@@ -84,7 +86,6 @@ import com.glassfinderpro.aakif.ui.NeoHomeReadyCard
 import com.glassfinderpro.aakif.ui.NeoIconButton
 import com.glassfinderpro.aakif.ui.NeoSecondaryButton
 import com.glassfinderpro.aakif.ui.NeoSkeletonShimmerCard
-import com.glassfinderpro.aakif.ui.NeoStickerLabel
 import com.glassfinderpro.aakif.ui.rememberNeoShimmerProgress
 import com.glassfinderpro.aakif.ui.theme.AccentAmber
 import com.glassfinderpro.aakif.ui.theme.AccentEmerald
@@ -118,17 +119,19 @@ private fun shouldShowFallbackBanner(resolution: SearchResolutionInfo?): Boolean
 }
 
 /**
- * Professional Two-Tier Unified Search Screen for Glass Finder by AAKIF:
- *   - Top Section (Always Shown First): Compact Phone/Tablet Spec Card + Glass Finder AI Compatibility Card
+ * Clean Two-Tier Unified Search Screen for Glass Finder by AAKIF:
+ *   - Home State: Interactive Room Recent Searches card (tappable chips, × remove, Clear All) + Pinned Glasses
+ *   - Top Section (Always First): Compact Basic Device Spec Card (60×80dp photo, model, brand, 2 basic pills)
+ *     + Glass Finder AI Response Card (Keyless, Free, Unlimited)
  *   - Bottom Section (Directly Below AI): Instant 0ms Segmented 2-Tab Switcher (`Meibo` | `NE-Minute`)
- *
- * All 3 engines run concurrently on every search so switching between Meibo and NE-Minute is 0ms instant
- * with zero network reloads, smooth 60/120fps LazyColumn scrolling, pull-to-refresh, and pinch-to-zoom photos.
  */
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun UnifiedSearchScreen(
     uiState: UnifiedSearchUiState,
+    recentSearches: List<RecentSearch>,
+    onDeleteRecentSearch: (String) -> Unit,
+    onClearAllRecentSearches: () -> Unit,
     onSearchQuery: (String) -> Unit,
     onRefreshAll: () -> Unit,
     onRetryAi: () -> Unit,
@@ -189,7 +192,7 @@ fun UnifiedSearchScreen(
     fun buildAiSharePayload(resp: AiCompatibilityResponse): String = buildString {
         appendLine("Tempered Glass Match for ${resp.normalizedQuery.uppercase(Locale.ROOT)}")
         appendLine("Engine: Glass Finder AI (${resp.respondingAiName})")
-        resp.heroSpec?.takeIf { it.hasValidDimensions() }?.let { spec ->
+        (uiState.activeDeviceSpec ?: resp.heroSpec)?.takeIf { it.hasValidDimensions() }?.let { spec ->
             appendLine(
                 String.format(
                     Locale.US,
@@ -331,9 +334,30 @@ fun UnifiedSearchScreen(
                         }
                     }
 
+                    if (recentSearches.isNotEmpty()) {
+                        item(key = "home_recent_searches", contentType = "recent_searches_card") {
+                            RecentSearchesHomeCard(
+                                recentSearches = recentSearches,
+                                cardRadius = cardRadius,
+                                onSearchClick = { query ->
+                                    performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
+                                    onSearchQuery(query)
+                                },
+                                onDeleteClick = { query ->
+                                    performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                    onDeleteRecentSearch(query)
+                                },
+                                onClearAllClick = {
+                                    performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                    onClearAllRecentSearches()
+                                }
+                            )
+                        }
+                    }
+
                     item(key = "home_ready_card", contentType = "home_ready") {
                         NeoHomeReadyCard(
-                            readyStickerText = "PHONES & TABLETS · AI + MEIBO + NE-MINUTE",
+                            readyStickerText = "LIVE GSMARENA · AI + MEIBO + NE-MINUTE",
                             pinnedItems = pinnedItems,
                             onPinnedClick = { pinned ->
                                 performConfiguredHaptic(view, uiConfig.hapticStrength)
@@ -370,6 +394,14 @@ fun UnifiedSearchScreen(
                 }
                 val activeTab = if (uiState.hasSearched) uiState.selectedCatalogTab else CatalogApiTab.MEIBO
 
+                val successAiResp = (uiState.aiState as? AiResponseUiState.Success)?.response
+                val topSpec = uiState.activeDeviceSpec ?: successAiResp?.heroSpec
+                val showTopBasicSpecCard = uiState.hasSearched && (
+                    topSpec != null ||
+                        !successAiResp?.masterImageUrl.isNullOrBlank() ||
+                        !successAiResp?.specSummary.isNullOrBlank()
+                    )
+
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
@@ -384,8 +416,24 @@ fun UnifiedSearchScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     // ==============================================================
-                    // TOP SECTION (ALWAYS FIRST): DEVICE SPEC + GLASS FINDER AI
+                    // TOP SECTION (ALWAYS FIRST): BASIC DEVICE SPEC + GLASS FINDER AI
                     // ==============================================================
+                    if (showTopBasicSpecCard) {
+                        item(key = "top_device_spec_header", contentType = "device_spec_header") {
+                            CompactDeviceSpecHeaderCard(
+                                spec = topSpec,
+                                fallbackTitle = successAiResp?.normalizedQuery?.ifBlank { uiState.activeQuery }
+                                    ?: uiState.activeQuery,
+                                fallbackPhotoUrl = successAiResp?.masterImageUrl.orEmpty(),
+                                fallbackSpecSummary = successAiResp?.specSummary,
+                                cardRadius = cardRadius,
+                                onPhotoClick = { url, title, subtitle ->
+                                    onOpenImage(url, title, subtitle)
+                                }
+                            )
+                        }
+                    }
+
                     if (uiState.hasSearched) {
                         when (val aiState = uiState.aiState) {
                             is AiResponseUiState.Idle -> Unit
@@ -446,21 +494,6 @@ fun UnifiedSearchScreen(
 
                             is AiResponseUiState.Success -> {
                                 val resp = aiState.response
-                                val hasSpecHeader = resp.heroSpec != null ||
-                                    resp.masterImageUrl.isNotBlank() ||
-                                    !resp.specSummary.isNullOrBlank()
-
-                                if (hasSpecHeader) {
-                                    item(key = "top_device_spec_header", contentType = "device_spec_header") {
-                                        CompactDeviceSpecHeaderCard(
-                                            response = resp,
-                                            cardRadius = cardRadius,
-                                            onPhotoClick = { url, title, subtitle ->
-                                                onOpenImage(url, title, subtitle)
-                                            }
-                                        )
-                                    }
-                                }
 
                                 item(key = "top_ai_output_card", contentType = "ai_output_card") {
                                     UnifiedAiOutputCard(
@@ -583,7 +616,6 @@ fun UnifiedSearchScreen(
                                 }
                             )
 
-                            // Compact utility action row for active catalog tab
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -826,6 +858,144 @@ fun UnifiedSearchScreen(
 }
 
 /**
+ * Interactive Recent Searches card displayed on the Home / Empty Search state.
+ * Displays up to 25 Room-persisted recent searches as tappable chips with individual × delete
+ * buttons and a Clear All action in the header.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RecentSearchesHomeCard(
+    recentSearches: List<RecentSearch>,
+    cardRadius: androidx.compose.ui.unit.Dp,
+    onSearchClick: (String) -> Unit,
+    onDeleteClick: (String) -> Unit,
+    onClearAllClick: () -> Unit
+) {
+    val colors = NeoTheme.colors
+    NeoCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("recent_searches_home_card"),
+        cornerRadius = cardRadius,
+        backgroundColor = colors.card,
+        contentPadding = PaddingValues(14.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.History,
+                    contentDescription = null,
+                    tint = colors.accent,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "RECENT SEARCHES",
+                    style = NeoTextStyles.MonoSmall.copy(
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.6.sp
+                    ),
+                    color = colors.textPrimary
+                )
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = colors.secondaryCard
+                ) {
+                    Text(
+                        text = "${recentSearches.size}",
+                        style = NeoTextStyles.MonoSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = colors.textSecondary,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
+            Surface(
+                onClick = onClearAllClick,
+                shape = RoundedCornerShape(8.dp),
+                color = colors.secondaryCard,
+                border = BorderStroke(0.8.dp, colors.border),
+                modifier = Modifier.testTag("clear_all_recent_searches")
+            ) {
+                Text(
+                    text = "Clear All",
+                    style = NeoTextStyles.MonoSmall.copy(
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = colors.textSecondary,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            recentSearches.forEachIndexed { idx, item ->
+                Surface(
+                    shape = RoundedCornerShape(11.dp),
+                    color = colors.secondaryCard,
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier
+                        .heightIn(min = 38.dp)
+                        .testTag("recent_search_chip_$idx")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(start = 11.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                    ) {
+                        Text(
+                            text = item.query,
+                            style = NeoTextStyles.Body.copy(
+                                fontFamily = SpaceGroteskFontFamily,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .clickable { onSearchClick(item.query) }
+                                .padding(vertical = 3.dp, horizontal = 2.dp)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .clickable { onDeleteClick(item.query) }
+                                .testTag("delete_recent_chip_$idx"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Remove ${item.query}",
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
  * Sleek Material 3 Segmented 2-Tab Switcher (`Meibo (N)` | `NE-Minute (N)`) rendered directly below
  * the AI Response card. Switches instantaneously (0ms) with smooth animated color transitions.
  */
@@ -977,27 +1147,55 @@ private fun CatalogSegmentTabItem(
 }
 
 /**
- * Compact Professional Phone/Tablet Spec Header Card:
- * Zoomable product photo (64×86 dp) + official name + PHONE/TABLET badge + display size +
- * Flat/Curved badge + clean 3-column metrics (Height × Width | Screen Area | Body Ratio).
+ * Clean Compact Top Basic Device Spec Card (shown immediately on BOTH Dropdown Select & Direct Submit):
+ * - Left: 60.dp × 80.dp rounded product photo in crisp white frame with 1.dp border (zoomable on tap;
+ *   clean phone/tablet vector icon fallback if photo unavailable).
+ * - Right:
+ *     - Model Name (16.sp, Bold) + Brand badge (`VIVO` / `SAMSUNG` / `APPLE` etc.)
+ *     - 2 Clean Basic Spec Pills:
+ *         1. Display size & profile (e.g., `6.78" Curved` or `6.67" Flat`)
+ *         2. Dimensions (e.g., `162.4 × 76.0 mm`)
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CompactDeviceSpecHeaderCard(
-    response: AiCompatibilityResponse,
+    spec: DeviceSpecEntity?,
+    fallbackTitle: String,
+    fallbackPhotoUrl: String,
+    fallbackSpecSummary: String?,
     cardRadius: androidx.compose.ui.unit.Dp,
     onPhotoClick: (url: String, title: String, subtitle: String) -> Unit
 ) {
     val colors = NeoTheme.colors
     val context = LocalContext.current
-    val spec = response.heroSpec
-    val displayTitle = spec?.model?.takeIf { it.isNotBlank() } ?: response.normalizedQuery
-    val photoUrl = spec?.imageUrl?.takeIf { it.isNotBlank() } ?: response.masterImageUrl
+    val displayTitle = spec?.model?.takeIf { it.isNotBlank() } ?: fallbackTitle
+    val brandBadge = (spec?.brand?.takeIf { it.isNotBlank() }
+        ?: GsmArenaRepository.extractBrandFromModel(displayTitle)).uppercase(Locale.ROOT)
+    val photoUrl = spec?.imageUrl?.takeIf { it.isNotBlank() } ?: fallbackPhotoUrl
     val isCurved = spec?.isCurved == true ||
-        (response.specSummary?.contains("Curved", ignoreCase = true) == true)
+        (fallbackSpecSummary?.contains("Curved", ignoreCase = true) == true)
     val isTablet = spec?.isTablet() == true ||
         DeviceSpecEntity.inferDeviceType(displayTitle) == DeviceSpecEntity.DEVICE_TYPE_TABLET
     val placeholderIcon = if (isTablet) Icons.Default.TabletAndroid else Icons.Default.Smartphone
+
+    val displayProfilePill = remember(spec, isCurved, fallbackSpecSummary) {
+        when {
+            spec != null && spec.displayInches > 4.0 -> {
+                val inchStr = String.format(Locale.US, "%.2f\"", spec.displayInches).replace(".00\"", "\"")
+                val profileStr = if (spec.isCurved) "Curved" else "Flat"
+                "$inchStr $profileStr"
+            }
+            !fallbackSpecSummary.isNullOrBlank() -> fallbackSpecSummary
+            else -> if (isTablet) "Tablet" else "Smartphone"
+        }
+    }
+    val dimensionsPill = remember(spec) {
+        if (spec != null && spec.hasValidDimensions()) {
+            String.format(Locale.US, "%.1f × %.1f mm", spec.heightMm, spec.widthMm)
+        } else {
+            null
+        }
+    }
 
     NeoCard(
         modifier = Modifier
@@ -1005,17 +1203,17 @@ private fun CompactDeviceSpecHeaderCard(
             .testTag("compact_device_spec_card"),
         cornerRadius = cardRadius,
         backgroundColor = colors.card,
-        contentPadding = PaddingValues(14.dp)
+        contentPadding = PaddingValues(13.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Tappable zoomable phone/tablet photo (64×86 dp)
+            // Left: 60.dp × 80.dp rounded product photo in crisp white frame (tap to zoom)
             Box(
                 modifier = Modifier
-                    .size(width = 64.dp, height = 86.dp)
+                    .size(width = 60.dp, height = 80.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(Color.White)
                     .border(1.dp, colors.border, RoundedCornerShape(12.dp))
@@ -1023,7 +1221,7 @@ private fun CompactDeviceSpecHeaderCard(
                         onPhotoClick(
                             photoUrl,
                             displayTitle,
-                            spec?.formattedDimensionsBadge().orEmpty()
+                            listOfNotNull(displayProfilePill, dimensionsPill).joinToString(" • ")
                         )
                     }
                     .padding(4.dp)
@@ -1046,7 +1244,7 @@ private fun CompactDeviceSpecHeaderCard(
                                 imageVector = placeholderIcon,
                                 contentDescription = null,
                                 tint = Color(0xFF94A3B8),
-                                modifier = Modifier.size(26.dp)
+                                modifier = Modifier.size(24.dp)
                             )
                         },
                         error = {
@@ -1054,7 +1252,7 @@ private fun CompactDeviceSpecHeaderCard(
                                 imageVector = placeholderIcon,
                                 contentDescription = null,
                                 tint = Color(0xFF94A3B8),
-                                modifier = Modifier.size(26.dp)
+                                modifier = Modifier.size(24.dp)
                             )
                         }
                     )
@@ -1063,145 +1261,101 @@ private fun CompactDeviceSpecHeaderCard(
                         imageVector = placeholderIcon,
                         contentDescription = null,
                         tint = Color(0xFF94A3B8),
-                        modifier = Modifier.size(26.dp)
+                        modifier = Modifier.size(24.dp)
                     )
                 }
             }
 
+            // Right: Model Name + Brand Badge + 2 Clean Basic Spec Pills
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(7.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = displayTitle,
-                    style = NeoTextStyles.CardTitle.copy(
-                        fontFamily = SpaceGroteskFontFamily,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    color = colors.textPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                // Inline badges: PHONE/TABLET | Display Inches | Flat/Curved | Cutout
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    NeoStickerLabel(
-                        text = if (isTablet) "TABLET" else "PHONE",
-                        backgroundColor = colors.secondaryCard,
-                        textColor = colors.textPrimary,
-                        icon = placeholderIcon
-                    )
-
-                    if (spec != null && spec.displayInches > 4.0) {
-                        val inchText = String.format(Locale.US, "%.2f\"", spec.displayInches)
-                            .replace(".00\"", "\"")
-                        NeoStickerLabel(
-                            text = inchText,
-                            backgroundColor = colors.accentContainer,
-                            textColor = colors.onAccentContainer
-                        )
-                    }
-
-                    val edgeColor = if (isCurved) AccentAmber else AccentEmerald
-                    NeoStickerLabel(
-                        text = if (isCurved) "Curved" else "Flat",
-                        backgroundColor = edgeColor.copy(alpha = 0.14f),
-                        textColor = edgeColor
-                    )
-
-                    if (spec != null && spec.cutoutType.isNotBlank() && !isTablet) {
-                        NeoStickerLabel(
-                            text = spec.formattedCutoutLabel(),
-                            backgroundColor = colors.secondaryCard,
-                            textColor = colors.textSecondary
-                        )
-                    }
-                }
-
-                if (spec == null && !response.specSummary.isNullOrBlank()) {
                     Text(
-                        text = response.specSummary,
-                        style = NeoTextStyles.MonoSmall.copy(fontSize = 11.5.sp),
-                        color = colors.textSecondary
+                        text = displayTitle,
+                        style = NeoTextStyles.CardTitle.copy(
+                            fontFamily = SpaceGroteskFontFamily,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = colors.textPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
+
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = colors.accentContainer
+                    ) {
+                        Text(
+                            text = brandBadge,
+                            style = NeoTextStyles.MonoSmall.copy(
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 0.4.sp
+                            ),
+                            color = colors.onAccentContainer,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+
+                // 2 Clean Basic Spec Pills: Display Size & Profile + Body Dimensions
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val profileColor = if (isCurved) AccentAmber else AccentEmerald
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = profileColor.copy(alpha = 0.13f),
+                        border = BorderStroke(0.8.dp, profileColor.copy(alpha = 0.32f)),
+                        modifier = Modifier.testTag("spec_pill_display")
+                    ) {
+                        Text(
+                            text = displayProfilePill,
+                            style = NeoTextStyles.MonoSmall.copy(
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = profileColor,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+
+                    if (!dimensionsPill.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = colors.secondaryCard,
+                            border = BorderStroke(0.8.dp, colors.border),
+                            modifier = Modifier.testTag("spec_pill_dimensions")
+                        ) {
+                            Text(
+                                text = dimensionsPill,
+                                style = NeoTextStyles.MonoSmall.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
-
-        if (spec != null && (spec.hasValidDimensions() || spec.screenAreaCm2 > 0.0 || spec.bodyToScreenPct > 0.0)) {
-            Spacer(modifier = Modifier.height(10.dp))
-            NeoDivider()
-            Spacer(modifier = Modifier.height(9.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (spec.hasValidDimensions()) {
-                    SpecMetricCell(
-                        label = "HEIGHT × WIDTH",
-                        value = String.format(Locale.US, "%.1f × %.1f mm", spec.heightMm, spec.widthMm),
-                        modifier = Modifier.weight(1.35f)
-                    )
-                }
-                if (spec.screenAreaCm2 > 10.0) {
-                    SpecMetricCell(
-                        label = "SCREEN AREA",
-                        value = String.format(Locale.US, "%.1f cm²", spec.screenAreaCm2),
-                        modifier = Modifier.weight(0.95f)
-                    )
-                }
-                if (spec.bodyToScreenPct > 10.0) {
-                    SpecMetricCell(
-                        label = "BODY RATIO",
-                        value = String.format(Locale.US, "%.1f%%", spec.bodyToScreenPct),
-                        modifier = Modifier.weight(0.9f)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SpecMetricCell(
-    label: String,
-    value: String,
-    modifier: Modifier = Modifier
-) {
-    val colors = NeoTheme.colors
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(colors.secondaryCard)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
-        Text(
-            text = label,
-            style = NeoTextStyles.MonoSmall.copy(
-                fontSize = 8.5.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.4.sp
-            ),
-            color = colors.textSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            text = value,
-            style = NeoTextStyles.MonoSmall.copy(
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Bold
-            ),
-            color = colors.textPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
     }
 }
 

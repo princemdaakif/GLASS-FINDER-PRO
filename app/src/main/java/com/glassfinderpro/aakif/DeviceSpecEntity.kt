@@ -88,7 +88,7 @@ data class DeviceSpecEntity(
         const val DEVICE_TYPE_TABLET = "TABLET"
 
         private val TABLET_NAME_REGEX = Regex(
-            """(?i)\b(ipad|tablet|matepad|mediapad|pad\s+[a-z0-9]|pad$|tab\s+[a-z0-9]|tab$|yoga\s+tab|galaxy\s+tab|redmi\s+pad|xiaomi\s+pad|poco\s+pad|oneplus\s+pad|oppo\s+pad|realme\s+pad|vivo\s+pad|honor\s+pad|lenovo\s+tab)\b"""
+            """(?i)\b(ipad|tablet|matepad|mediapad|surface|pad\s+[a-z0-9]|pad$|tab\s+[a-z0-9]|tab$|yoga\s+tab|galaxy\s+tab|redmi\s+pad|xiaomi\s+pad|poco\s+pad|oneplus\s+pad|oppo\s+pad|realme\s+pad|vivo\s+pad|honor\s+pad|lenovo\s+tab)\b"""
         )
 
         fun inferDeviceType(model: String, displayInches: Double = 0.0, explicitType: String? = null): String {

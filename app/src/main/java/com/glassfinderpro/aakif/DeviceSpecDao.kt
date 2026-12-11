@@ -124,4 +124,10 @@ interface DeviceSpecDao {
 
     @Query("UPDATE device_specs SET imageUrl = :imageUrl, lastUpdated = :now WHERE modelKey = :modelKey")
     suspend fun updateImageUrl(modelKey: String, imageUrl: String, now: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM device_specs WHERE isOfflineSeed = 1")
+    suspend fun purgeLegacyOfflineSeeds()
+
+    @Query("DELETE FROM device_specs")
+    suspend fun clearAll()
 }

@@ -130,11 +130,7 @@ class MainActivity : ComponentActivity() {
             val appLockPin by themePreferences.appLockPin.collectAsState(initial = "")
             val voiceSearchEnabled by themePreferences.voiceSearchEnabled.collectAsState(initial = true)
 
-            // Non-blocking SQLite open & recent search collection off Frame 1
-            val recentSearches by produceState<List<RecentSearch>>(initialValue = emptyList(), database) {
-                val dao = withContext(Dispatchers.IO) { database.searchDao() }
-                dao.getRecentSearches().collect { value = it }
-            }
+            val recentSearches by unifiedSearchViewModel.recentSearches.collectAsStateWithLifecycle()
             val pinnedItems by pinnedStorage.pinnedItems.collectAsStateWithLifecycle(initialValue = emptyList())
             val pinnedIds by pinnedStorage.pinnedIds.collectAsStateWithLifecycle(initialValue = emptySet())
             val recentScans by themePreferences.scanHistory.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -301,11 +297,11 @@ class MainActivity : ComponentActivity() {
                 var activeTool by remember { mutableStateOf<AppToolId?>(null) }
                 var searchInputText by remember { mutableStateOf("") }
 
-                // Lazy deferred seeding of 580+ offline GSMArena smartphones after Frame 1
+                // Clean up any legacy pre-bundled offline rows once off Frame 1
                 LaunchedEffect(Unit) {
                     delay(450L)
                     withContext(Dispatchers.IO) {
-                        gsmArenaRepository.ensureOfflineDbSeeded()
+                        gsmArenaRepository.purgeLegacyOfflineSeedsOnce()
                     }
                 }
 
@@ -334,16 +330,9 @@ class MainActivity : ComponentActivity() {
                     unifiedSearchViewModel.searchAll(
                         query = q,
                         bypassCache = bypassCache,
-                        preferenceOverride = aiModelPref
+                        preferenceOverride = aiModelPref,
+                        saveHistory = !noSearchHistory
                     )
-
-                    if (!noSearchHistory) {
-                        scope.launch(Dispatchers.IO) {
-                            try {
-                                database.searchDao().recordSearch(q)
-                            } catch (_: Exception) {}
-                        }
-                    }
                 }
 
                 fun handleAutocompleteSelected(item: AutocompletePhoneItem) {
@@ -352,15 +341,11 @@ class MainActivity : ComponentActivity() {
                     focusManager.clearFocus()
                     keyboardController?.hide()
                     searchInputText = q
-                    unifiedSearchViewModel.selectAutocompletePhone(item)
-
-                    if (!noSearchHistory) {
-                        scope.launch(Dispatchers.IO) {
-                            try {
-                                database.searchDao().recordSearch(q)
-                            } catch (_: Exception) {}
-                        }
-                    }
+                    unifiedSearchViewModel.selectAutocompletePhone(
+                        item = item,
+                        saveHistory = !noSearchHistory,
+                        preferenceOverride = aiModelPref
+                    )
                 }
 
                 fun handleValidImei(imei: String) {
@@ -765,11 +750,7 @@ class MainActivity : ComponentActivity() {
                                                 executeUnifiedSearch(query)
                                             },
                                             onDeleteRecentSearch = { query ->
-                                                scope.launch(Dispatchers.IO) {
-                                                    try {
-                                                        database.searchDao().deleteSearchCaseInsensitive(query)
-                                                    } catch (_: Exception) {}
-                                                }
+                                                unifiedSearchViewModel.deleteRecentSearch(query)
                                             },
                                             voiceSearchEnabled = voiceSearchEnabled,
                                             isListening = voiceSearchState.isOverlayVisible || voiceSearchState.isListening,
@@ -857,6 +838,13 @@ class MainActivity : ComponentActivity() {
 
                                         UnifiedSearchScreen(
                                             uiState = unifiedUiState,
+                                            recentSearches = recentSearches,
+                                            onDeleteRecentSearch = { query ->
+                                                unifiedSearchViewModel.deleteRecentSearch(query)
+                                            },
+                                            onClearAllRecentSearches = {
+                                                unifiedSearchViewModel.clearAllRecentSearches()
+                                            },
                                             onSearchQuery = { query ->
                                                 executeUnifiedSearch(query)
                                             },

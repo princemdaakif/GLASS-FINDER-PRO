@@ -834,11 +834,11 @@ fun PerformanceAndDataSettingsPage(
         }
 
         SettingsSectionCard(
-            title = "OFFLINE GSMArena SPEC PACK",
+            title = "LIVE GSMArena DEVICE CACHE",
             icon = Icons.Default.CloudDownload
         ) {
             Text(
-                text = "CACHED PHONES & SPECS: $cachedSpecCount MODELS",
+                text = "CACHED SEARCHED DEVICES: $cachedSpecCount MODEL(S)",
                 style = NeoTextStyles.MonoSmall,
                 color = colors.accent
             )
@@ -873,32 +873,50 @@ fun PerformanceAndDataSettingsPage(
             Spacer(modifier = Modifier.height(12.dp))
             if (specSyncProgress.isRunning) {
                 NeoSecondaryButton(
-                    text = "Stop Offline Pack Sync",
+                    text = "Stop Spec Refresh",
                     leadingIcon = Icons.Default.Close,
                     onClick = {
-                        gsmArenaRepo.cancelOfflineSpecSync()
-                        showSnackbar("Offline spec sync stopped")
+                        gsmArenaRepo.cancelCachedSpecsRefresh()
+                        showSnackbar("Spec refresh stopped")
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("stop_offline_spec_pack_button")
+                        .testTag("stop_cached_specs_refresh_button")
                 )
             } else {
-                NeoPrimaryButton(
-                    text = "Download Offline GSMArena Spec Pack",
-                    leadingIcon = Icons.Default.CloudDownload,
-                    showChevron = true,
-                    onClick = {
-                        coroutineScope.launch {
-                            gsmArenaRepo.downloadOfflineSpecPack()
-                            reloadBreakdown()
-                            showSnackbar("Offline GSMArena spec & photo pack synced ✓")
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("download_offline_spec_pack_button")
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    NeoPrimaryButton(
+                        text = "Refresh Cached",
+                        leadingIcon = Icons.Default.Sync,
+                        onClick = {
+                            coroutineScope.launch {
+                                gsmArenaRepo.refreshCachedDeviceSpecs()
+                                reloadBreakdown()
+                                showSnackbar("Cached GSMArena specs refreshed ✓")
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("refresh_cached_specs_button")
+                    )
+                    NeoSecondaryButton(
+                        text = "Clear",
+                        leadingIcon = Icons.Default.DeleteSweep,
+                        onClick = {
+                            coroutineScope.launch {
+                                gsmArenaRepo.clearAllCachedSpecs()
+                                reloadBreakdown()
+                                showSnackbar("Cached GSMArena specs cleared")
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(0.65f)
+                            .testTag("clear_cached_specs_button")
+                    )
+                }
             }
         }
 
