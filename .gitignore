@@ -20,6 +20,7 @@ local.properties
 *.properties
 !gradle.properties
 !gradle/wrapper/gradle-wrapper.properties
+!app/google-services.json
 
 # Gradle & Build Outputs
 .gradle/

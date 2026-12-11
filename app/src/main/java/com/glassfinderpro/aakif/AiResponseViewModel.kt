@@ -51,7 +51,7 @@ sealed interface AiResponseUiState {
  */
 class AiResponseViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val repository by lazy { AiResponseRepository() }
+    private val repository by lazy { AiResponseRepository(application.applicationContext) }
 
     private val _uiState = MutableStateFlow<AiResponseUiState>(AiResponseUiState.Idle)
     val uiState: StateFlow<AiResponseUiState> = _uiState.asStateFlow()

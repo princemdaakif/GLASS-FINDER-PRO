@@ -1,9 +1,11 @@
 package com.glassfinderpro.aakif
 
+import android.content.Context
 import android.util.Log
 import android.util.LruCache
 import androidx.compose.runtime.Immutable
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.QuotaExceededException
@@ -96,9 +98,22 @@ private data class ModelSpec(
  * - Sends the exact tempered glass compatibility prompt.
  * - Tracks and returns the exact responding AI name & model ID (including failovers).
  */
-class AiResponseRepository {
+class AiResponseRepository(context: Context) {
 
+    private val appContext = context.applicationContext
     private val responseCache = object : LruCache<String, AiCompatibilityResponse>(48) {}
+
+    private fun isFirebaseConfigured(): Boolean {
+        return try {
+            if (FirebaseApp.getApps(appContext).isEmpty()) {
+                FirebaseApp.initializeApp(appContext)
+            }
+            FirebaseApp.getApps(appContext).isNotEmpty()
+        } catch (e: Throwable) {
+            Log.w(AI_REPO_TAG, "FirebaseApp check failed: ${e.message}")
+            false
+        }
+    }
 
     private fun buildModel(modelName: String, level: ThinkingLevel): GenerativeModel =
         Firebase.ai.generativeModel(
@@ -243,6 +258,29 @@ class AiResponseRepository {
             responseCache.get(key)?.let { cached ->
                 return@withContext cached.copy(fromCache = true)
             }
+        }
+
+        // Crash-proof fallback ONLY when this APK was built without google-services.json
+        if (!isFirebaseConfigured()) {
+            val startOfflineMs = System.currentTimeMillis()
+            val offlineAliases = SmartQueryEngine.getAliasSuggestions(cleanQuery)
+            val latency = (System.currentTimeMillis() - startOfflineMs).coerceAtLeast(1L)
+            if (offlineAliases.isNotEmpty()) {
+                val raw = offlineAliases.joinToString("\n") { "- $it" }
+                return@withContext AiCompatibilityResponse(
+                    query = cleanQuery,
+                    respondingAiName = "Offline Alias Engine",
+                    respondingModelId = "model_aliases.json",
+                    matchedModels = offlineAliases,
+                    rawText = raw,
+                    latencyMs = latency,
+                    wasFailover = true,
+                    fromCache = false
+                )
+            }
+            throw IllegalStateException(
+                "Firebase AI is not configured in this build (google-services.json missing) and no offline alias match was found for \"$cleanQuery\"."
+            )
         }
 
         val prompt = buildPrompt(cleanQuery)
