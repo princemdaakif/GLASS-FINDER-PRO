@@ -38,6 +38,13 @@ data class StorageBreakdown(
         get() = httpCacheBytes + imageCacheBytes + searchDbBytes + aiModelsBytes + otherBytes
 }
 
+@Immutable
+data class CachedReleaseHttpMeta(
+    val etag: String = "",
+    val lastModified: String = "",
+    val rawJson: String = ""
+)
+
 class ThemePreferences(private val context: Context) {
     companion object {
         private const val BOOT_PREFS_NAME = "glass_finder_boot_ui"
@@ -91,9 +98,10 @@ class ThemePreferences(private val context: Context) {
         // Voice Search
         val VOICE_SEARCH_ENABLED_KEY = booleanPreferencesKey("voice_search_enabled")
 
-        // Self-Update Checker
-        val LAST_UPDATE_CHECK_TIME_KEY = longPreferencesKey("last_update_check_time")
-        val SKIPPED_VERSION_KEY = stringPreferencesKey("skipped_version")
+        // Self-Update Checker (unrestricted with conditional ETag/Last-Modified caching)
+        val CACHED_RELEASE_ETAG_KEY = stringPreferencesKey("cached_release_etag")
+        val CACHED_RELEASE_LAST_MODIFIED_KEY = stringPreferencesKey("cached_release_last_modified")
+        val CACHED_RELEASE_JSON_KEY = stringPreferencesKey("cached_release_json")
         val CACHED_RELEASE_NOTES_KEY = stringPreferencesKey("cached_release_notes")
         val CACHED_RELEASE_VERSION_KEY = stringPreferencesKey("cached_release_version")
     }
@@ -407,21 +415,22 @@ class ThemePreferences(private val context: Context) {
         preferences[VOICE_SEARCH_ENABLED_KEY] ?: true
     }
 
-    // Self-Update Checker
-    val lastUpdateCheckTime: Flow<Long> = context.dataStore.data.map { preferences ->
-        preferences[LAST_UPDATE_CHECK_TIME_KEY] ?: 0L
-    }
-
-    val skippedVersion: Flow<String> = context.dataStore.data.map { preferences ->
-        preferences[SKIPPED_VERSION_KEY] ?: ""
-    }
-
+    // Self-Update Checker (unrestricted; caches latest release metadata + conditional HTTP headers)
     val cachedReleaseNotes: Flow<String> = context.dataStore.data.map { preferences ->
         preferences[CACHED_RELEASE_NOTES_KEY] ?: ""
     }
 
     val cachedReleaseVersion: Flow<String> = context.dataStore.data.map { preferences ->
         preferences[CACHED_RELEASE_VERSION_KEY] ?: ""
+    }
+
+    suspend fun getCachedReleaseHttpMeta(): CachedReleaseHttpMeta {
+        val prefs = context.dataStore.data.first()
+        return CachedReleaseHttpMeta(
+            etag = prefs[CACHED_RELEASE_ETAG_KEY] ?: "",
+            lastModified = prefs[CACHED_RELEASE_LAST_MODIFIED_KEY] ?: "",
+            rawJson = prefs[CACHED_RELEASE_JSON_KEY] ?: ""
+        )
     }
 
     // Setters
@@ -491,15 +500,19 @@ class ThemePreferences(private val context: Context) {
         }
     }
 
-    suspend fun setLastUpdateCheckTime(timestamp: Long) {
+    suspend fun setCachedReleaseHttpMeta(
+        etag: String,
+        lastModified: String,
+        rawJson: String,
+        version: String,
+        notes: String
+    ) {
         context.dataStore.edit { preferences ->
-            preferences[LAST_UPDATE_CHECK_TIME_KEY] = timestamp
-        }
-    }
-
-    suspend fun setSkippedVersion(version: String) {
-        context.dataStore.edit { preferences ->
-            preferences[SKIPPED_VERSION_KEY] = version.trim()
+            if (etag.isNotBlank()) preferences[CACHED_RELEASE_ETAG_KEY] = etag.trim()
+            if (lastModified.isNotBlank()) preferences[CACHED_RELEASE_LAST_MODIFIED_KEY] = lastModified.trim()
+            if (rawJson.isNotBlank()) preferences[CACHED_RELEASE_JSON_KEY] = rawJson
+            if (version.isNotBlank()) preferences[CACHED_RELEASE_VERSION_KEY] = version.trim()
+            if (notes.isNotBlank()) preferences[CACHED_RELEASE_NOTES_KEY] = notes
         }
     }
 

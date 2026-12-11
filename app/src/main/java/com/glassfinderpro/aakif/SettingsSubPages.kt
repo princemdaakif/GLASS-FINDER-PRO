@@ -27,6 +27,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -1665,6 +1666,8 @@ fun AboutSettingsPage(
     var showWhatsNewDialog by remember { mutableStateOf(false) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var localUpdateRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
+    var upToDateBannerInfo by remember { mutableStateOf<Pair<String, AppReleaseInfo?>?>(null) }
+    var latestLogDialogData by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     val displayChangelog = remember(cachedReleaseNotes, cachedReleaseVersion) {
         if (cachedReleaseNotes.isNotBlank() &&
@@ -1788,12 +1791,12 @@ fun AboutSettingsPage(
                 onClick = {
                     if (!isCheckingUpdate) {
                         isCheckingUpdate = true
+                        upToDateBannerInfo = null
                         scope.launch {
                             when (val result = AppUpdateManager.checkForUpdate(
                                 context = context,
                                 themePreferences = themePreferences,
-                                force = true,
-                                respectWifiOnly = false
+                                force = true
                             )) {
                                 is UpdateCheckResult.UpdateAvailable -> {
                                     if (onUpdateFound != null) {
@@ -1803,13 +1806,15 @@ fun AboutSettingsPage(
                                     }
                                 }
                                 is UpdateCheckResult.UpToDate -> {
-                                    showSnackbar("You're on the latest version (v${result.currentVersion}) ✓")
+                                    upToDateBannerInfo = result.currentVersion to result.latestRelease
+                                    showSnackbar("You're on the latest version (v${result.currentVersion})")
                                 }
                                 is UpdateCheckResult.Error -> {
                                     showSnackbar("Update check failed: ${result.message}")
                                 }
                                 UpdateCheckResult.Skipped -> {
-                                    showSnackbar("You're on the latest version (v${BuildConfig.VERSION_NAME}) ✓")
+                                    upToDateBannerInfo = BuildConfig.VERSION_NAME to null
+                                    showSnackbar("You're on the latest version (v${BuildConfig.VERSION_NAME})")
                                 }
                             }
                             isCheckingUpdate = false
@@ -1817,6 +1822,56 @@ fun AboutSettingsPage(
                     }
                 }
             )
+
+            upToDateBannerInfo?.let { (currentVer, latestRelease) ->
+                Spacer(modifier = Modifier.height(10.dp))
+                NeoCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("about_up_to_date_card"),
+                    cornerRadius = NeoDimens.SecondaryCardRadius,
+                    backgroundColor = colors.accentContainer,
+                    contentPadding = PaddingValues(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = "Up to date",
+                            tint = colors.accent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "You're on the latest version",
+                                style = NeoTextStyles.RowTitle.copy(fontSize = 13.5.sp),
+                                color = colors.onAccentContainer
+                            )
+                            Text(
+                                text = "Installed v$currentVer",
+                                style = NeoTextStyles.MonoSmall,
+                                color = colors.onAccentContainer.copy(alpha = 0.78f)
+                            )
+                        }
+                        NeoSecondaryButton(
+                            text = "View Latest Log",
+                            onClick = {
+                                val ver = latestRelease?.versionName ?: currentVer
+                                val logText = latestRelease?.changelog?.takeIf { it.isNotBlank() }
+                                    ?: displayChangelog
+                                latestLogDialogData = ver to logText
+                            },
+                            backgroundColor = colors.card,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier.testTag("view_latest_log_button")
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
 
             NeoDivider()
 
@@ -1891,15 +1946,18 @@ fun AboutSettingsPage(
         )
     }
 
+    latestLogDialogData?.let { (ver, notes) ->
+        WhatsNewChangelogDialog(
+            versionName = ver,
+            markdownNotes = notes,
+            onDismiss = { latestLogDialogData = null }
+        )
+    }
+
     localUpdateRelease?.let { release ->
         AppUpdateDialog(
             release = release,
             onDismiss = { localUpdateRelease = null },
-            onSkipVersion = { ver ->
-                scope.launch { themePreferences.setSkippedVersion(ver) }
-                localUpdateRelease = null
-                showSnackbar("Skipped v$ver")
-            },
             showSnackbar = showSnackbar
         )
     }

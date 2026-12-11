@@ -48,6 +48,9 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.glassfinderpro.aakif.ui.*
 import com.glassfinderpro.aakif.ui.theme.*
@@ -173,6 +176,8 @@ class MainActivity : ComponentActivity() {
                 val hasSeenTips by themePreferences.hasSeenTips.collectAsState(initial = true)
                 var showFirstTimeTipsDialog by remember { mutableStateOf(false) }
                 var pendingUpdateRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
+                var dismissedUpdateVersionThisSession by remember { mutableStateOf<String?>(null) }
+                val activityLifecycleOwner = LocalLifecycleOwner.current
 
                 LaunchedEffect(hasSeenTips) {
                     if (!hasSeenTips) {
@@ -204,15 +209,52 @@ class MainActivity : ComponentActivity() {
                             when (val res = AppUpdateManager.checkForUpdate(
                                 context = appCtx,
                                 themePreferences = themePreferences,
-                                force = false,
-                                respectWifiOnly = true
+                                force = false
                             )) {
                                 is UpdateCheckResult.UpdateAvailable -> {
-                                    pendingUpdateRelease = res.release
+                                    if (dismissedUpdateVersionThisSession != res.release.versionName) {
+                                        pendingUpdateRelease = res.release
+                                    }
                                 }
                                 else -> Unit
                             }
                         } catch (_: Throwable) {}
+                    }
+                }
+
+                // Also check on ON_RESUME (unrestricted, guarded by AtomicBoolean + ETag 304)
+                DisposableEffect(activityLifecycleOwner) {
+                    val resumeHandler = CoroutineExceptionHandler { _, _ -> }
+                    var hasResumedOnce = false
+                    val observer = LifecycleEventObserver { _, event ->
+                        if (event == Lifecycle.Event.ON_RESUME) {
+                            if (hasResumedOnce) {
+                                scope.launch(Dispatchers.IO + resumeHandler) {
+                                    try {
+                                        when (val res = AppUpdateManager.checkForUpdate(
+                                            context = applicationContext,
+                                            themePreferences = themePreferences,
+                                            force = false
+                                        )) {
+                                            is UpdateCheckResult.UpdateAvailable -> {
+                                                if (dismissedUpdateVersionThisSession != res.release.versionName) {
+                                                    withContext(Dispatchers.Main) {
+                                                        pendingUpdateRelease = res.release
+                                                    }
+                                                }
+                                            }
+                                            else -> Unit
+                                        }
+                                    } catch (_: Throwable) {}
+                                }
+                            } else {
+                                hasResumedOnce = true
+                            }
+                        }
+                    }
+                    activityLifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose {
+                        activityLifecycleOwner.lifecycle.removeObserver(observer)
                     }
                 }
 
@@ -594,8 +636,30 @@ class MainActivity : ComponentActivity() {
                                 val currentTool = activeTool
                                 if (currentTool != null) {
                                     when (currentTool) {
+                                        AppToolId.MODEL_CODE_OCR -> {
+                                            ModelCodeScannerScreen(
+                                                defaultFlashlight = scannerFlashlight,
+                                                hapticFeedbackEnabled = scannerFeedback,
+                                                onSearchModel = { resolvedModel ->
+                                                    activeTool = null
+                                                    executeSearchForCurrentTab(resolvedModel)
+                                                },
+                                                showSnackbar = { msg ->
+                                                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                                                },
+                                                onBackClick = { activeTool = null }
+                                            )
+                                        }
                                         AppToolId.AI_PHOTO_EXTENDER -> {
                                             AiPhotoExtenderScreen(
+                                                showSnackbar = { msg ->
+                                                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                                                },
+                                                onBackClick = { activeTool = null }
+                                            )
+                                        }
+                                        AppToolId.MAGIC_ERASER -> {
+                                            MagicEraserScreen(
                                                 showSnackbar = { msg ->
                                                     scope.launch { snackbarHostState.showSnackbar(msg) }
                                                 },
@@ -902,6 +966,18 @@ class MainActivity : ComponentActivity() {
                                         ToolAction.OpenScanner -> {
                                             showCameraScanner = true
                                         }
+                                        ToolAction.RunMyDeviceLookup -> {
+                                            val lookupHandler = CoroutineExceptionHandler { _, _ -> }
+                                            scope.launch(lookupHandler) {
+                                                val info = MyDeviceLookupHelper.detectCurrentDevice(applicationContext)
+                                                showSettings = false
+                                                activeTool = null
+                                                executeSearchForCurrentTab(info.displayModel)
+                                                snackbarHostState.showSnackbar(
+                                                    "Detected: ${info.displayModel} (${info.rawModel})"
+                                                )
+                                            }
+                                        }
                                         ToolAction.OpenSettings -> {
                                             showSettings = true
                                         }
@@ -917,13 +993,9 @@ class MainActivity : ComponentActivity() {
                         pendingUpdateRelease?.let { release ->
                             AppUpdateDialog(
                                 release = release,
-                                onDismiss = { pendingUpdateRelease = null },
-                                onSkipVersion = { ver ->
-                                    scope.launch { themePreferences.setSkippedVersion(ver) }
+                                onDismiss = {
+                                    dismissedUpdateVersionThisSession = release.versionName
                                     pendingUpdateRelease = null
-                                    scope.launch {
-                                        snackbarHostState.showSnackbar("Skipped update v$ver")
-                                    }
                                 },
                                 showSnackbar = { msg ->
                                     scope.launch { snackbarHostState.showSnackbar(msg) }

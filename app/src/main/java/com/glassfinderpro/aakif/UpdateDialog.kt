@@ -36,14 +36,14 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 /**
- * Material 3 in-app updater dialog with Markdown changelog log viewer,
- * segmented download progress bar, skip-version button, and Android 8+ install flow.
+ * Professional Material 3 in-app auto-updater dialog with full scrollable GitHub changelog log,
+ * live segmented APK download progress bar, Android 8+ install permission resume flow,
+ * primary Update Now button, and session-only Later dismissal.
  */
 @Composable
 fun AppUpdateDialog(
     release: AppReleaseInfo,
     onDismiss: () -> Unit,
-    onSkipVersion: (String) -> Unit,
     showSnackbar: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -107,7 +107,7 @@ fun AppUpdateDialog(
         onDismissRequest = {
             if (!isDownloading) onDismiss()
         },
-        title = "Update Available",
+        title = "New Update Available",
         badgeText = "v${BuildConfig.VERSION_NAME} → v${release.versionName}",
         icon = Icons.Default.SystemUpdate,
         dismissOnBackPress = !isDownloading,
@@ -132,7 +132,7 @@ fun AppUpdateDialog(
         Spacer(modifier = Modifier.height(12.dp))
 
         Text(
-            text = "What's new",
+            text = "What's New",
             style = NeoTextStyles.MonoSmall.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.4.sp),
             color = colors.textSecondary
         )
@@ -141,14 +141,16 @@ fun AppUpdateDialog(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 220.dp)
+                .heightIn(min = 80.dp, max = 250.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .background(colors.secondaryCard)
                 .border(1.dp, colors.border, RoundedCornerShape(12.dp))
                 .padding(12.dp)
         ) {
             MarkdownChangelogContent(
-                markdown = release.changelog,
+                markdown = release.changelog.ifBlank {
+                    "Bug fixes, stability improvements, and performance upgrades."
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
@@ -193,7 +195,7 @@ fun AppUpdateDialog(
                         contentPadding = PaddingValues(12.dp)
                     ) {
                         Text(
-                            text = "Allow 'Install unknown apps' in the next screen, then return here to finish installing v${release.versionName}.",
+                            text = "Allow 'Install unknown apps' in Android Settings, then return here to finish installing v${release.versionName}.",
                             style = NeoTextStyles.Subtitle.copy(fontWeight = FontWeight.Medium),
                             color = colors.textPrimary
                         )
@@ -241,7 +243,9 @@ fun AppUpdateDialog(
                         text = "Later",
                         onClick = onDismiss,
                         backgroundColor = colors.secondaryCard,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("dismiss_update_dialog_button")
                     )
                     NeoPrimaryButton(
                         text = "Install APK",
@@ -258,7 +262,7 @@ fun AppUpdateDialog(
             }
             else -> {
                 NeoPrimaryButton(
-                    text = if (st is UpdateDownloadState.Error) "Retry Download" else "Update Now",
+                    text = if (st is UpdateDownloadState.Error) "Retry Update" else "Update Now",
                     leadingIcon = Icons.Default.Download,
                     showChevron = true,
                     onClick = {
@@ -270,39 +274,24 @@ fun AppUpdateDialog(
                         .testTag("download_update_button")
                 )
                 Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    NeoSecondaryButton(
-                        text = "Skip Version",
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSkipVersion(release.versionName)
-                        },
-                        backgroundColor = colors.secondaryCard,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("skip_update_version_button")
-                    )
-                    NeoSecondaryButton(
-                        text = "Later",
-                        onClick = onDismiss,
-                        backgroundColor = colors.card,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("dismiss_update_dialog_button")
-                    )
-                }
+                NeoSecondaryButton(
+                    text = "Later",
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onDismiss()
+                    },
+                    backgroundColor = colors.secondaryCard,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dismiss_update_dialog_button")
+                )
             }
         }
     }
 }
 
 /**
- * Formatted Markdown changelog modal shown from Settings -> About -> What's New.
+ * Formatted Markdown changelog modal shown from Settings -> About -> What's New / View Latest Log.
  */
 @Composable
 fun WhatsNewChangelogDialog(
@@ -314,7 +303,7 @@ fun WhatsNewChangelogDialog(
     NeoDialogContainer(
         onDismissRequest = onDismiss,
         title = "What's New in v$versionName",
-        badgeText = "Changelog",
+        badgeText = "Update Log",
         icon = Icons.Default.NewReleases
     ) {
         Box(

@@ -9,12 +9,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.AutoFixNormal
 import androidx.compose.material.icons.filled.BlurOn
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Handyman
 import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -54,7 +57,9 @@ import kotlin.math.roundToInt
  * Full-screen tool identifiers hosted by MainActivity.
  */
 enum class AppToolId {
+    MODEL_CODE_OCR,
     AI_PHOTO_EXTENDER,
+    MAGIC_ERASER,
     BLUR_BACKGROUND,
     IMAGE_UPSCALER
 }
@@ -73,6 +78,7 @@ enum class ToolCategory(val label: String) {
  */
 sealed class ToolAction {
     data object OpenScanner : ToolAction()
+    data object RunMyDeviceLookup : ToolAction()
     data object OpenSettings : ToolAction()
     data class OpenToolScreen(val toolId: AppToolId) : ToolAction()
 }
@@ -85,11 +91,13 @@ data class ToolMenuItem(
     val category: ToolCategory,
     val action: ToolAction,
     val model: OnDeviceAiModel? = null,
-    val staticStatus: String? = null
+    val staticStatus: String? = null,
+    val notDownloadedLabel: String? = null
 )
 
 object AppToolsRegistry {
     val items: List<ToolMenuItem> = listOf(
+        // Smart Search
         ToolMenuItem(
             id = "scan_model_name",
             title = "Scan IMEI / Model",
@@ -101,6 +109,27 @@ object AppToolsRegistry {
             staticStatus = "LIVE"
         ),
         ToolMenuItem(
+            id = "model_code_ocr",
+            title = "Model Code OCR",
+            subtitle = "Scan V2321, SM-*, CPH* codes",
+            icon = Icons.Default.DocumentScanner,
+            category = ToolCategory.SEARCH,
+            action = ToolAction.OpenToolScreen(AppToolId.MODEL_CODE_OCR),
+            model = null,
+            staticStatus = "0 MB • ML KIT"
+        ),
+        ToolMenuItem(
+            id = "my_device_lookup",
+            title = "My Device Lookup",
+            subtitle = "Instant search for this phone",
+            icon = Icons.Default.PhoneAndroid,
+            category = ToolCategory.SEARCH,
+            action = ToolAction.RunMyDeviceLookup,
+            model = null,
+            staticStatus = "INSTANT"
+        ),
+        // On-Device Photo Lab
+        ToolMenuItem(
             id = "ai_photo_extender",
             title = "AI Photo Extender",
             subtitle = "Outpaint and resize",
@@ -108,6 +137,16 @@ object AppToolsRegistry {
             category = ToolCategory.PHOTOS,
             action = ToolAction.OpenToolScreen(AppToolId.AI_PHOTO_EXTENDER),
             model = OnDeviceAiModel.MIGAN_EXTENDER
+        ),
+        ToolMenuItem(
+            id = "ai_magic_eraser",
+            title = "AI Magic Eraser",
+            subtitle = "Erase dust, labels & objects",
+            icon = Icons.Default.AutoFixNormal,
+            category = ToolCategory.PHOTOS,
+            action = ToolAction.OpenToolScreen(AppToolId.MAGIC_ERASER),
+            model = OnDeviceAiModel.MIGAN_EXTENDER,
+            notDownloadedLabel = "USES MI-GAN"
         ),
         ToolMenuItem(
             id = "blur_background",
@@ -127,6 +166,7 @@ object AppToolsRegistry {
             action = ToolAction.OpenToolScreen(AppToolId.IMAGE_UPSCALER),
             model = OnDeviceAiModel.REALESRGAN_X4
         ),
+        // App Utilities
         ToolMenuItem(
             id = "settings",
             title = "Settings Hub",
@@ -215,7 +255,7 @@ fun ToolsMenuDialog(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${allItems.size} tools · Smart search & offline processing",
+                        text = "${allItems.size} tools • Smart search & offline processing",
                         style = NeoTextStyles.Subtitle.copy(fontSize = 12.sp),
                         color = colors.textSecondary,
                         maxLines = 1,
@@ -437,9 +477,9 @@ private fun ToolRowStatusIndicator(item: ToolMenuItem) {
                                 .background(AccentEmerald)
                         )
                         Text(
-                            text = "Ready",
+                            text = "READY",
                             style = NeoTextStyles.MonoSmall.copy(
-                                fontSize = 9.5.sp,
+                                fontSize = 9.sp,
                                 fontWeight = FontWeight.SemiBold
                             ),
                             color = AccentEmerald,
@@ -470,7 +510,7 @@ private fun ToolRowStatusIndicator(item: ToolMenuItem) {
                         Text(
                             text = "$pct%",
                             style = NeoTextStyles.MonoSmall.copy(
-                                fontSize = 9.5.sp,
+                                fontSize = 9.sp,
                                 fontWeight = FontWeight.SemiBold
                             ),
                             color = colors.onAccentContainer,
@@ -482,6 +522,7 @@ private fun ToolRowStatusIndicator(item: ToolMenuItem) {
 
             is OnDeviceModelState.NotDownloaded,
             is OnDeviceModelState.Error -> {
+                val badgeLabel = item.notDownloadedLabel ?: formatModelSizeMb(item.model.expectedApproxBytes)
                 Surface(
                     shape = CircleShape,
                     color = colors.secondaryCard,
@@ -489,20 +530,22 @@ private fun ToolRowStatusIndicator(item: ToolMenuItem) {
                     modifier = Modifier.testTag("tool_status_${item.id}_download")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Download,
-                            contentDescription = "Download model",
-                            tint = colors.accent,
-                            modifier = Modifier.size(11.dp)
-                        )
+                        if (item.notDownloadedLabel == null) {
+                            Icon(
+                                imageVector = Icons.Default.Download,
+                                contentDescription = "Download model",
+                                tint = colors.accent,
+                                modifier = Modifier.size(11.dp)
+                            )
+                        }
                         Text(
-                            text = formatModelSizeMb(item.model.expectedApproxBytes),
+                            text = badgeLabel,
                             style = NeoTextStyles.MonoSmall.copy(
-                                fontSize = 9.5.sp,
+                                fontSize = 8.8.sp,
                                 fontWeight = FontWeight.SemiBold
                             ),
                             color = colors.textPrimary,
@@ -519,22 +562,22 @@ private fun ToolRowStatusIndicator(item: ToolMenuItem) {
             modifier = Modifier.testTag("tool_status_${item.id}_static")
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(6.dp)
+                        .size(5.dp)
                         .clip(CircleShape)
                         .background(colors.accent)
                 )
                 Text(
                     text = item.staticStatus,
                     style = NeoTextStyles.MonoSmall.copy(
-                        fontSize = 9.5.sp,
+                        fontSize = 8.8.sp,
                         fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.4.sp
+                        letterSpacing = 0.2.sp
                     ),
                     color = colors.onAccentContainer,
                     maxLines = 1

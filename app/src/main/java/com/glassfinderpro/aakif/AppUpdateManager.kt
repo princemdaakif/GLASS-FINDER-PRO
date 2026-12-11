@@ -14,7 +14,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import org.json.JSONObject
@@ -23,6 +22,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 @Immutable
 data class AppReleaseInfo(
@@ -38,13 +38,16 @@ data class AppReleaseInfo(
 
 sealed class UpdateCheckResult {
     data class UpdateAvailable(val release: AppReleaseInfo) : UpdateCheckResult()
-    data class UpToDate(val currentVersion: String) : UpdateCheckResult()
+    data class UpToDate(
+        val currentVersion: String,
+        val latestRelease: AppReleaseInfo? = null
+    ) : UpdateCheckResult()
     data class Error(val message: String) : UpdateCheckResult()
-    object Skipped : UpdateCheckResult()
+    data object Skipped : UpdateCheckResult()
 }
 
 sealed class UpdateDownloadState {
-    object Idle : UpdateDownloadState()
+    data object Idle : UpdateDownloadState()
     data class Downloading(
         val progress: Float,
         val downloadedBytes: Long,
@@ -54,35 +57,52 @@ sealed class UpdateDownloadState {
     data class Error(val message: String) : UpdateDownloadState()
 }
 
+/**
+ * Unrestricted in-app GitHub Releases self-updater for Glass Finder by AAKIF.
+ *
+ * - No multi-hour cooldown or permanent skip-version blocking.
+ * - Uses conditional ETag / If-Modified-Since headers so GitHub 304 Not Modified responses
+ *   consume zero unauthenticated API quota across unlimited app launches.
+ * - Guards only against simultaneous duplicate in-flight network checks via [isCheckInFlight].
+ */
 object AppUpdateManager {
-    // Update these two constants if you host releases under a different GitHub repository.
     const val GITHUB_OWNER = "princemdaakif"
     const val GITHUB_REPO = "GLASS-FINDER-PRO"
 
     private const val LATEST_RELEASE_API_URL =
         "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
 
-    private val AUTO_CHECK_COOLDOWN_MS = TimeUnit.HOURS.toMillis(6)
     private val NON_DIGIT_SPLIT_REGEX = Regex("""[^0-9]+""")
     private val VERSION_CLEAN_REGEX = Regex("""^[vV]+""")
+    private val isCheckInFlight = AtomicBoolean(false)
 
     val BUNDLED_V3_6_RELEASE_NOTES = """
-        ## What's New in v${BuildConfig.VERSION_NAME}
+        ## What's New in Glass Finder v${BuildConfig.VERSION_NAME}
 
-        ### Smart Multi-Fallback Search & Alias Engine
-        - **Progressive 7-Step Fallback**: Automatically resolves queries like **"vivo t2 pro 5g"** -> **"vivo t2 pro"** -> **"t2pro"** -> **"t2 pro"** across Meibo and NE-Minute.
-        - **Indian & Global Twin-Phone Aliases**: Cross-matches identical screen sizes (e.g., **Vivo T2 Pro <-> iQOO Z7 Pro**, **Redmi Note 13 <-> POCO X6 Neo**, **Narzo <-> Realme**) with zero API keys.
-        - **Transparent Match Banner**: Displays an **AUTO-MATCHED** Neo-Brutalist banner and tappable twin model chips at the top of search results.
+        ### Zero-Bloat Smart Tools
+        - **Model Code OCR Scanner (0 MB • ML Kit)**: Point your camera at printed hardware codes (e.g., **V2321**, **SM-A556E**, **2312DRA50I**, **CPH2591**, **RMX3890**, **A3106**) or pick a screenshot to resolve and search instantly.
+        - **My Device Auto-Lookup (0 MB • Instant)**: 1-tap automatic detection of your current phone model directly into the compatibility catalog.
+        - **AI Magic Object Eraser (0 MB extra)**: Paint over dust, stickers, or unwanted objects offline using the existing **MI-GAN v2** model with Hold-to-Compare and seamless blending.
 
-        ### Speed, Caching & Runtime Performance
-        - **Zero-Lag Paper Grain UI**: Cached GPU shader texture replaces per-frame tile loops.
-        - **Global Coil & OkHttp Caching**: 20 MB HTTP disk cache, 50 MB image disk cache, shared connection pool, and parallel startup cache hydration.
-        - **Cancellable Bounded Search**: Instant stale-while-revalidate caching with automatic keystroke job cancellation.
+        ### Smart Multi-Fallback Search & Performance
+        - **Progressive 7-Step Fallback & Twin Aliases**: Cross-matches identical screen sizes across Vivo/iQOO, Redmi/POCO, and Narzo/Realme with zero API keys.
+        - **Professional Material 3 Theme System**: 7 curated themes, 10 accent palettes, and ultra-fast cold-start hydration.
 
-        ### Automated Releases & In-App Self-Updater
-        - **GitHub Actions CI/CD**: Automatic signed APK builds (`Glass-Finder-vX.Y.apk`) with SHA-256 verification.
-        - **In-App Updater & Changelog Viewer**: Live segmented progress bar, Markdown changelog logs, skip-version support, and Android 8+ install flow.
+        ### Unrestricted Auto Self-Updater
+        - **Live GitHub Release Checks**: Automatic update detection on every launch using ETag-cached conditional requests, full scrollable changelog log, and 1-tap APK install.
     """.trimIndent()
+
+    fun isNetworkConnected(context: Context): Boolean {
+        return try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return false
+            val active = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(active) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     fun isWifiConnected(context: Context): Boolean {
         return try {
@@ -98,7 +118,8 @@ object AppUpdateManager {
     }
 
     /**
-     * Semantic version comparison supporting multi-digit components (e.g. 3.10 > 3.6 > 3.5).
+     * Semantic version comparison supporting 2-part and 3-part tags
+     * (e.g. v3.6.12 > v3.6.2 > v3.6 > 3.5).
      */
     fun isNewerVersion(latestRaw: String, currentRaw: String): Boolean {
         val latest = parseVersionParts(latestRaw)
@@ -126,123 +147,216 @@ object AppUpdateManager {
         return VERSION_CLEAN_REGEX.replace(raw.trim(), "")
     }
 
+    /**
+     * Checks GitHub Releases for the latest version without any cooldown or skipped-version block.
+     * Uses ETag / Last-Modified conditional requests so 304 Not Modified responses do not consume
+     * GitHub's unauthenticated API rate limit.
+     */
     suspend fun checkForUpdate(
         context: Context,
         themePreferences: ThemePreferences,
-        force: Boolean = false,
-        respectWifiOnly: Boolean = true
+        force: Boolean = false
     ): UpdateCheckResult = withContext(Dispatchers.IO) {
+        if (!isCheckInFlight.compareAndSet(false, true)) {
+            return@withContext UpdateCheckResult.Skipped
+        }
         try {
             val appCtx = context.applicationContext
+            val cachedMeta = try {
+                themePreferences.getCachedReleaseHttpMeta()
+            } catch (_: Exception) {
+                CachedReleaseHttpMeta()
+            }
 
-            if (!force) {
-                if (respectWifiOnly) {
-                    val wifiOnly = themePreferences.updateOnWifiOnly.first()
-                    if (wifiOnly && !isWifiConnected(appCtx)) {
-                        return@withContext UpdateCheckResult.Skipped
-                    }
+            if (!isNetworkConnected(appCtx)) {
+                val cachedRelease = parseReleaseJson(cachedMeta.rawJson)
+                if (cachedRelease != null &&
+                    cachedRelease.downloadUrl.isNotBlank() &&
+                    isNewerVersion(cachedRelease.versionName, BuildConfig.VERSION_NAME)
+                ) {
+                    return@withContext UpdateCheckResult.UpdateAvailable(cachedRelease)
                 }
-                val lastCheck = themePreferences.lastUpdateCheckTime.first()
-                if (System.currentTimeMillis() - lastCheck < AUTO_CHECK_COOLDOWN_MS) {
-                    return@withContext UpdateCheckResult.Skipped
+                return@withContext if (force) {
+                    UpdateCheckResult.Error("No internet connection. Connect and try again.")
+                } else {
+                    UpdateCheckResult.Skipped
                 }
             }
 
-            val request = Request.Builder()
+            val reqBuilder = Request.Builder()
                 .url(LATEST_RELEASE_API_URL)
                 .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "GlassFinder-Android")
-                .build()
+                .header("User-Agent", "GlassFinder-Android/${BuildConfig.VERSION_NAME}")
 
-            NetworkHelper.sharedClient(appCtx).newCall(request).execute().use { response ->
-                themePreferences.setLastUpdateCheckTime(System.currentTimeMillis())
+            if (cachedMeta.rawJson.isNotBlank()) {
+                if (cachedMeta.etag.isNotBlank()) {
+                    reqBuilder.header("If-None-Match", cachedMeta.etag)
+                }
+                if (cachedMeta.lastModified.isNotBlank()) {
+                    reqBuilder.header("If-Modified-Since", cachedMeta.lastModified)
+                }
+            }
 
-                if (response.code == 404) {
-                    return@withContext if (force) {
-                        UpdateCheckResult.UpToDate(BuildConfig.VERSION_NAME)
-                    } else {
-                        UpdateCheckResult.Skipped
+            NetworkHelper.sharedClient(appCtx).newCall(reqBuilder.build()).execute().use { response ->
+                when (response.code) {
+                    304 -> {
+                        val cachedRelease = parseReleaseJson(cachedMeta.rawJson)
+                            ?: return@withContext if (force) {
+                                UpdateCheckResult.UpToDate(BuildConfig.VERSION_NAME, null)
+                            } else {
+                                UpdateCheckResult.Skipped
+                            }
+                        return@withContext evaluateRelease(cachedRelease, force)
                     }
-                }
-                if (!response.isSuccessful) {
-                    return@withContext UpdateCheckResult.Error(
-                        "Update server returned HTTP ${response.code}"
-                    )
-                }
 
-                val bodyStr = response.body?.string().orEmpty()
-                if (bodyStr.isBlank()) {
-                    return@withContext UpdateCheckResult.Error("Empty response from update server")
-                }
-
-                val json = JSONObject(bodyStr)
-                val tagName = json.optString("tag_name", "").trim()
-                val versionName = normalizeVersionLabel(tagName).ifEmpty {
-                    normalizeVersionLabel(json.optString("name", ""))
-                }
-                if (versionName.isEmpty()) {
-                    return@withContext UpdateCheckResult.Error("Invalid release version metadata")
-                }
-
-                val releaseName = json.optString("name", "v$versionName").trim()
-                val changelog = json.optString("body", "").trim()
-                val publishedAt = json.optString("published_at", "").trim()
-                val htmlUrl = json.optString("html_url", "").trim()
-
-                var apkUrl = ""
-                var apkSize = 0L
-                val assets = json.optJSONArray("assets")
-                if (assets != null) {
-                    for (i in 0 until assets.length()) {
-                        val asset = assets.optJSONObject(i) ?: continue
-                        val assetName = asset.optString("name", "")
-                        if (assetName.endsWith(".apk", ignoreCase = true)) {
-                            apkUrl = asset.optString("browser_download_url", "").trim()
-                            apkSize = asset.optLong("size", 0L)
-                            break
-                        }
-                    }
-                }
-
-                if (changelog.isNotBlank()) {
-                    themePreferences.setCachedReleaseInfo(versionName, changelog)
-                }
-
-                if (!force) {
-                    val skipped = normalizeVersionLabel(themePreferences.skippedVersion.first())
-                    if (skipped.isNotEmpty() && skipped == versionName) {
-                        return@withContext UpdateCheckResult.Skipped
-                    }
-                }
-
-                if (isNewerVersion(versionName, BuildConfig.VERSION_NAME)) {
-                    if (apkUrl.isBlank()) {
+                    404 -> {
                         return@withContext if (force) {
-                            UpdateCheckResult.Error("Release v$versionName has no APK file attached yet.")
+                            UpdateCheckResult.UpToDate(BuildConfig.VERSION_NAME, null)
                         } else {
                             UpdateCheckResult.Skipped
                         }
                     }
-                    UpdateCheckResult.UpdateAvailable(
-                        AppReleaseInfo(
-                            versionName = versionName,
-                            tagName = tagName.ifEmpty { "v$versionName" },
-                            releaseName = releaseName,
-                            changelog = changelog.ifBlank { "Bug fixes and performance improvements." },
-                            publishedAt = publishedAt,
-                            downloadUrl = apkUrl,
-                            apkSizeBytes = apkSize,
-                            htmlUrl = htmlUrl
+
+                    200 -> {
+                        val bodyStr = response.body?.string().orEmpty()
+                        if (bodyStr.isBlank()) {
+                            return@withContext fallbackFromCacheOrError(
+                                cachedRawJson = cachedMeta.rawJson,
+                                force = force,
+                                errorMsg = "Empty response from update server"
+                            )
+                        }
+                        val release = parseReleaseJson(bodyStr)
+                            ?: return@withContext UpdateCheckResult.Error("Invalid release version metadata")
+
+                        val newEtag = response.header("ETag").orEmpty()
+                        val newLastMod = response.header("Last-Modified").orEmpty()
+                        try {
+                            themePreferences.setCachedReleaseHttpMeta(
+                                etag = newEtag,
+                                lastModified = newLastMod,
+                                rawJson = bodyStr,
+                                version = release.versionName,
+                                notes = release.changelog
+                            )
+                        } catch (_: Exception) {}
+
+                        return@withContext evaluateRelease(release, force)
+                    }
+
+                    else -> {
+                        // Rate limit (403/429) or transient HTTP error: fall back cleanly to cached release
+                        val errMsg = if (response.code == 403 || response.code == 429) {
+                            "GitHub API rate limit reached. Please retry in a few minutes."
+                        } else {
+                            "Update server returned HTTP ${response.code}"
+                        }
+                        return@withContext fallbackFromCacheOrError(
+                            cachedRawJson = cachedMeta.rawJson,
+                            force = force,
+                            errorMsg = errMsg
                         )
-                    )
-                } else {
-                    UpdateCheckResult.UpToDate(BuildConfig.VERSION_NAME)
+                    }
                 }
             }
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
-            UpdateCheckResult.Error(e.localizedMessage ?: "Failed to check for updates")
+            val cachedMeta = try {
+                themePreferences.getCachedReleaseHttpMeta()
+            } catch (_: Exception) {
+                CachedReleaseHttpMeta()
+            }
+            fallbackFromCacheOrError(
+                cachedRawJson = cachedMeta.rawJson,
+                force = force,
+                errorMsg = e.localizedMessage ?: "Failed to check for updates"
+            )
+        } finally {
+            isCheckInFlight.set(false)
+        }
+    }
+
+    private fun evaluateRelease(release: AppReleaseInfo, force: Boolean): UpdateCheckResult {
+        return if (isNewerVersion(release.versionName, BuildConfig.VERSION_NAME)) {
+            if (release.downloadUrl.isBlank()) {
+                if (force) {
+                    UpdateCheckResult.Error("Release v${release.versionName} has no APK file attached yet.")
+                } else {
+                    UpdateCheckResult.Skipped
+                }
+            } else {
+                UpdateCheckResult.UpdateAvailable(release)
+            }
+        } else {
+            UpdateCheckResult.UpToDate(
+                currentVersion = BuildConfig.VERSION_NAME,
+                latestRelease = release
+            )
+        }
+    }
+
+    private fun fallbackFromCacheOrError(
+        cachedRawJson: String,
+        force: Boolean,
+        errorMsg: String
+    ): UpdateCheckResult {
+        val cachedRelease = parseReleaseJson(cachedRawJson)
+        if (cachedRelease != null &&
+            cachedRelease.downloadUrl.isNotBlank() &&
+            isNewerVersion(cachedRelease.versionName, BuildConfig.VERSION_NAME)
+        ) {
+            return UpdateCheckResult.UpdateAvailable(cachedRelease)
+        }
+        return if (force) {
+            UpdateCheckResult.Error(errorMsg)
+        } else {
+            UpdateCheckResult.Skipped
+        }
+    }
+
+    private fun parseReleaseJson(bodyStr: String): AppReleaseInfo? {
+        if (bodyStr.isBlank()) return null
+        return try {
+            val json = JSONObject(bodyStr)
+            val tagName = json.optString("tag_name", "").trim()
+            val versionName = normalizeVersionLabel(tagName).ifEmpty {
+                normalizeVersionLabel(json.optString("name", ""))
+            }
+            if (versionName.isEmpty()) return null
+
+            val releaseName = json.optString("name", "v$versionName").trim()
+            val changelog = json.optString("body", "").trim()
+            val publishedAt = json.optString("published_at", "").trim()
+            val htmlUrl = json.optString("html_url", "").trim()
+
+            var apkUrl = ""
+            var apkSize = 0L
+            val assets = json.optJSONArray("assets")
+            if (assets != null) {
+                for (i in 0 until assets.length()) {
+                    val asset = assets.optJSONObject(i) ?: continue
+                    val assetName = asset.optString("name", "")
+                    if (assetName.endsWith(".apk", ignoreCase = true)) {
+                        apkUrl = asset.optString("browser_download_url", "").trim()
+                        apkSize = asset.optLong("size", 0L)
+                        break
+                    }
+                }
+            }
+
+            AppReleaseInfo(
+                versionName = versionName,
+                tagName = tagName.ifEmpty { "v$versionName" },
+                releaseName = releaseName,
+                changelog = changelog.ifBlank { "Bug fixes, stability improvements, and performance upgrades." },
+                publishedAt = publishedAt,
+                downloadUrl = apkUrl,
+                apkSizeBytes = apkSize,
+                htmlUrl = htmlUrl
+            )
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -269,7 +383,7 @@ object AppUpdateManager {
             val request = Request.Builder()
                 .url(release.downloadUrl)
                 .header("Accept", "application/octet-stream")
-                .header("User-Agent", "GlassFinder-Android")
+                .header("User-Agent", "GlassFinder-Android/${BuildConfig.VERSION_NAME}")
                 .build()
 
             NetworkHelper.sharedClient(context).newCall(request).execute().use { response ->
@@ -374,7 +488,6 @@ object AppUpdateManager {
             val dir = getUpdatesDirectory(context)
             dir.listFiles()?.forEach { file ->
                 if (file.isFile && (file.name.endsWith(".apk", true) || file.name.endsWith(".apk.part", true))) {
-                    // Remove any old APKs older than 12 hours or matching current/older versions
                     val currentApkName = "Glass-Finder-v${BuildConfig.VERSION_NAME}.apk"
                     val legacyApkName = "A2Z-GlassFinder-Pro-v${BuildConfig.VERSION_NAME}.apk"
                     val ageMs = System.currentTimeMillis() - file.lastModified()
