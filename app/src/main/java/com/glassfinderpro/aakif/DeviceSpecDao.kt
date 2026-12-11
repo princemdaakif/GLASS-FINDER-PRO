@@ -53,7 +53,7 @@ interface DeviceSpecDao {
     suspend fun searchDevices(
         query: String,
         compactKey: String,
-        limit: Int = 12
+        limit: Int = 80
     ): List<DeviceSpecEntity>
 
     @Query(

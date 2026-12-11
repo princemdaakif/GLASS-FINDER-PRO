@@ -509,15 +509,6 @@ fun PillSearchBar(
     val view = LocalView.current
     var isFocused by remember { mutableStateOf(false) }
 
-    val popularSuggestions = remember {
-        listOf("V70Elite", "X300 Pro", "V40 Pro", "Reno 12", "GT 6", "S24 Ultra", "Note 13", "Y200", "F27 Pro")
-    }
-
-    val filteredSuggestions = remember(query) {
-        if (query.trim().isEmpty() || query.length > 8) emptyList()
-        else popularSuggestions.filter { it.contains(query.trim(), ignoreCase = true) }
-    }
-
     var textFieldValue by remember {
         mutableStateOf(TextFieldValue(text = query, selection = TextRange(query.length)))
     }
@@ -700,17 +691,8 @@ fun PillSearchBar(
 
         val showClipboardPaste = !clipboardHint.isNullOrBlank() && onPasteClipboardClick != null &&
             !clipboardHint.equals(query.trim(), ignoreCase = true) && !isListening
-        val effectiveJumps = remember(query, crossTabJumps, otherTabLabel, onSyncToOtherTabClick) {
-            when {
-                query.isBlank() -> emptyList()
-                crossTabJumps.isNotEmpty() -> crossTabJumps
-                onSyncToOtherTabClick != null && otherTabLabel.isNotBlank() ->
-                    listOf("Check in $otherTabLabel" to onSyncToOtherTabClick)
-                else -> emptyList()
-            }
-        }
 
-        if (showClipboardPaste || effectiveJumps.isNotEmpty()) {
+        if (showClipboardPaste) {
             LazyRow(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -718,37 +700,15 @@ fun PillSearchBar(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (showClipboardPaste) {
-                    item(key = "paste_clipboard_chip", contentType = "action_chip") {
-                        NeoDashedChip(
-                            label = "Paste: ${clipboardHint!!.take(18)}",
-                            onClick = {
-                                performConfiguredHaptic(view, uiConfig.hapticStrength)
-                                onPasteClipboardClick?.invoke()
-                            },
-                            modifier = Modifier.testTag("paste_clipboard_chip"),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                        )
-                    }
-                }
-                items(
-                    items = effectiveJumps,
-                    key = { it.first },
-                    contentType = { "cross_tab_chip" }
-                ) { (chipLabel, onJump) ->
-                    val isAiJump = chipLabel.contains("AI", ignoreCase = true)
-                    NeoChip(
-                        label = chipLabel,
-                        selected = false,
-                        leadingIcon = if (isAiJump) Icons.Default.AutoAwesome else Icons.Default.SwapHoriz,
+                item(key = "paste_clipboard_chip", contentType = "action_chip") {
+                    NeoDashedChip(
+                        label = "Paste: ${clipboardHint!!.take(18)}",
                         onClick = {
                             performConfiguredHaptic(view, uiConfig.hapticStrength)
-                            onJump()
+                            onPasteClipboardClick?.invoke()
                         },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        modifier = Modifier.testTag(
-                            "jump_chip_${chipLabel.lowercase().replace(' ', '_')}"
-                        )
+                        modifier = Modifier.testTag("paste_clipboard_chip"),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
             }
@@ -801,29 +761,6 @@ fun PillSearchBar(
                             }
                         )
                     }
-                }
-            }
-        }
-
-        if (filteredSuggestions.isNotEmpty() && isFocused) {
-            Spacer(modifier = Modifier.height(10.dp))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(
-                    items = filteredSuggestions,
-                    key = { it },
-                    contentType = { "popular_suggestion_chip" }
-                ) { suggestion ->
-                    NeoChip(
-                        label = suggestion,
-                        selected = false,
-                        leadingIcon = Icons.Default.NorthWest,
-                        onClick = {
-                            performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
-                            onQueryChange(suggestion)
-                            focusManager.clearFocus()
-                            onSearch()
-                        }
-                    )
                 }
             }
         }

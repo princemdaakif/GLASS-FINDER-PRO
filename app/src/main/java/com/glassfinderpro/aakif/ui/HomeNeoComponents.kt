@@ -352,7 +352,16 @@ fun NeoHomeReadyCard(
     modifier: Modifier = Modifier
 ) {
     val colors = NeoTheme.colors
-    val quickTryModels = remember { listOf("V70Elite", "X300", "Narzo 60", "A54", "Vivo T2 Pro 5G", "Redmi Note 13") }
+    val quickTryModels = remember {
+        listOf(
+            "vivo T2 Pro 5G",
+            "Nothing Phone 2a",
+            "Redmi Note 13 Pro",
+            "iPhone 15",
+            "Samsung A55",
+            "OnePlus 12R"
+        )
+    }
 
     Column(
         modifier = modifier
@@ -434,7 +443,7 @@ fun NeoHomeReadyCard(
                 Spacer(modifier = Modifier.height(6.dp))
 
                 Text(
-                    text = "Type any phone model, use voice search, or scan an IMEI/photo. Twin & 5G variants match automatically.",
+                    text = "One search checks AI Compatibility, Meibo API & NE-Minute API together. Twin & 5G variants match automatically.",
                     style = NeoTextStyles.Subtitle.copy(fontSize = 13.sp, lineHeight = 19.sp),
                     color = colors.textSecondary,
                     textAlign = TextAlign.Center

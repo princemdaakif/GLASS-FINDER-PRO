@@ -169,16 +169,23 @@ class GsmArenaRepository private constructor(context: Context) {
     }
 
     /**
-     * Instant (0ms) Room autocomplete lookup for the live dropdown.
+     * Instant (0ms) Room autocomplete lookup with strict 5-tier relevance ranking:
+     * 1. Exact model match (e.g. "T5" == "T5" or model-without-brand == "T5")
+     * 2. Model name without brand starts with query (e.g. "vivo T5" -> "T5", "vivo T5 Pro" -> "T5 Pro")
+     * 3. Full brand + model starts with query (e.g. "Tecno..." starts with "Tecno")
+     * 4. Whole-word token match in model name or knownAs aliases
+     * 5. Substring match
      */
-    suspend fun searchLocalAutocomplete(query: String, limit: Int = 8): List<AutocompletePhoneItem> =
+    suspend fun searchLocalAutocomplete(query: String, limit: Int = 20): List<AutocompletePhoneItem> =
         withContext(Dispatchers.IO) {
-            val cleaned = SmartQueryEngine.normalizeQueryForAi(query).coreQuery.ifBlank { query.trim() }
+            val rawTrimmed = query.trim()
+            val cleaned = SmartQueryEngine.normalizeQueryForAi(rawTrimmed).coreQuery.ifBlank { rawTrimmed }
             if (cleaned.length < 2) return@withContext emptyList()
             ensureOfflineDbSeeded()
             val compactKey = SmartQueryEngine.normalizeModelKeyForMatch(cleaned)
-            val rows = dao.searchDevices(query = cleaned, compactKey = compactKey, limit = limit)
-            rows.map { row ->
+            val candidatePool = dao.searchDevices(query = cleaned, compactKey = compactKey, limit = 100)
+            val ranked = rankSpecsForAutocomplete(candidatePool, cleaned, compactKey)
+            ranked.take(limit).map { row ->
                 AutocompletePhoneItem(
                     modelKey = row.modelKey,
                     model = row.model,
@@ -194,10 +201,86 @@ class GsmArenaRepository private constructor(context: Context) {
             }
         }
 
+    fun rankAutocompleteItems(
+        items: List<AutocompletePhoneItem>,
+        rawQuery: String,
+        limit: Int = 20
+    ): List<AutocompletePhoneItem> {
+        val q = rawQuery.trim().lowercase(Locale.ROOT)
+        val qCompact = SmartQueryEngine.normalizeModelKeyForMatch(rawQuery)
+        if (q.isEmpty()) return items.take(limit)
+        return items
+            .distinctBy { it.modelKey }
+            .sortedWith(
+                compareBy<AutocompletePhoneItem>(
+                    { computeAutocompleteTier(it.model, it.cachedSpec?.knownAsList().orEmpty(), q, qCompact) },
+                    { !it.isOffline },
+                    { it.model.length },
+                    { it.model.lowercase(Locale.ROOT) }
+                )
+            )
+            .take(limit)
+    }
+
+    private fun rankSpecsForAutocomplete(
+        rows: List<DeviceSpecEntity>,
+        cleanedQuery: String,
+        compactKey: String
+    ): List<DeviceSpecEntity> {
+        val qLower = cleanedQuery.trim().lowercase(Locale.ROOT)
+        return rows.sortedWith(
+            compareBy<DeviceSpecEntity>(
+                { computeAutocompleteTier(it.model, it.knownAsList(), qLower, compactKey) },
+                { it.model.length },
+                { it.model.lowercase(Locale.ROOT) }
+            )
+        )
+    }
+
+    private fun computeAutocompleteTier(
+        model: String,
+        knownAs: List<String>,
+        qLower: String,
+        qCompact: String
+    ): Int {
+        val fullLower = model.trim().lowercase(Locale.ROOT)
+        val noBrand = SmartQueryEngine.dropLeadingBrand(model).trim().lowercase(Locale.ROOT)
+        val noBrandCompact = SmartQueryEngine.normalizeModelKeyForMatch(noBrand)
+        val fullCompact = SmartQueryEngine.normalizeModelKeyForMatch(model)
+
+        // Priority 1: Exact model match
+        if (fullLower == qLower || noBrand == qLower || fullCompact == qCompact || noBrandCompact == qCompact) {
+            return 0
+        }
+        // Priority 2: Model name without brand starts with query ("vivo T5 Pro" -> "t5 pro" starts with "t5")
+        if (noBrand.startsWith(qLower) || (qCompact.length >= 2 && noBrandCompact.startsWith(qCompact))) {
+            return 1
+        }
+        // Priority 3: Full brand + model starts with query
+        if (fullLower.startsWith(qLower) || (qCompact.length >= 2 && fullCompact.startsWith(qCompact))) {
+            return 2
+        }
+        // Priority 4: Whole-word token match in model or knownAs aliases
+        val words = fullLower.split(Regex("""[\s\-/+]+""")).filter { it.isNotEmpty() }
+        if (words.any { it == qLower || it.startsWith(qLower) }) {
+            return 3
+        }
+        if (knownAs.any { alias ->
+                val aLower = alias.lowercase(Locale.ROOT)
+                val aNoBrand = SmartQueryEngine.dropLeadingBrand(alias).lowercase(Locale.ROOT)
+                aLower == qLower || aNoBrand.startsWith(qLower) || aLower.split(Regex("""[\s\-/+]+""")).any { it == qLower || it.startsWith(qLower) }
+            }
+        ) {
+            return 4
+        }
+        // Priority 5: Substring match
+        return 5
+    }
+
     /**
      * Live GSMArena quick search endpoint with fallback, returning selectable suggestions with thumbnails.
      */
-    suspend fun searchLiveAutocomplete(query: String, limit: Int = 6): List<AutocompletePhoneItem> =
+    suspend fun searchLiveAutocomplete(query: String, limit: Int = 14): List<AutocompletePhoneItem> =
         withContext(Dispatchers.IO) {
             val cleaned = SmartQueryEngine.normalizeQueryForAi(query).coreQuery.ifBlank { query.trim() }
             if (cleaned.length < 2) return@withContext emptyList()

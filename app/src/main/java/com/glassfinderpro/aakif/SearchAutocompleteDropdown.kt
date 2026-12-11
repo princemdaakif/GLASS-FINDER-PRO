@@ -27,6 +27,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -71,6 +72,7 @@ fun SearchAutocompleteDropdown(
         border = BorderStroke(1.dp, colors.border)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
+            val visibleSuggestions = remember(suggestions) { suggestions.take(20) }
             // Compact status bar
             Row(
                 modifier = Modifier
@@ -85,8 +87,8 @@ fun SearchAutocompleteDropdown(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = if (suggestions.isNotEmpty()) {
-                            "SELECT PHONE • ${suggestions.size}"
+                        text = if (visibleSuggestions.isNotEmpty()) {
+                            "SELECT PHONE • ${visibleSuggestions.size}"
                         } else {
                             "SEARCHING GSMArena..."
                         },
@@ -121,14 +123,14 @@ fun SearchAutocompleteDropdown(
                 }
             }
 
-            if (suggestions.isNotEmpty()) {
+            if (visibleSuggestions.isNotEmpty()) {
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 336.dp)
+                        .heightIn(max = 340.dp)
                 ) {
                     itemsIndexed(
-                        items = suggestions.take(8),
+                        items = visibleSuggestions,
                         key = { _, item -> "${item.modelKey}_${item.isOffline}" }
                     ) { index, item ->
                         Row(
@@ -255,7 +257,7 @@ fun SearchAutocompleteDropdown(
                             }
                         }
 
-                        if (index < suggestions.take(8).lastIndex) {
+                        if (index < visibleSuggestions.lastIndex) {
                             HorizontalDivider(
                                 thickness = 0.6.dp,
                                 color = colors.border.copy(alpha = 0.6f),
