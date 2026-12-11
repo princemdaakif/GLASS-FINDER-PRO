@@ -70,7 +70,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
-        configureAppCheck(this, intent)
         enableEdgeToEdge()
 
         val themePreferences by lazy { ThemePreferences(applicationContext) }
@@ -826,6 +825,7 @@ class MainActivity : ComponentActivity() {
                                                     neMinuteViewModel.updateInputText("")
                                                     aiResponseViewModel.updateInputText("")
                                                 } else {
+                                                    aiResponseViewModel.updateInputText(newText)
                                                     debounceJob = scope.launch {
                                                         delay(280)
                                                         meiboViewModel.updateInputText(newText)

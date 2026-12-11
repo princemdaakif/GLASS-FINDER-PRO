@@ -7,7 +7,6 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,18 +20,8 @@ sealed interface AiResponseUiState {
 
     data class Loading(
         val query: String,
-        val targetAiName: String,
-        val targetModelId: String,
-        val isFailover: Boolean = false
-    ) : AiResponseUiState
-
-    data class Streaming(
-        val query: String,
-        val respondingAiName: String,
-        val respondingModelId: String,
-        val partialModels: List<String>,
-        val rawText: String,
-        val wasFailover: Boolean
+        val stageAiName: String,
+        val stageSubtitle: String
     ) : AiResponseUiState
 
     data class Success(
@@ -46,8 +35,9 @@ sealed interface AiResponseUiState {
 }
 
 /**
- * ViewModel for the AI Response tab.
- * Lazily holds AiResponseRepository, preserves coroutine cancellation, and surfaces real AI/network errors.
+ * ViewModel for the keyless, tokenless, unlimited AI Response tab.
+ * - Uses in-memory LruCache for instant repeat lookups.
+ * - Immediately cancels any in-flight job when the user types or submits a new query.
  */
 class AiResponseViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -70,8 +60,14 @@ class AiResponseViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun buildExternalAiPrompt(query: String): String = repository.buildExternalAiPrompt(query)
+
     fun updateInputText(text: String) {
         val trimmed = text.trim()
+        // Cancel any in-flight lookup immediately when the user edits the query
+        if (!trimmed.equals(_searchQuery.value, ignoreCase = true)) {
+            activeJob?.cancel()
+        }
         if (trimmed.isEmpty()) {
             resetState()
         }
@@ -92,16 +88,17 @@ class AiResponseViewModel(application: Application) : AndroidViewModel(applicati
         _modelPreference.value = pref
         _searchQuery.value = q
 
-        // Avoid re-querying if we already have a fresh result for the exact same query & preference
+        // Instant in-memory cache check
         if (!bypassCache) {
             val existing = _uiState.value
             if (existing is AiResponseUiState.Success &&
-                existing.response.query.equals(q, ignoreCase = true) &&
-                existing.response.respondingModelId == pref.primaryModelId
+                SmartQueryEngine.normalizeAlphanumeric(existing.response.query) ==
+                SmartQueryEngine.normalizeAlphanumeric(q)
             ) {
                 return
             }
             repository.getCachedResponse(q, pref)?.let { cached ->
+                activeJob?.cancel()
                 _uiState.value = AiResponseUiState.Success(cached)
                 return
             }
@@ -111,59 +108,45 @@ class AiResponseViewModel(application: Application) : AndroidViewModel(applicati
         activeJob = viewModelScope.launch {
             _uiState.value = AiResponseUiState.Loading(
                 query = q,
-                targetAiName = pref.primaryDisplayName,
-                targetModelId = pref.primaryModelId
+                stageAiName = AiResponseRepository.AI_NAME_VERIFIED_TWIN,
+                stageSubtitle = "Analyzing \"$q\"..."
             )
 
             try {
-                var currentFailover = false
                 val response = repository.fetchCompatibilityResponse(
                     phoneModel = q,
                     preference = pref,
                     bypassCache = bypassCache,
-                    onAttemptStarted = { aiName, modelId, isFailover ->
-                        currentFailover = isFailover
+                    onStageChanged = { stageAiName, stageSubtitle ->
                         _uiState.value = AiResponseUiState.Loading(
                             query = q,
-                            targetAiName = aiName,
-                            targetModelId = modelId,
-                            isFailover = isFailover
-                        )
-                    },
-                    onStreamingChunk = { aiName, modelId, partialText, partialModels ->
-                        _uiState.value = AiResponseUiState.Streaming(
-                            query = q,
-                            respondingAiName = aiName,
-                            respondingModelId = modelId,
-                            partialModels = partialModels,
-                            rawText = partialText,
-                            wasFailover = currentFailover
+                            stageAiName = stageAiName,
+                            stageSubtitle = stageSubtitle
                         )
                     }
                 )
-
-                if (response.rawText.isNotBlank()) {
-                    _uiState.value = AiResponseUiState.Success(response)
-                } else {
-                    _uiState.value = AiResponseUiState.Error(
-                        query = q,
-                        message = "${response.respondingAiName} returned an empty response. Tap Retry or verify in Meibo / NE-Minute."
-                    )
-                }
-            } catch (e: TimeoutCancellationException) {
-                Log.e(AI_VM_TAG, "AI compatibility lookup timed out for '$q'", e)
-                _uiState.value = AiResponseUiState.Error(
-                    query = q,
-                    message = "AI response timed out. Check your connection and try again."
-                )
-            } catch (e: CancellationException) {
-                throw e
+                _uiState.value = AiResponseUiState.Success(response)
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
-                Log.e(AI_VM_TAG, "AI compatibility lookup failed for '$q'", e)
-                _uiState.value = AiResponseUiState.Error(
-                    query = q,
-                    message = e.localizedMessage?.takeIf { it.isNotBlank() }
-                        ?: "Unable to fetch AI compatibility right now. Please try again."
+                Log.e(AI_VM_TAG, "Unexpected error in keyless AI compatibility lookup for '$q'", e)
+                // Even on unexpected runtime exception, gracefully present Stage 4 fuzzy fallback
+                val norm = SmartQueryEngine.normalizeQueryForAi(q)
+                val fallbackModels = SmartQueryEngine.findFuzzyLocalModels(q, limit = 8)
+                _uiState.value = AiResponseUiState.Success(
+                    AiCompatibilityResponse(
+                        query = q,
+                        normalizedQuery = norm.coreQuery.ifBlank { q },
+                        respondingAiName = AiResponseRepository.AI_NAME_FUZZY_MATCHER,
+                        respondingModelId = "local-fuzzy-matcher",
+                        matchedModels = fallbackModels,
+                        rawText = fallbackModels.joinToString("\n") { "- $it" },
+                        latencyMs = 1L,
+                        stageTag = "STAGE 4 • FUZZY MATCH",
+                        wasTypoCorrected = norm.wasTypoCorrected,
+                        isFuzzyFallback = true,
+                        fromCache = false
+                    )
                 )
             }
         }

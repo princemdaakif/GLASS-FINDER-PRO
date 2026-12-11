@@ -35,6 +35,14 @@ data class QueryCandidate(
 )
 
 @Immutable
+data class NormalizedQueryResult(
+    val originalQuery: String,
+    val correctedQuery: String,
+    val coreQuery: String,
+    val wasTypoCorrected: Boolean
+)
+
+@Immutable
 data class SearchResolutionInfo(
     val originalQuery: String,
     val matchedQuery: String,
@@ -65,8 +73,8 @@ data class SearchResolutionResult<T>(
 }
 
 /**
- * Shared smart multi-fallback query builder + Indian/Global twin-phone alias resolver
- * used by Meibo (WeilitelRepository), NE-Minute (NEMinuteScraper), and VoiceSearchHelper.
+ * Shared smart multi-fallback query builder + Brand Typo & Phonetic Auto-Corrector +
+ * 160+ Indian/Global twin-phone alias resolver used by Meibo, NE-Minute, Voice Search, and AI Response.
  */
 object SmartQueryEngine {
 
@@ -74,7 +82,7 @@ object SmartQueryEngine {
     private const val PUBLIC_ALIAS_URL =
         "https://raw.githubusercontent.com/${AppUpdateManager.GITHUB_OWNER}/${AppUpdateManager.GITHUB_REPO}/main/app/src/main/assets/model_aliases.json"
     private const val BUNDLED_ALIAS_ASSET = "model_aliases.json"
-    private const val PUBLIC_ALIAS_CACHE_FILE = "public_model_aliases_v1.json"
+    private const val PUBLIC_ALIAS_CACHE_FILE = "public_model_aliases_v2.json"
     private val PUBLIC_ALIAS_TTL_MS = TimeUnit.DAYS.toMillis(7)
 
     // Pre-compiled Regex instances (never allocate inside loops or composables)
@@ -99,75 +107,108 @@ object SmartQueryEngine {
         """(?i)\s+\b(pro\s*max|pro\s*plus|pro\+|ultra|plus|lite|neo|fe|se|pro|e|s|c|i)\b$"""
     )
 
+    // Stage 0 — Brand Typo & Phonetic Auto-Correction rules (ordered multi-word first)
+    private val BRAND_TYPO_RULES: List<Pair<Regex, String>> = listOf(
+        Regex("""(?i)\breal\s+me\b""") to "Realme",
+        Regex("""(?i)\bred\s+me\b""") to "Redmi",
+        Regex("""(?i)\bone\s+plus\b""") to "OnePlus",
+        Regex("""(?i)\bi\s+phone\b""") to "iPhone",
+        Regex("""(?i)\bi\s+qoo\b""") to "iQOO",
+        Regex("""(?i)\b(techno|tekno|tecnno)\b""") to "Tecno",
+        Regex("""(?i)\b(infinx|inphinix|infnix|infinex)\b""") to "Infinix",
+        Regex("""(?i)\b(relme|realmi)\b""") to "Realme",
+        Regex("""(?i)\b(redme|redmii)\b""") to "Redmi",
+        Regex("""(?i)\b(poko|pocco)\b""") to "POCO",
+        Regex("""(?i)\b(veevo|vevoo|vivio)\b""") to "Vivo",
+        Regex("""(?i)\b(ique|iqoo|iq)\b""") to "iQOO",
+        Regex("""(?i)\b(sumsung|samsong|samung|samsng|samsun)\b""") to "Samsung",
+        Regex("""(?i)\b(xiomi|xaomi|shomi|shawmi)\b""") to "Xiaomi",
+        Regex("""(?i)\b(1plus|onepluse)\b""") to "OnePlus",
+        Regex("""(?i)\bmotorola\s+moto\b""") to "Motorola",
+        Regex("""(?i)\bmoto\b""") to "Motorola",
+        Regex("""(?i)\b(narjo)\b""") to "Narzo",
+        Regex("""(?i)\b(cammon)\b""") to "Camon"
+    )
+
     private val BRAND_PREFIXES = listOf(
-        "samsung galaxy", "xiaomi redmi",
+        "samsung galaxy", "xiaomi redmi", "motorola moto", "apple iphone", "google pixel",
         "vivo", "iqoo", "oppo", "realme", "redmi", "xiaomi", "mi", "poco",
         "samsung", "galaxy", "oneplus", "motorola", "moto", "nothing", "cmf",
         "infinix", "tecno", "itel", "apple", "iphone", "google", "pixel",
-        "honor", "huawei", "nokia", "lava", "asus", "sony"
+        "honor", "huawei", "nokia", "lava", "asus", "sony", "hmd"
     ).sortedByDescending { it.length }
 
     private val BRAND_SINGLE_TOKENS = setOf(
         "vivo", "iqoo", "oppo", "realme", "redmi", "xiaomi", "mi", "poco",
         "samsung", "galaxy", "oneplus", "motorola", "moto", "nothing", "cmf",
         "infinix", "tecno", "itel", "apple", "iphone", "google", "pixel",
-        "honor", "huawei", "nokia", "lava", "asus", "sony"
+        "honor", "huawei", "nokia", "lava", "asus", "sony", "hmd"
     )
 
-    // Built-in offline Indian & Global rebrand/twin-screen phone aliases (identical display fit)
+    // Built-in core offline Indian & Global rebrand/twin-screen phone aliases (instant fallback even before asset load)
     private val builtInAliasGroups: List<List<String>> = listOf(
+        listOf("tecno spark 5 pro", "tecno spark 5", "tecno spark 5 air", "tecno camon 15", "tecno camon 15 pro", "infinix hot 9", "infinix hot 9 pro", "infinix hot 9 play"),
+        listOf("tecno spark 10 pro", "tecno camon 20", "tecno camon 20 pro", "infinix hot 30", "infinix note 30"),
+        listOf("tecno spark 20", "tecno spark 20c", "tecno spark go 2024", "infinix smart 8", "infinix hot 40i", "itel p55", "itel a70"),
+        listOf("tecno pova 5", "tecno pova 5 pro", "infinix note 30 5g", "infinix gt 10 pro"),
+        listOf("tecno pova 6", "tecno pova 6 pro", "tecno camon 30", "infinix note 40", "infinix note 40 pro", "infinix gt 20 pro"),
         listOf("vivo t2 pro", "iqoo z7 pro", "vivo s17e"),
-        listOf("vivo t3", "iqoo z9"),
-        listOf("vivo t3x", "iqoo z9x"),
-        listOf("vivo t3 lite", "iqoo z9 lite"),
+        listOf("vivo t3", "iqoo z9", "vivo y200 gt"),
+        listOf("vivo t3x", "iqoo z9x", "vivo y58"),
+        listOf("vivo t3 lite", "iqoo z9 lite", "vivo y28s", "vivo y28e"),
         listOf("vivo t3 pro", "iqoo z9s pro"),
-        listOf("vivo t2", "iqoo z7"),
-        listOf("vivo t2x", "iqoo z7x"),
+        listOf("vivo t2", "iqoo z7", "iqoo z7s"),
+        listOf("vivo t2x", "iqoo z7x", "vivo y56"),
         listOf("vivo t1", "iqoo z6", "vivo t1 44w"),
-        listOf("vivo y200e", "vivo y100 4g"),
+        listOf("vivo y200e", "vivo y100 4g", "vivo v30 lite", "vivo y200"),
         listOf("vivo v30", "vivo s18"),
         listOf("vivo v30 pro", "vivo s18 pro"),
+        listOf("vivo v40", "vivo v40e", "vivo s19"),
         listOf("vivo v29", "vivo s17"),
-        listOf("vivo v27", "vivo s16"),
+        listOf("vivo v27", "vivo v27 pro", "vivo s16"),
         listOf("redmi note 13", "poco x6 neo", "redmi note 13r pro"),
         listOf("redmi note 13 pro", "poco x6"),
         listOf("redmi note 12", "poco x5"),
-        listOf("redmi note 12 pro", "poco x5 pro"),
+        listOf("redmi note 12 pro", "redmi note 12 pro+", "poco x5 pro"),
         listOf("redmi note 12 turbo", "poco f5"),
         listOf("redmi turbo 3", "poco f6"),
-        listOf("redmi 12", "poco m6 pro"),
+        listOf("redmi 12", "poco m6 pro", "redmi note 12r"),
         listOf("redmi 13", "poco m6"),
         listOf("redmi 13c", "poco c65"),
         listOf("redmi 12c", "poco c55"),
         listOf("redmi a3", "poco c61"),
         listOf("redmi k50i", "poco x4 gt"),
-        listOf("redmi note 11", "poco m4 pro"),
-        listOf("redmi note 11s", "poco m4 pro 4g"),
+        listOf("redmi note 11", "redmi note 11s", "poco m4 pro"),
         listOf("realme narzo 60", "realme 11"),
         listOf("realme narzo 60x", "realme 11x"),
         listOf("realme narzo 60 pro", "realme 11 pro"),
-        listOf("realme narzo 70", "realme p1"),
+        listOf("realme narzo 70", "realme p1", "realme 12"),
         listOf("realme narzo 70 pro", "realme 12+"),
-        listOf("realme narzo 70x", "realme 12x"),
+        listOf("realme narzo 70x", "realme 12x", "realme p1x"),
         listOf("realme narzo n55", "realme c55"),
-        listOf("realme narzo n53", "realme c53"),
+        listOf("realme narzo n53", "realme c53", "realme c51"),
         listOf("realme narzo 50", "realme 8i"),
-        listOf("realme p1 pro", "realme 12 pro"),
-        listOf("oneplus nord ce 4", "oppo k12"),
-        listOf("oneplus nord ce 4 lite", "oppo k12x"),
-        listOf("oneplus nord ce 3 lite", "realme 11 pro"),
+        listOf("realme p1 pro", "realme 12 pro", "realme 12 pro+"),
+        listOf("oneplus nord ce 4", "oppo k12", "oppo f27 pro+"),
+        listOf("oneplus nord ce 4 lite", "oppo k12x", "oppo a3 pro"),
+        listOf("oneplus nord ce 3 lite", "oneplus nord n30", "realme 11 pro"),
         listOf("oneplus nord 3", "oneplus ace 2v"),
         listOf("oneplus 11r", "oneplus ace 2"),
         listOf("oneplus 12r", "oneplus ace 3"),
-        listOf("moto g54", "moto g64"),
-        listOf("galaxy a54", "galaxy f54", "galaxy m54"),
-        listOf("galaxy a34", "galaxy m34", "galaxy f34"),
-        listOf("galaxy a15", "galaxy f15", "galaxy m15"),
-        listOf("infinix note 40", "infinix note 40 pro"),
-        listOf("tecno pova 6 pro", "tecno camon 30")
+        listOf("oppo f25 pro", "oppo reno 11f"),
+        listOf("motorola g54", "motorola g64", "moto g54", "moto g64"),
+        listOf("motorola edge 50 fusion", "motorola edge 50 neo", "moto edge 50 fusion"),
+        listOf("samsung galaxy a55", "samsung galaxy a35", "galaxy a55", "galaxy a35"),
+        listOf("samsung galaxy a54", "samsung galaxy f54", "samsung galaxy m54", "galaxy a54", "galaxy f54", "galaxy m54"),
+        listOf("samsung galaxy a34", "samsung galaxy m34", "samsung galaxy f34", "galaxy a34", "galaxy m34", "galaxy f34"),
+        listOf("samsung galaxy a15", "samsung galaxy f15", "samsung galaxy m15", "galaxy a15", "galaxy f15", "galaxy m15"),
+        listOf("nothing phone 2a", "nothing phone 2a plus"),
+        listOf("iphone 13", "iphone 13 pro", "iphone 14"),
+        listOf("iphone 16", "iphone 15")
     )
 
     private val dynamicAliasMap = ConcurrentHashMap<String, List<String>>()
+    private val hasLoadedBundledAsset = AtomicBoolean(false)
     private val hasAttemptedPublicAliasWarmup = AtomicBoolean(false)
 
     // Bounded cache for instant repeat resolutions (key = "scope|normalizedOriginal" -> resolved query)
@@ -184,31 +225,135 @@ object SmartQueryEngine {
         registerAliasGroups(builtInAliasGroups)
     }
 
+    /**
+     * Stage 0 — Brand Typo & Phonetic Auto-Correction.
+     * Turns "TECHNO SPARK 5 PRO" -> "Tecno Spark 5 Pro", "SUMSUNG A55" -> "Samsung A55",
+     * "REAL ME 12 PRO" -> "Realme 12 Pro", "ONE PLUS 12R" -> "OnePlus 12R", etc.
+     */
+    fun normalizeBrandTypos(input: String): String {
+        if (input.isBlank()) return ""
+        var current = MULTI_SPACE_REGEX.replace(input.trim(), " ")
+        for ((regex, replacement) in BRAND_TYPO_RULES) {
+            if (regex.containsMatchIn(current)) {
+                current = regex.replace(current, replacement)
+            }
+        }
+        return MULTI_SPACE_REGEX.replace(current, " ").trim()
+    }
+
+    /**
+     * Full Stage 0 normalization returning both corrected query and suffix-stripped core query.
+     */
+    fun normalizeQueryForAi(rawQuery: String): NormalizedQueryResult {
+        val original = MULTI_SPACE_REGEX.replace(rawQuery.trim(), " ")
+        if (original.isEmpty()) {
+            return NormalizedQueryResult("", "", "", false)
+        }
+        val basicOriginal = normalizeRawBasic(original)
+        val typoFixed = normalizeBrandTypos(basicOriginal)
+        val noFillers = stripFillerWords(typoFixed).ifEmpty { typoFixed }
+        val core = stripNetworkAndEditionSuffixes(noFillers).ifEmpty { noFillers }
+
+        val origAlpha = normalizeAlphanumeric(basicOriginal)
+        val fixedAlpha = normalizeAlphanumeric(typoFixed)
+        val wasTypoCorrected = origAlpha.isNotEmpty() && origAlpha != fixedAlpha
+
+        return NormalizedQueryResult(
+            originalQuery = original,
+            correctedQuery = formatDisplayModel(typoFixed),
+            coreQuery = formatDisplayModel(core),
+            wasTypoCorrected = wasTypoCorrected
+        )
+    }
+
+    /**
+     * Synchronously ensures bundled assets/model_aliases.json is loaded on the calling IO thread.
+     */
+    fun ensureBundledAliasesLoaded(context: Context) {
+        if (!hasLoadedBundledAsset.compareAndSet(false, true)) return
+        try {
+            context.applicationContext.assets.open(BUNDLED_ALIAS_ASSET)
+                .bufferedReader(Charsets.UTF_8)
+                .use { reader ->
+                    val bundledJson = reader.readText()
+                    if (bundledJson.isNotBlank()) {
+                        parseAliasJson(bundledJson)
+                    }
+                }
+        } catch (_: Throwable) {
+            hasLoadedBundledAsset.set(false)
+        }
+    }
+
     private fun registerAliasGroups(groups: List<List<String>>) {
         for (group in groups) {
-            val cleanedGroup = group.map { normalizeBasic(it) }.filter { it.isNotEmpty() }.distinct()
+            val cleanedGroup = group
+                .map { normalizeRawBasic(it) }
+                .filter { it.isNotEmpty() }
+                .distinctBy { normalizeAlphanumeric(it) }
             if (cleanedGroup.size < 2) continue
+
             for (model in cleanedGroup) {
-                val key = normalizeAlphanumeric(model)
-                if (key.isEmpty()) continue
-                val existing = dynamicAliasMap[key].orEmpty()
-                val merged = (existing + cleanedGroup.filter { normalizeAlphanumeric(it) != key }).distinct()
-                dynamicAliasMap[key] = merged
+                val keys = buildAliasLookupKeys(model)
+                for (key in keys) {
+                    if (key.isEmpty()) continue
+                    val existing = dynamicAliasMap[key].orEmpty()
+                    val merged = (existing + cleanedGroup)
+                        .distinctBy { normalizeAlphanumeric(it) }
+                    dynamicAliasMap[key] = merged
+                }
             }
         }
     }
 
+    private fun buildAliasLookupKeys(model: String): Set<String> {
+        val keys = LinkedHashSet<String>()
+        val raw = normalizeRawBasic(model)
+        val typoFixed = normalizeBrandTypos(raw)
+        val stripped = stripNetworkAndEditionSuffixes(typoFixed).ifEmpty { typoFixed }
+
+        fun addKey(s: String) {
+            val alpha = normalizeAlphanumeric(s)
+            if (alpha.length >= 2) keys.add(alpha)
+        }
+
+        addKey(raw)
+        addKey(typoFixed)
+        addKey(stripped)
+
+        // Ensure "Samsung Galaxy A55" <-> "Galaxy A55" and "Motorola G54" <-> "Moto G54" both resolve
+        val lower = stripped.lowercase(Locale.ROOT)
+        if (lower.startsWith("samsung galaxy ")) {
+            addKey(lower.removePrefix("samsung "))
+        } else if (lower.startsWith("galaxy ")) {
+            addKey("samsung $lower")
+        }
+        if (lower.startsWith("motorola ")) {
+            addKey("moto " + lower.removePrefix("motorola "))
+            addKey("motorola moto " + lower.removePrefix("motorola "))
+        } else if (lower.startsWith("moto ")) {
+            addKey("motorola " + lower.removePrefix("moto "))
+        }
+        if (lower.startsWith("apple ")) {
+            addKey(lower.removePrefix("apple "))
+        }
+        if (lower.startsWith("google ")) {
+            addKey(lower.removePrefix("google "))
+        }
+        return keys
+    }
+
     /**
      * Returns a non-blocking snapshot of all known phone model names from built-in and loaded
-     * model_aliases.json groups for fast N-best voice hypothesis scoring.
+     * model_aliases.json groups for fast N-best voice hypothesis & fuzzy scoring.
      */
     fun getKnownAliasModelsSnapshot(): Set<String> {
         val out = LinkedHashSet<String>()
         for (group in builtInAliasGroups) {
-            out.addAll(group)
+            group.forEach { out.add(formatDisplayModel(it)) }
         }
         for (aliases in dynamicAliasMap.values) {
-            out.addAll(aliases)
+            aliases.forEach { out.add(formatDisplayModel(it)) }
         }
         return out
     }
@@ -224,10 +369,16 @@ object SmartQueryEngine {
         return sb.toString()
     }
 
-    fun normalizeBasic(input: String): String {
+    private fun normalizeRawBasic(input: String): String {
         if (input.isBlank()) return ""
         val cleaned = SPECIAL_CHARS_REGEX.replace(input, " ")
         return MULTI_SPACE_REGEX.replace(cleaned, " ").trim()
+    }
+
+    fun normalizeBasic(input: String): String {
+        if (input.isBlank()) return ""
+        val raw = normalizeRawBasic(input)
+        return normalizeBrandTypos(raw)
     }
 
     fun stripFillerWords(input: String): String {
@@ -248,7 +399,6 @@ object SmartQueryEngine {
                 if (remainder.length >= 2) return remainder
             }
         }
-        // Single token brand fallback
         val firstSpace = lower.indexOf(' ')
         if (firstSpace > 0) {
             val firstWord = lower.substring(0, firstSpace)
@@ -269,12 +419,10 @@ object SmartQueryEngine {
         val base = normalizeBasic(input)
         if (base.isEmpty()) return emptyList()
 
-        // Replace hyphen with space and vice-versa
         if (base.contains('-')) {
             out.add(MULTI_SPACE_REGEX.replace(base.replace('-', ' '), " ").trim())
         }
 
-        // "t2 pro" -> "t2pro", "s24 ultra" -> "s24ultra"
         val mergedTier = ALPHANUM_SPACE_TIER_REGEX.replace(base) { m ->
             "${m.groupValues[1]}${m.groupValues[2].replace(" ", "")}"
         }
@@ -282,7 +430,6 @@ object SmartQueryEngine {
             out.add(mergedTier)
         }
 
-        // "v70elite" -> "v70 elite", "t2pro" -> "t2 pro"
         val splitTier = MERGED_TIER_REGEX.replace(base) { m ->
             "${m.groupValues[1]} ${m.groupValues[2]}"
         }
@@ -290,7 +437,6 @@ object SmartQueryEngine {
             out.add(splitTier)
         }
 
-        // "v30e" -> "v30 e"
         val splitLetter = TRAILING_LETTER_MERGED_REGEX.replace(base) { m ->
             "${m.groupValues[1]} ${m.groupValues[2]}"
         }
@@ -298,7 +444,6 @@ object SmartQueryEngine {
             out.add(splitLetter)
         }
 
-        // "v30 e" -> "v30e"
         val mergedLetter = TRAILING_LETTER_SPACED_REGEX.replace(base) { m ->
             "${m.groupValues[1]}${m.groupValues[2]}"
         }
@@ -306,7 +451,6 @@ object SmartQueryEngine {
             out.add(mergedLetter)
         }
 
-        // "note 13" -> "note13"
         val mergedDigit = LETTER_SPACE_DIGIT_REGEX.replace(base) { m ->
             "${m.groupValues[1]}${m.groupValues[2]}"
         }
@@ -319,45 +463,143 @@ object SmartQueryEngine {
     }
 
     /**
-     * Looks up known identical-screen twin phones for any query (brand included or stripped).
+     * Looks up ALL verified identical-screen twin phones for Stage 1 AI Engine (up to 16 models).
      */
-    fun getAliasSuggestions(rawQuery: String): List<String> {
+    fun getAliasGroupModels(rawQuery: String, limit: Int = 16): List<String> {
         val normalized = normalizeBasic(rawQuery)
         if (normalized.isEmpty()) return emptyList()
-        val stripped = stripNetworkAndEditionSuffixes(stripFillerWords(normalized))
-        val candidatesToCheck = listOf(normalized, stripped, dropLeadingBrand(stripped))
+        val stripped = stripNetworkAndEditionSuffixes(stripFillerWords(normalized)).ifEmpty { normalized }
+        val noBrand = dropLeadingBrand(stripped)
 
-        val result = LinkedHashSet<String>()
+        val candidatesToCheck = LinkedHashSet<String>().apply {
+            add(normalized)
+            add(stripped)
+            if (noBrand.length >= 3) add(noBrand)
+            // Also try Moto <-> Motorola and Galaxy <-> Samsung Galaxy forms
+            val lower = stripped.lowercase(Locale.ROOT)
+            if (lower.startsWith("motorola ")) add("moto " + lower.removePrefix("motorola "))
+            if (lower.startsWith("samsung galaxy ")) add(lower.removePrefix("samsung "))
+            if (lower.startsWith("galaxy ")) add("samsung $lower")
+        }
+
+        val matchedRaw = LinkedHashMap<String, String>()
+        val queryAlpha = normalizeAlphanumeric(stripped)
+        val noBrandAlpha = normalizeAlphanumeric(noBrand)
+
+        // Pass 1: Direct exact key hits
         for (cand in candidatesToCheck) {
             val key = normalizeAlphanumeric(cand)
             if (key.isEmpty()) continue
             dynamicAliasMap[key]?.forEach { alias ->
-                if (normalizeAlphanumeric(alias) != key) {
-                    result.add(formatDisplayModel(alias))
-                }
-            }
-            // Partial key lookup if user typed brand + model without space or vice versa
-            for ((mapKey, aliases) in dynamicAliasMap) {
-                if (mapKey == key || (key.length >= 4 && mapKey.endsWith(key))) {
-                    aliases.forEach { alias ->
-                        if (normalizeAlphanumeric(alias) != key) {
-                            result.add(formatDisplayModel(alias))
-                        }
-                    }
+                val aliasKey = normalizeAlphanumeric(alias)
+                if (aliasKey.isNotEmpty() && !matchedRaw.containsKey(aliasKey)) {
+                    matchedRaw[aliasKey] = formatDisplayModel(alias)
                 }
             }
         }
-        return result.take(5)
+
+        // Pass 2: Suffix match when user omitted brand (e.g. "Spark 5 Pro" -> "Tecno Spark 5 Pro")
+        if (matchedRaw.isEmpty() && noBrandAlpha.length >= 4) {
+            for ((mapKey, aliases) in dynamicAliasMap) {
+                if (mapKey == noBrandAlpha || mapKey.endsWith(noBrandAlpha)) {
+                    aliases.forEach { alias ->
+                        val aliasKey = normalizeAlphanumeric(alias)
+                        if (aliasKey.isNotEmpty() && !matchedRaw.containsKey(aliasKey)) {
+                            matchedRaw[aliasKey] = formatDisplayModel(alias)
+                        }
+                    }
+                    if (matchedRaw.size >= limit) break
+                }
+            }
+        }
+
+        // Deduplicate near-identical prefix variants like "Galaxy A55" + "Samsung Galaxy A55"
+        val deduped = ArrayList<String>(matchedRaw.size)
+        val seenCore = HashSet<String>()
+        for (model in matchedRaw.values) {
+            val alpha = normalizeAlphanumeric(model)
+            // Skip duplicate copy of the exact searched model (displayed in the ★ top pill)
+            if (alpha == queryAlpha) continue
+            val canonicalCore = normalizeAlphanumeric(
+                model.lowercase(Locale.ROOT)
+                    .removePrefix("samsung ")
+                    .removePrefix("apple ")
+                    .removePrefix("google ")
+                    .replace("motorola moto ", "moto ")
+                    .replace("motorola ", "moto ")
+            )
+            if (canonicalCore.isNotEmpty() && seenCore.add(canonicalCore)) {
+                deduped.add(model)
+            }
+        }
+        return deduped.take(limit)
     }
 
-    private fun formatDisplayModel(raw: String): String {
-        return raw.split(" ").joinToString(" ") { word ->
+    /**
+     * Looks up known identical-screen twin phones for any query (brand included or stripped).
+     * Used by Meibo / NE-Minute quick suggestion chips.
+     */
+    fun getAliasSuggestions(rawQuery: String): List<String> = getAliasGroupModels(rawQuery, limit = 6)
+
+    /**
+     * Stage 4 — Local Fuzzy Model Matcher across all 160+ alias groups, ModelCodeMapper, and cached catalog items.
+     */
+    fun findFuzzyLocalModels(
+        rawQuery: String,
+        extraCatalogModels: Collection<String> = emptyList(),
+        limit: Int = 8
+    ): List<String> {
+        val norm = normalizeQueryForAi(rawQuery)
+        val target = norm.coreQuery.ifBlank { norm.correctedQuery }
+        if (target.length < 2) return emptyList()
+
+        val targetLower = target.lowercase(Locale.ROOT)
+        val targetTokens = targetLower.split(MULTI_SPACE_REGEX).filter { it.length >= 2 }
+        val pool = LinkedHashSet<String>()
+        pool.addAll(getKnownAliasModelsSnapshot())
+        pool.addAll(ModelCodeMapper.getKnownMarketingNamesSnapshot())
+        pool.addAll(extraCatalogModels)
+
+        val scored = ArrayList<Pair<String, Double>>()
+        for (candidate in pool) {
+            val cleanCand = candidate.trim()
+            if (cleanCand.length < 3) continue
+            val baseScore = fuzzyScore(target, cleanCand)
+            val candLower = cleanCand.lowercase(Locale.ROOT)
+            val tokenOverlap = if (targetTokens.isNotEmpty()) {
+                targetTokens.count { tok -> candLower.contains(tok) }.toDouble() / targetTokens.size
+            } else {
+                0.0
+            }
+            val combined = (baseScore * 0.65) + (tokenOverlap * 0.35)
+            if (combined >= 0.42) {
+                scored.add(formatDisplayModel(cleanCand) to combined)
+            }
+        }
+
+        val seen = HashSet<String>()
+        val targetAlpha = normalizeAlphanumeric(target)
+        return scored
+            .sortedByDescending { it.second }
+            .mapNotNull { (model, _) ->
+                val alpha = normalizeAlphanumeric(model)
+                if (alpha.isEmpty() || alpha == targetAlpha || !seen.add(alpha)) null else model
+            }
+            .take(limit)
+    }
+
+    fun formatDisplayModel(raw: String): String {
+        return MULTI_SPACE_REGEX.replace(raw.trim(), " ").split(" ").joinToString(" ") { word ->
             when (word.lowercase(Locale.ROOT)) {
                 "iqoo" -> "iQOO"
                 "iphone" -> "iPhone"
                 "oneplus" -> "OnePlus"
                 "cmf" -> "CMF"
-                "fe", "se", "gt", "ce" -> word.uppercase(Locale.ROOT)
+                "poco" -> "POCO"
+                "oppo" -> "OPPO"
+                "hmd" -> "HMD"
+                "fe", "se", "gt", "ce", "xr", "xs", "xl", "nfc", "lte" -> word.uppercase(Locale.ROOT)
+                "5g", "4g" -> word.uppercase(Locale.ROOT)
                 else -> word.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.ROOT) else it.toString() }
             }
         }
@@ -370,7 +612,7 @@ object SmartQueryEngine {
         val trimmed = rawQuery.trim()
         if (trimmed.isEmpty()) return emptyList()
 
-        val candidates = ArrayList<QueryCandidate>(16)
+        val candidates = ArrayList<QueryCandidate>(18)
         val seenKeys = HashSet<String>()
 
         fun addCandidate(query: String, step: FallbackStepType, reason: String, isLastResort: Boolean = false) {
@@ -382,16 +624,16 @@ object SmartQueryEngine {
             }
         }
 
-        // Step 1: Exact normalized (clean special chars + filler words)
-        addCandidate(trimmed, FallbackStepType.EXACT_NORMALIZED, "exact match")
-        val basic = normalizeBasic(trimmed)
-        val noFillers = stripFillerWords(basic)
-        if (noFillers != trimmed && noFillers.isNotEmpty()) {
-            addCandidate(noFillers, FallbackStepType.EXACT_NORMALIZED, "cleaned query")
+        // Step 0/1: Brand typo-corrected exact normalized first (so "TECHNO SPARK 5 PRO" tries "Tecno Spark 5 Pro" immediately)
+        val basicCorrected = normalizeBasic(trimmed)
+        val noFillers = stripFillerWords(basicCorrected).ifEmpty { basicCorrected }
+        if (!noFillers.equals(trimmed, ignoreCase = true) && noFillers.isNotEmpty()) {
+            addCandidate(noFillers, FallbackStepType.EXACT_NORMALIZED, "auto-corrected brand/query")
         }
+        addCandidate(trimmed, FallbackStepType.EXACT_NORMALIZED, "exact match")
 
         // Step 2: Strip network & edition suffixes (5G, 4G, LTE, India, 2024...)
-        val baseForSuffix = if (noFillers.isNotEmpty()) noFillers else basic
+        val baseForSuffix = if (noFillers.isNotEmpty()) noFillers else basicCorrected
         val withoutSuffix = stripNetworkAndEditionSuffixes(baseForSuffix)
         if (!withoutSuffix.equals(baseForSuffix, ignoreCase = true) && withoutSuffix.length >= 2) {
             val removedTokens = findRemovedTokens(baseForSuffix, withoutSuffix)
@@ -404,6 +646,12 @@ object SmartQueryEngine {
         }
 
         val primaryCore = if (withoutSuffix.length >= 2) withoutSuffix else baseForSuffix
+
+        // Motorola <-> Moto bridge candidate for catalogs that index "Moto G54"
+        if (primaryCore.lowercase(Locale.ROOT).startsWith("motorola ")) {
+            val motoShort = "Moto " + primaryCore.substring("motorola ".length)
+            addCandidate(motoShort, FallbackStepType.EXACT_NORMALIZED, "Motorola Moto alias")
+        }
 
         // Step 3: Spacing & hyphen variants on primaryCore
         generateSpacingVariants(primaryCore).forEach { variant ->
@@ -478,10 +726,9 @@ object SmartQueryEngine {
         offlineFuzzyFallback: suspend (cleanedQuery: String) -> List<T>
     ): SearchResolutionResult<T> {
         val raw = originalQuery.trim()
-        val cacheKey = "$scopeTag|${normalizeAlphanumeric(raw)}"
+        val cacheKey = "$scopeTag|${normalizeAlphanumeric(normalizeBasic(raw))}"
         val aliasSuggestions = getAliasSuggestions(raw)
 
-        // Fast path: if we already resolved which fallback query worked for this input, try it first
         if (!bypassCache) {
             val cachedWin = resolvedQueryCache.get(cacheKey)
             if (cachedWin != null) {
@@ -511,8 +758,8 @@ object SmartQueryEngine {
             try {
                 val items = fetcher(cand.query)
                 if (items.isNotEmpty()) {
-                    val reason = if (index == 0) null else cand.reason
-                    if (index > 0) {
+                    val reason = if (index == 0 && cand.query.equals(raw, ignoreCase = true)) null else cand.reason
+                    if (index > 0 || !cand.query.equals(raw, ignoreCase = true)) {
                         resolvedQueryCache.put(
                             cacheKey,
                             CachedResolution(
@@ -537,7 +784,6 @@ object SmartQueryEngine {
                 throw ce
             } catch (t: Throwable) {
                 lastError = t
-                // If it's clearly a network/IP block and we already failed primary, try local fuzzy immediately
                 if (NetworkHelper.isNetworkOrIpIssue(t) && index == 0) {
                     val fuzzyItems = offlineFuzzyFallback(cand.query)
                     if (fuzzyItems.isNotEmpty()) {
@@ -556,7 +802,6 @@ object SmartQueryEngine {
             }
         }
 
-        // Step 7: Offline cached fuzzy fallback
         val cleanedPrimary = candidates.firstOrNull()?.query ?: raw
         val fuzzyItems = offlineFuzzyFallback(cleanedPrimary)
         if (fuzzyItems.isNotEmpty()) {
@@ -590,8 +835,8 @@ object SmartQueryEngine {
      * Fuzzy score [0.0..1.0] for offline cached fallback matching.
      */
     fun fuzzyScore(query: String, target: String): Double {
-        val nq = normalizeAlphanumeric(stripNetworkAndEditionSuffixes(query))
-        val nt = normalizeAlphanumeric(stripNetworkAndEditionSuffixes(target))
+        val nq = normalizeAlphanumeric(stripNetworkAndEditionSuffixes(normalizeBasic(query)))
+        val nt = normalizeAlphanumeric(stripNetworkAndEditionSuffixes(normalizeBasic(target)))
         if (nq.isEmpty() || nt.isEmpty()) return 0.0
         if (nq == nt) return 1.0
         if (nt.contains(nq) || nq.contains(nt)) {
@@ -629,17 +874,8 @@ object SmartQueryEngine {
         if (!hasAttemptedPublicAliasWarmup.compareAndSet(false, true)) return@withContext
         val appCtx = context.applicationContext
 
-        // 1. Load bundled asset JSON cleanly
-        try {
-            appCtx.assets.open(BUNDLED_ALIAS_ASSET).bufferedReader(Charsets.UTF_8).use { reader ->
-                val bundledJson = reader.readText()
-                if (bundledJson.isNotBlank()) {
-                    parseAliasJson(bundledJson)
-                }
-            }
-        } catch (_: Throwable) {}
+        ensureBundledAliasesLoaded(appCtx)
 
-        // 2. Load disk-cached remote alias JSON if still fresh
         val cacheFile = File(appCtx.cacheDir, PUBLIC_ALIAS_CACHE_FILE)
         try {
             if (cacheFile.exists() && cacheFile.length() > 0L) {

@@ -803,7 +803,7 @@ fun PerformanceAndDataSettingsPage(
             }
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "Selected: ${aiModelPref.primaryDisplayName} (with automatic Flash-Lite failover)",
+                text = "Selected: ${aiModelPref.primaryDisplayName} (Free • Keyless • Unlimited)",
                 style = NeoTextStyles.Subtitle,
                 color = colors.textSecondary
             )
