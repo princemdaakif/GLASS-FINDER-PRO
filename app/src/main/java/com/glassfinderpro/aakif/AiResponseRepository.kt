@@ -67,6 +67,18 @@ enum class AiModelPreference(
 }
 
 @Immutable
+data class MatchedPhoneItem(
+    val modelKey: String,
+    val model: String,
+    val brand: String,
+    val imageUrl: String = "",
+    val displayInches: Double = 0.0,
+    val sourceTag: String = "Verified",
+    val isSearched: Boolean = false,
+    val isMaster: Boolean = false
+)
+
+@Immutable
 data class AiCompatibilityResponse(
     val query: String,
     val normalizedQuery: String,
@@ -80,7 +92,13 @@ data class AiCompatibilityResponse(
     val wasTypoCorrected: Boolean = false,
     val isFuzzyFallback: Boolean = false,
     val fromCache: Boolean = false,
-    val timestampMs: Long = System.currentTimeMillis()
+    val timestampMs: Long = System.currentTimeMillis(),
+    val heroSpec: DeviceSpecEntity? = null,
+    val masterModelName: String = "",
+    val masterImageUrl: String = "",
+    val matchedItems: List<MatchedPhoneItem> = emptyList(),
+    val excludedCount: Int = 0,
+    val activeSources: List<String> = emptyList()
 )
 
 private enum class DisplayCutoutType(val label: String) {
@@ -121,6 +139,7 @@ private data class DisplayGlassFamily(
 class AiResponseRepository(context: Context) {
 
     companion object {
+        const val AI_NAME_THREE_SOURCE_FUSION = "Glass Finder AI • 3-Source Fusion Engine"
         const val AI_NAME_VERIFIED_TWIN = "Glass Finder AI • Verified Twin Engine"
         const val AI_NAME_DUAL_CATALOG = "Glass Finder AI • Dual-Catalog Synthesizer"
         const val AI_NAME_DISPLAY_SPEC = "Glass Finder AI • Display Spec Matcher"
@@ -261,6 +280,7 @@ class AiResponseRepository(context: Context) {
     private val appContext = context.applicationContext
     private val weilitelRepository by lazy { WeilitelRepository() }
     private val neMinuteScraper by lazy { NEMinuteScraper(appContext) }
+    private val gsmArenaRepository by lazy { GsmArenaRepository.getInstance(appContext) }
     private val responseCache = object : LruCache<String, AiCompatibilityResponse>(64) {}
     private val displaySpecCache = object : LruCache<String, DisplaySpecProfile>(64) {}
 
@@ -291,15 +311,17 @@ class AiResponseRepository(context: Context) {
         models.joinToString("\n") { "- $it" }
 
     /**
-     * Executes the fast, strict 4-stage keyless compatibility pipeline.
-     * - Stage 1 hits assets/model_aliases.json in ~0ms.
-     * - Stage 2 runs fast direct Meibo + NE-Minute lookups concurrently (3.5s cap per source)
-     *   with strict mold-match filtering and Chinese/OCR cleanup.
+     * Executes the parallel 3-Source Compatibility Fusion pipeline:
+     * - Source 1: GSMArena Offline+Live Spec, Rebrand ("Known as") & Physical Dimension Matcher (±0.35mm H / ±0.25mm W)
+     * - Source 2: Existing Meibo API (strict mold-match filtering + Chinese cleanup)
+     * - Source 3: Existing NE-Minute Scraper (strict mold-match filtering + Chinese cleanup)
+     * Plus instant Verified Twin DB (assets/model_aliases.json) and clean Stage 3/4 fallbacks.
      */
     suspend fun fetchCompatibilityResponse(
         phoneModel: String,
         preference: AiModelPreference,
         bypassCache: Boolean = false,
+        preferredGsmArenaUrl: String? = null,
         onStageChanged: (stageAiName: String, stageSubtitle: String) -> Unit = { _, _ -> }
     ): AiCompatibilityResponse = withContext(Dispatchers.IO) {
         val rawInput = phoneModel.trim()
@@ -313,78 +335,152 @@ class AiResponseRepository(context: Context) {
 
         val startMs = System.currentTimeMillis()
 
-        // Stage 0: Brand Typo, Chinese Label & Suffix Normalization + Alias Hydration
+        // Stage 0: Brand Typo, Chinese Label & Suffix Normalization + Alias & Offline DB Hydration
         val normalized = SmartQueryEngine.normalizeQueryForAi(rawInput)
         val displayTarget = normalized.coreQuery.ifBlank { normalized.correctedQuery.ifBlank { rawInput } }
         SmartQueryEngine.ensureBundledAliasesLoaded(appContext)
 
         currentCoroutineContext().ensureActive()
 
-        // Stage 1: Instant Offline Verified Twin-Model Database (0ms)
         onStageChanged(
-            AI_NAME_VERIFIED_TWIN,
-            "Checking verified twin-display groups for \"$displayTarget\"..."
+            AI_NAME_THREE_SOURCE_FUSION,
+            "Fusing GSMArena specs, Meibo & NE-Minute catalogs for \"$displayTarget\"..."
         )
-        val stage1Models = lookupVerifiedTwins(rawInput, normalized)
 
-        if (stage1Models.isNotEmpty() && preference != AiModelPreference.FLASH) {
-            val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-            val resp = AiCompatibilityResponse(
-                query = rawInput,
-                normalizedQuery = displayTarget,
-                respondingAiName = AI_NAME_VERIFIED_TWIN,
-                respondingModelId = "verified-twin-db-v3",
-                matchedModels = stage1Models,
-                rawText = formatBulletList(stage1Models),
-                latencyMs = latency,
-                stageTag = "STAGE 1 • VERIFIED TWIN",
-                wasTypoCorrected = normalized.wasTypoCorrected,
-                isFuzzyFallback = false,
-                fromCache = false
-            )
-            responseCache.put(key, resp)
-            return@withContext resp
+        // Stage 1: Instant Offline Verified Twins (0ms)
+        val stage1Twins = lookupVerifiedTwins(rawInput, normalized)
+
+        // Parallel 3-Source Fusion: GSMArena Spec/Rebrands/Dimensions + Meibo + NE-Minute
+        val fusionBundle = coroutineScope {
+            val gsmSpecDeferred = async {
+                gsmArenaRepository.getOrFetchDeviceSpec(
+                    query = displayTarget,
+                    preferredDetailUrl = preferredGsmArenaUrl,
+                    forceRefresh = bypassCache
+                )
+            }
+            val shouldRunLiveCatalogs = preference != AiModelPreference.FLASH_LITE || stage1Twins.isEmpty()
+            val dualCatalogDeferred = async {
+                if (shouldRunLiveCatalogs) {
+                    synthesizeFromDualCatalogsStrict(
+                        searchedModel = displayTarget,
+                        verifiedTwins = stage1Twins,
+                        bypassCache = bypassCache
+                    )
+                } else {
+                    emptyList()
+                }
+            }
+
+            val heroSpec = gsmSpecDeferred.await()
+            val gsmCompatibleSpecs = if (heroSpec != null) {
+                gsmArenaRepository.findCompatibleSpecs(heroSpec)
+            } else {
+                emptyList()
+            }
+            val dualCatalogModels = dualCatalogDeferred.await()
+            Triple(heroSpec, gsmCompatibleSpecs, dualCatalogModels)
         }
 
         currentCoroutineContext().ensureActive()
 
-        // Stage 2: Fast Parallel Dual-Catalog Strict Mold Synthesizer (3.5s cap per source)
-        onStageChanged(
-            AI_NAME_DUAL_CATALOG,
-            "Matching verified glass molds across Meibo & NE-Minute for \"$displayTarget\"..."
-        )
-        val stage2Models = synthesizeFromDualCatalogsStrict(
-            searchedModel = displayTarget,
-            verifiedTwins = stage1Models,
-            bypassCache = bypassCache
-        )
+        val heroSpec = fusionBundle.first
+        val gsmCompatibleSpecs = fusionBundle.second
+        val dualCatalogModels = fusionBundle.third
 
-        if (stage2Models.isNotEmpty() || stage1Models.isNotEmpty()) {
-            val mergedModels = mergeAndDeduplicateModels(
-                primary = stage1Models,
-                secondary = stage2Models,
-                searchedModel = displayTarget,
-                limit = 18
+        val activeSources = ArrayList<String>(4).apply {
+            if (heroSpec != null || gsmCompatibleSpecs.isNotEmpty()) add("GSMArena")
+            if (stage1Twins.isNotEmpty()) add("Verified Twins")
+            if (dualCatalogModels.isNotEmpty()) add("Meibo + NE-Minute")
+        }
+
+        val gsmModelNames = gsmCompatibleSpecs.map { it.model }
+        val excludedKeys = heroSpec?.excludedModelKeys().orEmpty()
+        val hasDirectMatches = stage1Twins.isNotEmpty() || dualCatalogModels.isNotEmpty() || gsmModelNames.isNotEmpty()
+
+        if (hasDirectMatches || heroSpec != null) {
+            val allMergedNames = mergeAndDeduplicateModels(
+                primary = stage1Twins + gsmModelNames,
+                secondary = dualCatalogModels,
+                searchedModel = heroSpec?.model ?: displayTarget,
+                limit = 24
             )
+            val filteredNames = allMergedNames.filterNot {
+                SmartQueryEngine.normalizeModelKeyForMatch(it) in excludedKeys
+            }
+            val excludedCount = (allMergedNames.size - filteredNames.size).coerceAtLeast(0)
+
+            val specByKey = HashMap<String, DeviceSpecEntity>().apply {
+                heroSpec?.let { put(it.modelKey, it) }
+                gsmCompatibleSpecs.forEach { put(it.modelKey, it) }
+            }
+            val twinKeySet = stage1Twins.map { SmartQueryEngine.normalizeModelKeyForMatch(it) }.toSet()
+            val gsmKeySet = gsmCompatibleSpecs.map { it.modelKey }.toSet()
+
+            val effectiveHeroModel = heroSpec?.model?.ifBlank { displayTarget } ?: displayTarget
+            val effectiveHeroKey = SmartQueryEngine.normalizeModelKeyForMatch(effectiveHeroModel)
+            val masterCandidate = selectMasterModel(
+                searchedModel = effectiveHeroModel,
+                heroSpec = heroSpec,
+                siblings = filteredNames,
+                specByKey = specByKey
+            )
+            val masterKey = SmartQueryEngine.normalizeModelKeyForMatch(masterCandidate)
+
+            val matchedItems = buildMatchedPhoneItems(
+                searchedModel = effectiveHeroModel,
+                searchedKey = effectiveHeroKey,
+                heroSpec = heroSpec,
+                masterKey = masterKey,
+                siblingModels = filteredNames,
+                specByKey = specByKey,
+                twinKeySet = twinKeySet,
+                gsmKeySet = gsmKeySet
+            )
+
+            val masterImage = matchedItems.firstOrNull { it.modelKey == masterKey }?.imageUrl
+                ?: heroSpec?.imageUrl.orEmpty()
+
+            val specSummary = heroSpec?.let { spec ->
+                val edge = if (spec.isCurved) "Curved" else "Flat"
+                val sizePart = if (spec.displayInches > 4.0) {
+                    String.format(Locale.US, "%.2f\"", spec.displayInches).replace(".00\"", "\"")
+                } else ""
+                listOf(sizePart, edge, spec.formattedCutoutLabel()).filter { it.isNotBlank() }.joinToString(" • ")
+            }
+
             val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-            val aiName = if (stage2Models.isNotEmpty()) AI_NAME_DUAL_CATALOG else AI_NAME_VERIFIED_TWIN
+            val aiName = when {
+                activeSources.size >= 2 -> AI_NAME_THREE_SOURCE_FUSION
+                dualCatalogModels.isNotEmpty() -> AI_NAME_DUAL_CATALOG
+                else -> AI_NAME_VERIFIED_TWIN
+            }
             val stageTag = when {
-                stage1Models.isNotEmpty() && stage2Models.isNotEmpty() -> "STAGE 1+2 • VERIFIED + LIVE"
-                stage2Models.isNotEmpty() -> "STAGE 2 • DUAL CATALOG"
+                activeSources.size >= 2 -> "3-SOURCE FUSION • ${activeSources.joinToString(" + ").uppercase(Locale.ROOT)}"
+                heroSpec != null -> "GSMArena SPEC • VERIFIED"
+                dualCatalogModels.isNotEmpty() -> "STAGE 2 • DUAL CATALOG"
                 else -> "STAGE 1 • VERIFIED TWIN"
             }
+
             val resp = AiCompatibilityResponse(
                 query = rawInput,
-                normalizedQuery = displayTarget,
+                normalizedQuery = effectiveHeroModel,
                 respondingAiName = aiName,
-                respondingModelId = if (stage2Models.isNotEmpty()) "meibo+ne-minute-strict-mold" else "verified-twin-db-v3",
-                matchedModels = mergedModels,
-                rawText = formatBulletList(mergedModels),
+                respondingModelId = "3-source-fusion-v4",
+                matchedModels = filteredNames,
+                rawText = formatBulletList(filteredNames),
                 latencyMs = latency,
                 stageTag = stageTag,
+                specSummary = specSummary,
                 wasTypoCorrected = normalized.wasTypoCorrected,
                 isFuzzyFallback = false,
-                fromCache = false
+                fromCache = false,
+                heroSpec = heroSpec,
+                masterModelName = masterCandidate,
+                masterImageUrl = masterImage,
+                matchedItems = matchedItems,
+                excludedCount = excludedCount,
+                activeSources = activeSources
             )
             responseCache.put(key, resp)
             return@withContext resp
@@ -402,6 +498,7 @@ class AiResponseRepository(context: Context) {
             val displayMatches = matchDisplaySpecToGlassFamilies(specProfile, displayTarget)
             if (displayMatches.isNotEmpty()) {
                 val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                val cleanItems = buildFallbackMatchedItems(displayTarget, displayMatches, "Display Spec")
                 val resp = AiCompatibilityResponse(
                     query = rawInput,
                     normalizedQuery = displayTarget,
@@ -414,7 +511,10 @@ class AiResponseRepository(context: Context) {
                     specSummary = specProfile.formatSummary(),
                     wasTypoCorrected = normalized.wasTypoCorrected,
                     isFuzzyFallback = false,
-                    fromCache = false
+                    fromCache = false,
+                    masterModelName = displayTarget,
+                    matchedItems = cleanItems,
+                    activeSources = listOf("Display Spec")
                 )
                 responseCache.put(key, resp)
                 return@withContext resp
@@ -440,6 +540,7 @@ class AiResponseRepository(context: Context) {
             limit = 8
         )
         val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+        val fuzzyItems = buildFallbackMatchedItems(displayTarget, fuzzyModels, "Similar")
         val resp = AiCompatibilityResponse(
             query = rawInput,
             normalizedQuery = displayTarget,
@@ -451,12 +552,137 @@ class AiResponseRepository(context: Context) {
             stageTag = "STAGE 4 • FUZZY MATCH",
             wasTypoCorrected = normalized.wasTypoCorrected,
             isFuzzyFallback = true,
-            fromCache = false
+            fromCache = false,
+            masterModelName = displayTarget,
+            matchedItems = fuzzyItems,
+            activeSources = listOf("Local Fuzzy")
         )
         if (fuzzyModels.isNotEmpty()) {
             responseCache.put(key, resp)
         }
         resp
+    }
+
+    private fun selectMasterModel(
+        searchedModel: String,
+        heroSpec: DeviceSpecEntity?,
+        siblings: List<String>,
+        specByKey: Map<String, DeviceSpecEntity>
+    ): String {
+        if (siblings.isEmpty()) return searchedModel
+        val knownAsFirst = heroSpec?.knownAsList()?.firstOrNull { alias ->
+            val ak = SmartQueryEngine.normalizeModelKeyForMatch(alias)
+            siblings.any { SmartQueryEngine.normalizeModelKeyForMatch(it) == ak }
+        }
+        if (!knownAsFirst.isNullOrBlank()) return knownAsFirst
+        val withPhoto = siblings.firstOrNull { sib ->
+            val k = SmartQueryEngine.normalizeModelKeyForMatch(sib)
+            specByKey[k]?.imageUrl?.isNotBlank() == true
+        }
+        return withPhoto ?: siblings.firstOrNull() ?: searchedModel
+    }
+
+    private suspend fun buildMatchedPhoneItems(
+        searchedModel: String,
+        searchedKey: String,
+        heroSpec: DeviceSpecEntity?,
+        masterKey: String,
+        siblingModels: List<String>,
+        specByKey: Map<String, DeviceSpecEntity>,
+        twinKeySet: Set<String>,
+        gsmKeySet: Set<String>
+    ): List<MatchedPhoneItem> {
+        val items = ArrayList<MatchedPhoneItem>(siblingModels.size + 1)
+        val seenKeys = HashSet<String>()
+
+        // 1. Pinned searched model card first
+        if (searchedKey.isNotEmpty() && seenKeys.add(searchedKey)) {
+            items.add(
+                MatchedPhoneItem(
+                    modelKey = searchedKey,
+                    model = searchedModel,
+                    brand = heroSpec?.brand?.ifBlank { GsmArenaRepository.extractBrandFromModel(searchedModel) }
+                        ?: GsmArenaRepository.extractBrandFromModel(searchedModel),
+                    imageUrl = heroSpec?.imageUrl.orEmpty(),
+                    displayInches = heroSpec?.displayInches ?: 0.0,
+                    sourceTag = "Searched",
+                    isSearched = true,
+                    isMaster = searchedKey == masterKey
+                )
+            )
+        }
+
+        // 2. All verified compatible siblings with Room thumbnails attached
+        for (modelName in siblingModels) {
+            val cleanName = modelName.replace(Regex("""\s*\(Display Size Match[^)]*\)$""", RegexOption.IGNORE_CASE), "").trim()
+            val key = SmartQueryEngine.normalizeModelKeyForMatch(cleanName)
+            if (key.length < 2 || !seenKeys.add(key)) continue
+            val spec = specByKey[key] ?: gsmArenaRepository.findBestLocalSpec(cleanName, key)
+            val sourceTag = when {
+                key in twinKeySet && key in gsmKeySet -> "Verified + GSMArena"
+                key in gsmKeySet -> "GSMArena Match"
+                key in twinKeySet -> "Verified Twin"
+                else -> "Catalog Mold"
+            }
+            items.add(
+                MatchedPhoneItem(
+                    modelKey = key,
+                    model = spec?.model?.ifBlank { cleanName } ?: cleanName,
+                    brand = spec?.brand?.ifBlank { GsmArenaRepository.extractBrandFromModel(cleanName) }
+                        ?: GsmArenaRepository.extractBrandFromModel(cleanName),
+                    imageUrl = spec?.imageUrl.orEmpty(),
+                    displayInches = spec?.displayInches ?: (heroSpec?.displayInches ?: 0.0),
+                    sourceTag = sourceTag,
+                    isSearched = false,
+                    isMaster = key == masterKey
+                )
+            )
+        }
+        return items
+    }
+
+    private suspend fun buildFallbackMatchedItems(
+        searchedModel: String,
+        models: List<String>,
+        sourceTag: String
+    ): List<MatchedPhoneItem> {
+        val items = ArrayList<MatchedPhoneItem>(models.size + 1)
+        val seen = HashSet<String>()
+        val searchedKey = SmartQueryEngine.normalizeModelKeyForMatch(searchedModel)
+        if (searchedKey.isNotEmpty() && seen.add(searchedKey)) {
+            val local = gsmArenaRepository.findBestLocalSpec(searchedModel, searchedKey)
+            items.add(
+                MatchedPhoneItem(
+                    modelKey = searchedKey,
+                    model = searchedModel,
+                    brand = local?.brand ?: GsmArenaRepository.extractBrandFromModel(searchedModel),
+                    imageUrl = local?.imageUrl.orEmpty(),
+                    displayInches = local?.displayInches ?: 0.0,
+                    sourceTag = "Searched",
+                    isSearched = true,
+                    isMaster = true
+                )
+            )
+        }
+        for (raw in models) {
+            val clean = raw.replace(Regex("""\s*\(Display Size Match[^)]*\)$""", RegexOption.IGNORE_CASE), "").trim()
+            val key = SmartQueryEngine.normalizeModelKeyForMatch(clean)
+            if (key.length < 2 || !seen.add(key)) continue
+            val local = gsmArenaRepository.findBestLocalSpec(clean, key)
+            items.add(
+                MatchedPhoneItem(
+                    modelKey = key,
+                    model = local?.model?.ifBlank { clean } ?: clean,
+                    brand = local?.brand ?: GsmArenaRepository.extractBrandFromModel(clean),
+                    imageUrl = local?.imageUrl.orEmpty(),
+                    displayInches = local?.displayInches ?: 0.0,
+                    sourceTag = sourceTag,
+                    isSearched = false,
+                    isMaster = false
+                )
+            )
+        }
+        return items
     }
 
     private fun lookupVerifiedTwins(rawInput: String, normalized: NormalizedQueryResult): List<String> {

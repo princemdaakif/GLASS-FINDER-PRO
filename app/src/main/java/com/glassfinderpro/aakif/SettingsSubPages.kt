@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -606,6 +607,11 @@ fun PerformanceAndDataSettingsPage(
     val aiModelPref by themePreferences.aiModelPreference.collectAsStateWithLifecycle(initialValue = AiModelPreference.AUTO)
     val aiAutoFetchOnTab by themePreferences.aiAutoFetchOnTab.collectAsStateWithLifecycle(initialValue = true)
 
+    val settingsContext = LocalContext.current
+    val gsmArenaRepo = remember(settingsContext) { GsmArenaRepository.getInstance(settingsContext) }
+    val cachedSpecCount by gsmArenaRepo.observeCachedDeviceCount().collectAsStateWithLifecycle(initialValue = 0)
+    val specSyncProgress by gsmArenaRepo.syncProgress.collectAsStateWithLifecycle()
+
     var breakdown by remember { mutableStateOf(StorageBreakdown()) }
     fun reloadBreakdown() {
         coroutineScope.launch {
@@ -825,6 +831,75 @@ fun PerformanceAndDataSettingsPage(
                     }
                 }
             )
+        }
+
+        SettingsSectionCard(
+            title = "OFFLINE GSMArena SPEC PACK",
+            icon = Icons.Default.CloudDownload
+        ) {
+            Text(
+                text = "CACHED PHONES & SPECS: $cachedSpecCount MODELS",
+                style = NeoTextStyles.MonoSmall,
+                color = colors.accent
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = specSyncProgress.statusMessage,
+                style = NeoTextStyles.Subtitle,
+                color = colors.textSecondary
+            )
+
+            if (specSyncProgress.isRunning && specSyncProgress.total > 0) {
+                Spacer(modifier = Modifier.height(10.dp))
+                val fraction = (specSyncProgress.completed.toFloat() / specSyncProgress.total.toFloat())
+                    .coerceIn(0f, 1f)
+                LinearProgressIndicator(
+                    progress = { fraction },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(4.dp)),
+                    color = colors.accent,
+                    trackColor = colors.secondaryCard
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "${specSyncProgress.completed} / ${specSyncProgress.total} • ${(fraction * 100).toInt()}%",
+                    style = NeoTextStyles.MonoSmall.copy(fontSize = 10.5.sp),
+                    color = colors.textSecondary
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            if (specSyncProgress.isRunning) {
+                NeoSecondaryButton(
+                    text = "Stop Offline Pack Sync",
+                    leadingIcon = Icons.Default.Close,
+                    onClick = {
+                        gsmArenaRepo.cancelOfflineSpecSync()
+                        showSnackbar("Offline spec sync stopped")
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("stop_offline_spec_pack_button")
+                )
+            } else {
+                NeoPrimaryButton(
+                    text = "Download Offline GSMArena Spec Pack",
+                    leadingIcon = Icons.Default.CloudDownload,
+                    showChevron = true,
+                    onClick = {
+                        coroutineScope.launch {
+                            gsmArenaRepo.downloadOfflineSpecPack()
+                            reloadBreakdown()
+                            showSnackbar("Offline GSMArena spec & photo pack synced ✓")
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("download_offline_spec_pack_button")
+                )
+            }
         }
 
         SettingsSectionCard(

@@ -36,7 +36,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -75,10 +77,13 @@ class MainActivity : ComponentActivity() {
         val themePreferences by lazy { ThemePreferences(applicationContext) }
         val pinnedStorage by lazy { PinnedGlassStorage(applicationContext) }
         val database by lazy { AppDatabase.getDatabase(applicationContext) }
+        val gsmArenaRepository by lazy { GsmArenaRepository.getInstance(applicationContext) }
 
         setContent {
             val scope = rememberCoroutineScope()
             val haptic = LocalHapticFeedback.current
+            val focusManager = LocalFocusManager.current
+            val keyboardController = LocalSoftwareKeyboardController.current
 
             // Zero-flash synchronous initial theme/accent snapshot, kept synced with DataStore
             val initialUiConfig = remember { themePreferences.getInitialUiConfig() }
@@ -302,6 +307,20 @@ class MainActivity : ComponentActivity() {
                 var neMinuteSearchText by remember { mutableStateOf("") }
                 var debounceJob by remember { mutableStateOf<Job?>(null) }
 
+                // Live GSMArena + Offline Room Autocomplete Dropdown states
+                var autocompleteSuggestions by remember { mutableStateOf<List<AutocompletePhoneItem>>(emptyList()) }
+                var isLiveAutocompleteLoading by remember { mutableStateOf(false) }
+                var showAutocompleteDropdown by remember { mutableStateOf(false) }
+                var autocompleteJob by remember { mutableStateOf<Job?>(null) }
+
+                // Lazy deferred seeding of 250+ offline GSMArena smartphones after Frame 1
+                LaunchedEffect(Unit) {
+                    delay(450L)
+                    withContext(Dispatchers.IO) {
+                        gsmArenaRepository.ensureOfflineDbSeeded()
+                    }
+                }
+
                 // Google Lens Scanner States
                 var waitingForScan by remember { mutableStateOf(false) }
                 var waitingForScanTab by remember { mutableStateOf(0) }
@@ -373,10 +392,39 @@ class MainActivity : ComponentActivity() {
                 }
 
                 fun executeSearchForCurrentTab(query: String) {
+                    showAutocompleteDropdown = false
+                    autocompleteJob?.cancel()
+                    isLiveAutocompleteLoading = false
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
                     when (currentTab) {
                         0 -> executeMeiboSearch(query)
                         1 -> executeNEMinuteSearch(query)
                         else -> executeAiResponseSearch(query)
+                    }
+                }
+
+                fun handleAutocompleteSelected(item: AutocompletePhoneItem) {
+                    showAutocompleteDropdown = false
+                    autocompleteJob?.cancel()
+                    isLiveAutocompleteLoading = false
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
+
+                    val q = item.model.trim()
+                    if (q.isEmpty()) return
+                    meiboSearchText = q
+                    neMinuteSearchText = q
+                    meiboViewModel.searchWithQuery(q)
+                    neMinuteViewModel.searchWithQuery(q)
+                    aiResponseViewModel.searchWithAutocompleteItem(item)
+
+                    if (!noSearchHistory) {
+                        scope.launch(Dispatchers.IO) {
+                            try {
+                                database.searchDao().recordSearch(q)
+                            } catch (_: Exception) {}
+                        }
                     }
                 }
 
@@ -862,7 +910,12 @@ class MainActivity : ComponentActivity() {
                                                 neMinuteSearchText = newText
                                                 didYouMeanSuggestions = emptyList()
                                                 debounceJob?.cancel()
-                                                if (newText.trim().isEmpty()) {
+                                                autocompleteJob?.cancel()
+                                                val trimmed = newText.trim()
+                                                if (trimmed.isEmpty()) {
+                                                    showAutocompleteDropdown = false
+                                                    autocompleteSuggestions = emptyList()
+                                                    isLiveAutocompleteLoading = false
                                                     meiboViewModel.updateInputText("")
                                                     neMinuteViewModel.updateInputText("")
                                                     aiResponseViewModel.updateInputText("")
@@ -872,6 +925,40 @@ class MainActivity : ComponentActivity() {
                                                         delay(280)
                                                         meiboViewModel.updateInputText(newText)
                                                         neMinuteViewModel.updateInputText(newText)
+                                                    }
+                                                    if (trimmed.length >= 2) {
+                                                        autocompleteJob = scope.launch {
+                                                            delay(250L)
+                                                            // 1. Instant 0ms offline Room matches
+                                                            val localHits = gsmArenaRepository.searchLocalAutocomplete(trimmed, limit = 8)
+                                                            if (localHits.isNotEmpty()) {
+                                                                autocompleteSuggestions = localHits
+                                                                showAutocompleteDropdown = true
+                                                            }
+                                                            // 2. Parallel live GSMArena search when online
+                                                            if (isOnline) {
+                                                                isLiveAutocompleteLoading = true
+                                                                val liveHits = gsmArenaRepository.searchLiveAutocomplete(trimmed, limit = 6)
+                                                                isLiveAutocompleteLoading = false
+                                                                val merged = LinkedHashMap<String, AutocompletePhoneItem>()
+                                                                localHits.forEach { merged[it.modelKey] = it }
+                                                                liveHits.forEach { live ->
+                                                                    if (!merged.containsKey(live.modelKey)) {
+                                                                        merged[live.modelKey] = live
+                                                                    }
+                                                                }
+                                                                val combined = merged.values.take(8)
+                                                                autocompleteSuggestions = combined
+                                                                showAutocompleteDropdown = combined.isNotEmpty()
+                                                            } else {
+                                                                isLiveAutocompleteLoading = false
+                                                                showAutocompleteDropdown = localHits.isNotEmpty()
+                                                            }
+                                                        }
+                                                    } else {
+                                                        showAutocompleteDropdown = false
+                                                        autocompleteSuggestions = emptyList()
+                                                        isLiveAutocompleteLoading = false
                                                     }
                                                 }
                                             },
@@ -935,6 +1022,30 @@ class MainActivity : ComponentActivity() {
                                                 .fillMaxWidth()
                                                 .padding(horizontal = NeoDimens.ScreenPadding, vertical = 10.dp)
                                         )
+
+                                        AnimatedVisibility(
+                                            visible = showAutocompleteDropdown && (autocompleteSuggestions.isNotEmpty() || isLiveAutocompleteLoading),
+                                            enter = fadeIn(tween(140)) + expandVertically(tween(160)),
+                                            exit = fadeOut(tween(100)) + shrinkVertically(tween(120))
+                                        ) {
+                                            SearchAutocompleteDropdown(
+                                                suggestions = autocompleteSuggestions,
+                                                isLiveSearching = isLiveAutocompleteLoading,
+                                                onSelect = { selectedItem ->
+                                                    didYouMeanSuggestions = emptyList()
+                                                    handleAutocompleteSelected(selectedItem)
+                                                },
+                                                onDismiss = {
+                                                    showAutocompleteDropdown = false
+                                                    autocompleteJob?.cancel()
+                                                    isLiveAutocompleteLoading = false
+                                                },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = NeoDimens.ScreenPadding)
+                                                    .padding(bottom = 8.dp)
+                                            )
+                                        }
 
                                         val cycleLayoutMode = remember(appUiConfig.catalogLayoutMode) {
                                             {

@@ -28,7 +28,7 @@ class GlassFinderApp : Application(), ImageLoaderFactory {
             .diskCache {
                 DiskCache.Builder()
                     .directory(File(cacheDir, "image_cache"))
-                    .maxSizeBytes(50L * 1024L * 1024L)
+                    .maxSizeBytes(100L * 1024L * 1024L)
                     .build()
             }
             .okHttpClient {
