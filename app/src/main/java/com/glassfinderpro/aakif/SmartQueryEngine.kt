@@ -198,6 +198,21 @@ object SmartQueryEngine {
         }
     }
 
+    /**
+     * Returns a non-blocking snapshot of all known phone model names from built-in and loaded
+     * model_aliases.json groups for fast N-best voice hypothesis scoring.
+     */
+    fun getKnownAliasModelsSnapshot(): Set<String> {
+        val out = LinkedHashSet<String>()
+        for (group in builtInAliasGroups) {
+            out.addAll(group)
+        }
+        for (aliases in dynamicAliasMap.values) {
+            out.addAll(aliases)
+        }
+        return out
+    }
+
     fun normalizeAlphanumeric(input: String): String {
         if (input.isBlank()) return ""
         val sb = StringBuilder(input.length)

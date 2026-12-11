@@ -81,7 +81,7 @@ object AppUpdateManager {
 
         ### Zero-Bloat Smart Tools
         - **Model Code OCR Scanner (0 MB • ML Kit)**: Point your camera at printed hardware codes (e.g., **V2321**, **SM-A556E**, **2312DRA50I**, **CPH2591**, **RMX3890**, **A3106**) or pick a screenshot to resolve and search instantly.
-        - **My Device Auto-Lookup (0 MB • Instant)**: 1-tap automatic detection of your current phone model directly into the compatibility catalog.
+        - **Rambler Natural Voice Search**: Speak naturally in English or Hinglish — even self-correct mid-sentence — with live extracted model preview and N-best model matching.
         - **AI Magic Object Eraser (0 MB extra)**: Paint over dust, stickers, or unwanted objects offline using the existing **MI-GAN v2** model with Hold-to-Compare and seamless blending.
 
         ### Smart Multi-Fallback Search & Performance

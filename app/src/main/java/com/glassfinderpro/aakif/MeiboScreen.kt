@@ -265,7 +265,7 @@ fun MeiboScreen(
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.spacedBy(if (isCompactSpacing) 10.dp else NeoDimens.CardSpacing),
+                            verticalArrangement = Arrangement.spacedBy(if (isCompactSpacing) 10.dp else 14.dp),
                             contentPadding = PaddingValues(top = 4.dp, bottom = 120.dp)
                         ) {
                             searchResolution?.let { res ->

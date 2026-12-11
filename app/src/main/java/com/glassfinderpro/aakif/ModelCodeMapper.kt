@@ -158,7 +158,19 @@ object ModelCodeMapper {
     }
 
     /**
-     * Resolves a single hardware code (from OCR, manual input, or Build.MODEL) to a marketing name.
+     * Returns a non-blocking snapshot of known marketing model names loaded from assets/model_codes.json
+     * (or the fallback seed if assets have not been hydrated yet). Used for fast N-best voice scoring.
+     */
+    fun getKnownMarketingNamesSnapshot(): Set<String> {
+        return if (exactMap.isNotEmpty()) {
+            exactMap.values.toSet()
+        } else {
+            fallbackSeed.values.toSet()
+        }
+    }
+
+    /**
+     * Resolves a single hardware code (from OCR or manual input) to a marketing name.
      */
     suspend fun resolve(context: Context, rawCode: String): ModelCodeMatch? {
         ensureLoaded(context)

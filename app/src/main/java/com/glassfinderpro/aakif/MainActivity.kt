@@ -369,16 +369,26 @@ class MainActivity : ComponentActivity() {
                 val voiceSearchState = remember {
                     VoiceSearchState(
                         context = context,
-                        onFinalText = { spoken ->
+                        onFinalHypotheses = { hypotheses ->
                             val currentCatalog: Collection<String> = if (currentTab == 0) {
                                 (meiboViewModel.indexedModels + meiboViewModel.products.value.flatMap { it.mobiles } + listOf("V70Elite", "X300 Pro", "V40 Pro", "Reno 12", "GT 6", "S24 Ultra", "Note 13", "Y200", "F27 Pro")).toSet()
                             } else {
                                 (neMinuteViewModel.indexedDevices + neMinuteViewModel.items.value.flatMap { it.deviceGroups.flatMap { g -> g.devices } } + listOf("V70Elite", "X300 Pro", "V40 Pro", "Reno 12", "GT 6", "S24 Ultra", "Note 13", "Y200", "F27 Pro")).toSet()
                             }
 
-                            when (val matchResult = VoiceSearchHelper.fuzzyMatchModel(spoken, currentCatalog)) {
+                            val aliasModels = SmartQueryEngine.getKnownAliasModelsSnapshot()
+                            val codeModels = ModelCodeMapper.getKnownMarketingNamesSnapshot()
+
+                            when (
+                                val matchResult = VoiceSearchHelper.resolveBestHypothesis(
+                                    hypotheses = hypotheses,
+                                    catalogModels = currentCatalog,
+                                    aliasModels = aliasModels,
+                                    codeModels = codeModels
+                                )
+                            ) {
                                 is VoiceMatchResult.StrongMatch -> {
-                                    didYouMeanSuggestions = emptyList()
+                                    didYouMeanSuggestions = matchResult.alternatives
                                     executeSearchForCurrentTab(matchResult.matchedModel)
                                 }
                                 is VoiceMatchResult.CloseMatches -> {
@@ -386,7 +396,7 @@ class MainActivity : ComponentActivity() {
                                     executeSearchForCurrentTab(matchResult.bestModel)
                                 }
                                 is VoiceMatchResult.NoMatch -> {
-                                    didYouMeanSuggestions = emptyList()
+                                    didYouMeanSuggestions = matchResult.alternatives
                                     executeSearchForCurrentTab(matchResult.cleanedQuery)
                                 }
                             }
@@ -739,11 +749,11 @@ class MainActivity : ComponentActivity() {
                                                 }
                                             },
                                             voiceSearchEnabled = voiceSearchEnabled,
-                                            isListening = voiceSearchState.isListening,
-                                            partialVoiceText = voiceSearchState.partialText,
+                                            isListening = voiceSearchState.isOverlayVisible || voiceSearchState.isListening,
+                                            partialVoiceText = "",
                                             onVoiceClick = {
-                                                if (voiceSearchState.isListening) {
-                                                    voiceSearchState.stopListening()
+                                                if (voiceSearchState.isOverlayVisible || voiceSearchState.isListening) {
+                                                    voiceSearchState.cancelAndClose()
                                                 } else {
                                                     val hasPerm = ContextCompat.checkSelfPermission(
                                                         context,
@@ -966,18 +976,6 @@ class MainActivity : ComponentActivity() {
                                         ToolAction.OpenScanner -> {
                                             showCameraScanner = true
                                         }
-                                        ToolAction.RunMyDeviceLookup -> {
-                                            val lookupHandler = CoroutineExceptionHandler { _, _ -> }
-                                            scope.launch(lookupHandler) {
-                                                val info = MyDeviceLookupHelper.detectCurrentDevice(applicationContext)
-                                                showSettings = false
-                                                activeTool = null
-                                                executeSearchForCurrentTab(info.displayModel)
-                                                snackbarHostState.showSnackbar(
-                                                    "Detected: ${info.displayModel} (${info.rawModel})"
-                                                )
-                                            }
-                                        }
                                         ToolAction.OpenSettings -> {
                                             showSettings = true
                                         }
@@ -987,6 +985,15 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                                 onDismiss = { showToolsMenu = false }
+                            )
+                        }
+
+                        if (voiceSearchState.isOverlayVisible) {
+                            RamblerVoiceOverlay(
+                                voiceState = voiceSearchState,
+                                onDoneAndSearch = { voiceSearchState.submitCurrentPreview() },
+                                onRetry = { voiceSearchState.retryListening(scope) },
+                                onCancel = { voiceSearchState.cancelAndClose() }
                             )
                         }
 

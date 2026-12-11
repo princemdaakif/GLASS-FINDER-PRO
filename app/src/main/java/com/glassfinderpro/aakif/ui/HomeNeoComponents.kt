@@ -52,6 +52,8 @@ import com.glassfinderpro.aakif.ui.theme.NeoTextStyles
 import com.glassfinderpro.aakif.ui.theme.NeoTheme
 import com.glassfinderpro.aakif.ui.theme.performConfiguredHaptic
 
+private val PARENTHETICAL_NOTE_REGEX = Regex("""\s*(\([^)]+\))""")
+
 fun highlightModelText(
     text: String,
     query: String,
@@ -77,6 +79,73 @@ fun highlightModelText(
         }
     }
     return AnnotatedString(text)
+}
+
+/**
+ * Formats a smartphone compatibility model label with crisp visual hierarchy:
+ * - Main model name renders in full high-contrast primary ink & SemiBold/Bold weight
+ * - Parenthetical qualifiers like "(Ultrasonic Unlock)" or "(INDIA)" render slightly softer
+ *   and smaller so the core phone model pops immediately while notes wrap cleanly.
+ */
+fun formatCompatibleModelLabel(
+    text: String,
+    primaryColor: Color,
+    secondaryColor: Color,
+    isHighlighted: Boolean
+): AnnotatedString {
+    val trimmed = text.trim()
+    if (trimmed.isEmpty()) return AnnotatedString("")
+
+    val matches = PARENTHETICAL_NOTE_REGEX.findAll(trimmed).toList()
+    if (matches.isEmpty()) {
+        return buildAnnotatedString {
+            withStyle(
+                SpanStyle(
+                    color = primaryColor,
+                    fontWeight = if (isHighlighted) FontWeight.Bold else FontWeight.SemiBold
+                )
+            ) {
+                append(trimmed)
+            }
+        }
+    }
+
+    return buildAnnotatedString {
+        var cursor = 0
+        for (match in matches) {
+            if (match.range.first > cursor) {
+                withStyle(
+                    SpanStyle(
+                        color = primaryColor,
+                        fontWeight = if (isHighlighted) FontWeight.Bold else FontWeight.SemiBold
+                    )
+                ) {
+                    append(trimmed.substring(cursor, match.range.first))
+                }
+            }
+            append(" ")
+            withStyle(
+                SpanStyle(
+                    color = secondaryColor,
+                    fontWeight = FontWeight.Normal,
+                    fontSize = 12.5.sp
+                )
+            ) {
+                append(match.groupValues[1])
+            }
+            cursor = match.range.last + 1
+        }
+        if (cursor < trimmed.length) {
+            withStyle(
+                SpanStyle(
+                    color = primaryColor,
+                    fontWeight = if (isHighlighted) FontWeight.Bold else FontWeight.SemiBold
+                )
+            ) {
+                append(trimmed.substring(cursor))
+            }
+        }
+    }
 }
 
 /**
@@ -243,11 +312,11 @@ fun NeoDashedChip(
             performConfiguredHaptic(view, uiConfig.hapticStrength)
             onClick()
         },
-        modifier = modifier.defaultMinSize(minHeight = 36.dp),
+        modifier = modifier.defaultMinSize(minHeight = 38.dp),
         shape = shape,
         color = backgroundColor,
         contentColor = textColor,
-        border = BorderStroke(1.dp, borderColor.copy(alpha = 0.75f))
+        border = BorderStroke(1.dp, borderColor.copy(alpha = 0.8f))
     ) {
         Box(
             modifier = Modifier.padding(contentPadding),
@@ -255,10 +324,10 @@ fun NeoDashedChip(
         ) {
             Text(
                 text = label,
-                style = NeoTextStyles.MonoSmall.copy(
-                    fontSize = 11.5.sp,
-                    letterSpacing = 0.2.sp,
-                    fontWeight = FontWeight.Medium
+                style = NeoTextStyles.Button.copy(
+                    fontSize = 12.5.sp,
+                    letterSpacing = 0.15.sp,
+                    fontWeight = FontWeight.SemiBold
                 ),
                 color = textColor,
                 maxLines = 1,

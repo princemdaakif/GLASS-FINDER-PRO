@@ -17,7 +17,6 @@ import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Handyman
 import androidx.compose.material.icons.filled.HighQuality
-import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -78,7 +77,6 @@ enum class ToolCategory(val label: String) {
  */
 sealed class ToolAction {
     data object OpenScanner : ToolAction()
-    data object RunMyDeviceLookup : ToolAction()
     data object OpenSettings : ToolAction()
     data class OpenToolScreen(val toolId: AppToolId) : ToolAction()
 }
@@ -117,16 +115,6 @@ object AppToolsRegistry {
             action = ToolAction.OpenToolScreen(AppToolId.MODEL_CODE_OCR),
             model = null,
             staticStatus = "0 MB • ML KIT"
-        ),
-        ToolMenuItem(
-            id = "my_device_lookup",
-            title = "My Device Lookup",
-            subtitle = "Instant search for this phone",
-            icon = Icons.Default.PhoneAndroid,
-            category = ToolCategory.SEARCH,
-            action = ToolAction.RunMyDeviceLookup,
-            model = null,
-            staticStatus = "INSTANT"
         ),
         // On-Device Photo Lab
         ToolMenuItem(
