@@ -20,6 +20,9 @@ import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import java.io.File
@@ -36,7 +39,19 @@ private const val GSM_CARD_TAG = "GsmArenaModelCardRepo"
 private const val GSM_BASE = "https://www.gsmarena.com/"
 private const val GSM_CARD_TIMEOUT_SECONDS = 10L
 internal const val GSM_CARD_USER_AGENT =
-    "Mozilla/5.0 (Linux; Android 15; Pixel 9 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+@Immutable
+data class GsmArenaSpecRow(
+    val name: String,
+    val value: String
+)
+
+@Immutable
+data class GsmArenaSpecSection(
+    val category: String,
+    val rows: List<GsmArenaSpecRow>
+)
 
 @Immutable
 data class GsmArenaModelCardSpecs(
@@ -51,18 +66,22 @@ data class GsmArenaModelCardSpecs(
     val launchDate: String? = null,
     val chipset: String? = null,
     val memory: String? = null,
-    val battery: String? = null
+    val battery: String? = null,
+    val fullSpecs: List<GsmArenaSpecSection> = emptyList()
 ) {
-    fun hasAnySpecs(): Boolean = listOf(
+    fun hasSummarySpecs(): Boolean = listOf(
         screenSize,
-        dimensions,
         resolution,
-        displayType,
-        launchDate,
+        dimensions,
         chipset,
         memory,
-        battery
+        battery,
+        launchDate
     ).any { !it.isNullOrBlank() }
+
+    fun hasAnySpecs(): Boolean = hasSummarySpecs() ||
+        !displayType.isNullOrBlank() ||
+        fullSpecs.any { it.rows.isNotEmpty() }
 }
 
 @Immutable
@@ -78,17 +97,41 @@ data class GsmArenaModelCardState(
     val showViewOnGsmArenaButton: Boolean = false
 )
 
+internal data class GsmArenaPageFetchSnapshot(
+    val requestUrl: String,
+    val finalUrl: String,
+    val httpStatus: Int,
+    val pageTitle: String,
+    val isBlockedOrVerification: Boolean,
+    val bodyLength: Int,
+    val html: String,
+    val error: String? = null
+)
+
+internal data class GsmArenaLiveLookupReport(
+    val query: String,
+    val searchSnapshot: GsmArenaPageFetchSnapshot,
+    val wasDirectRedirect: Boolean,
+    val makerResults: List<Pair<String, String>>,
+    val matchedLink: Pair<String, String>?,
+    val deviceSnapshot: GsmArenaPageFetchSnapshot?,
+    val parsedPage: GsmArenaModelCardRepository.ParsedGsmArenaPage?
+)
+
 /**
- * Reads GSMArena web pages directly with OkHttp + Jsoup (no API keys, tokens, or paid services):
- * - Search: `https://www.gsmarena.com/results.php3?sQuickSearch=yes&sName={encoded}`
- * - Logs search URL, HTTP status, result names (`.makers li a`), and image URL (`.specs-photo-main img`).
- * - Exact matching handles compound brand prefixes (`CMF Phone 2 Pro` == `Nothing CMF Phone 2 Pro`,
- *   `Redmi Note 13` == `Xiaomi Redmi Note 13`, `POCO X6` == `Xiaomi POCO X6`, `iQOO Z7` == `vivo iQOO Z7`,
- *   `Galaxy S24` == `Samsung Galaxy S24`, `Moto G54` == `Motorola Moto G54`) while keeping variants
- *   (`V80`, `V80 FE`, `V80 Lite`) strictly separate.
- * - Passes the resolved photo URL to Coil (which sends `User-Agent` and `Referer` headers) instead of
- *   double-downloading, and never caches failed or blocked lookups.
- * - Never attempts to bypass GSMArena blocks (e.g. Cloudflare Turnstile); shows "View on GSMArena".
+ * Direct GSMArena photo & specs fetcher written in Kotlin with OkHttp + Jsoup (no PHP server,
+ * no API key, no AI):
+ * 1. Search: `https://www.gsmarena.com/res.php3?sSearch={url-encoded model}`.
+ *    If it redirects straight to a phone page, uses that page.
+ * 2. Otherwise reads results from `div.makers ul li a` and opens ONLY the result whose name
+ *    exactly matches the searched model (ignoring case, spaces, brand prefix, and 4G/5G;
+ *    never takes the first result; keeps T5 vs T5x separate).
+ * 3. Title: `h1`.
+ * 4. Photo: `div.specs-photo-main img` (rendered via Coil with User-Agent & Referer).
+ * 5. Specs: every `table` in `div#specs-list` (`th` category, `td.ttl` name, `td.nfo` value).
+ *
+ * Caches successful results on device (LruCache + Room). Never caches failures or blocks.
+ * Logs HTTP status and page title, and never attempts to bypass verification/block pages.
  */
 class GsmArenaModelCardRepository private constructor(context: Context) {
 
@@ -120,6 +163,8 @@ class GsmArenaModelCardRepository private constructor(context: Context) {
     private val client: OkHttpClient by lazy {
         NetworkHelper.sharedClient(appContext).newBuilder()
             .cookieJar(memoryCookieJar)
+            .followRedirects(true)
+            .followSslRedirects(true)
             .connectTimeout(GSM_CARD_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .readTimeout(GSM_CARD_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .writeTimeout(GSM_CARD_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -170,18 +215,17 @@ class GsmArenaModelCardRepository private constructor(context: Context) {
             return@withContext
         }
 
-        val queryKey = normalizeIgnoreCaseAndSpaces(cleanQuery)
+        val queryKey = normalizeIgnoreCaseAndSpaces(stripNetworkTags(cleanQuery))
         val canonicalKey = normalizeWithoutBrandPrefix(cleanQuery)
         val initialBrand = extractLeadingBrandDisplay(cleanQuery)
         val initialType = inferDeviceTypeLabel(cleanQuery, null)
 
         // 1. Check permanent device cache for previously SUCCEEDED lookups (never caches failures)
         val cachedFirst = findCachedExactMatch(cleanQuery, queryKey, canonicalKey)
-        if (cachedFirst != null && cachedFirst.hasAnySpecs()) {
+        if (cachedFirst != null && (cachedFirst.hasAnySpecs() || !cachedFirst.photoUrl.isNullOrBlank())) {
             val cachedPhotoUri = cachedFirst.photoUrl?.takeIf { it.isNotBlank() }
                 ?: existingLocalPhotoUri(cachedFirst.localImagePath, cachedFirst.deviceUrl)
-            Log.i(
-                GSM_CARD_TAG,
+            safeLogI(
                 "Cache hit for \"$cleanQuery\" -> model=\"${cachedFirst.modelName}\" photoUri=${cachedPhotoUri ?: "<none>"}"
             )
             onStateUpdate(
@@ -194,13 +238,13 @@ class GsmArenaModelCardRepository private constructor(context: Context) {
                     photoUri = cachedPhotoUri,
                     specs = cachedFirst.toSpecs(),
                     gsmArenaSearchUrl = searchPageUrl,
-                    showViewOnGsmArenaButton = false
+                    showViewOnGsmArenaButton = cachedPhotoUri.isNullOrBlank()
                 )
             )
             return@withContext
         }
 
-        // Emit skeleton state while fetching in background
+        // Emit subtle loading state while fetching in background (never blocks match list)
         onStateUpdate(
             GsmArenaModelCardState(
                 query = cleanQuery,
@@ -215,12 +259,12 @@ class GsmArenaModelCardRepository private constructor(context: Context) {
             )
         )
 
-        // 2. Execute GSMArena requests strictly one at a time, only when user searches
+        // 2. Execute GSMArena requests strictly one at a time
         singleRequestMutex.withLock {
             currentCoroutineContext().ensureActive()
 
             val cachedSecond = findCachedExactMatch(cleanQuery, queryKey, canonicalKey)
-            if (cachedSecond != null && cachedSecond.hasAnySpecs()) {
+            if (cachedSecond != null && (cachedSecond.hasAnySpecs() || !cachedSecond.photoUrl.isNullOrBlank())) {
                 val cachedPhotoUri = cachedSecond.photoUrl?.takeIf { it.isNotBlank() }
                     ?: existingLocalPhotoUri(cachedSecond.localImagePath, cachedSecond.deviceUrl)
                 onStateUpdate(
@@ -233,13 +277,13 @@ class GsmArenaModelCardRepository private constructor(context: Context) {
                         photoUri = cachedPhotoUri,
                         specs = cachedSecond.toSpecs(),
                         gsmArenaSearchUrl = searchPageUrl,
-                        showViewOnGsmArenaButton = false
+                        showViewOnGsmArenaButton = cachedPhotoUri.isNullOrBlank()
                     )
                 )
                 return@withLock
             }
 
-            Log.i(GSM_CARD_TAG, "Search URL: $searchPageUrl | query=\"$cleanQuery\"")
+            safeLogI("Search URL: $searchPageUrl | query=\"$cleanQuery\"")
             val searchOutcome = searchExactDeviceOnGsmArena(cleanQuery, searchPageUrl)
             currentCoroutineContext().ensureActive()
 
@@ -252,16 +296,15 @@ class GsmArenaModelCardRepository private constructor(context: Context) {
                     )
                 }
                 is SearchMatchOutcome.NotMatchedOrBlocked -> {
-                    Log.w(
-                        GSM_CARD_TAG,
+                    safeLogW(
                         "Lookup ended without match (NOT cached): blocked=${searchOutcome.blocked} reason=${searchOutcome.reason} url=$searchPageUrl"
                     )
                     null
                 }
             }
 
-            // Do NOT cache failed lookups (network error, block/Turnstile, or no exact match)
-            if (parsedPage == null || !parsedPage.specs.hasAnySpecs()) {
+            // Do NOT cache failed lookups (network error, verification/block page, or no exact match)
+            if (parsedPage == null || (!parsedPage.specs.hasAnySpecs() && parsedPage.photoUrl.isNullOrBlank())) {
                 onStateUpdate(
                     GsmArenaModelCardState(
                         query = cleanQuery,
@@ -279,9 +322,8 @@ class GsmArenaModelCardRepository private constructor(context: Context) {
             }
 
             val resolvedPhotoUrl = parsedPage.photoUrl?.takeIf { it.isNotBlank() }
-            Log.i(
-                GSM_CARD_TAG,
-                "Resolved GSMArena page: model=\"${parsedPage.modelName}\" deviceUrl=${parsedPage.deviceUrl} imageUrl=${resolvedPhotoUrl ?: "<none>"}"
+            safeLogI(
+                "Resolved GSMArena page: title=\"${parsedPage.modelName}\" deviceUrl=${parsedPage.deviceUrl} imageUrl=${resolvedPhotoUrl ?: "<none>"} specSections=${parsedPage.specs.fullSpecs.size}"
             )
 
             val resolvedCanonicalKey = normalizeWithoutBrandPrefix(
@@ -306,6 +348,7 @@ class GsmArenaModelCardRepository private constructor(context: Context) {
                 battery = parsedPage.specs.battery,
                 photoUrl = resolvedPhotoUrl,
                 localImagePath = null,
+                fullSpecsJson = serializeSpecSections(parsedPage.specs.fullSpecs),
                 fetchedAt = System.currentTimeMillis()
             )
             saveToPermanentCaches(entity)
@@ -320,7 +363,7 @@ class GsmArenaModelCardRepository private constructor(context: Context) {
                     photoUri = resolvedPhotoUrl,
                     specs = entity.toSpecs(),
                     gsmArenaSearchUrl = searchPageUrl,
-                    showViewOnGsmArenaButton = false
+                    showViewOnGsmArenaButton = resolvedPhotoUrl.isNullOrBlank()
                 )
             )
         }
@@ -340,7 +383,7 @@ class GsmArenaModelCardRepository private constructor(context: Context) {
             }
         }
         val dbHit = dao.findByQueryOrCanonicalKey(queryKey, canonicalKey) ?: return null
-        if (!dbHit.hasAnySpecs()) return null
+        if (!dbHit.hasAnySpecs() && dbHit.photoUrl.isNullOrBlank()) return null
         if (!isExactModelMatch(rawQuery, dbHit.modelName, dbHit.brand)) return null
         memoryCache.put(queryKey, dbHit)
         if (canonicalKey.isNotBlank()) memoryCache.put(canonicalKey, dbHit)
@@ -348,7 +391,7 @@ class GsmArenaModelCardRepository private constructor(context: Context) {
     }
 
     private suspend fun saveToPermanentCaches(entity: GsmArenaModelCardEntity) {
-        if (!entity.hasAnySpecs()) return
+        if (!entity.hasAnySpecs() && entity.photoUrl.isNullOrBlank()) return
         memoryCache.put(entity.queryKey, entity)
         if (entity.canonicalModelKey.isNotBlank()) {
             memoryCache.put(entity.canonicalModelKey, entity)
@@ -371,40 +414,42 @@ class GsmArenaModelCardRepository private constructor(context: Context) {
                 val (finalUrl, html) = fetched.data
                 val doc = Jsoup.parse(html, finalUrl.ifBlank { searchUrl })
 
-                // Handle direct redirect onto phone specification page
-                if (doc.selectFirst("h1.specs-phone-name-title, h1[data-spec=modelname]") != null) {
+                // Step 1: If res.php3?sSearch= redirected straight to a phone page, use that page
+                if (isPhoneSpecPageDocument(doc)) {
                     val parsed = parseDevicePageDocument(doc, finalUrl)
-                    Log.i(
-                        GSM_CARD_TAG,
-                        "Direct redirect device page: model=\"${parsed?.modelName}\" imageUrl=${parsed?.photoUrl ?: "<none>"}"
+                    safeLogI(
+                        "Direct redirect to phone page: title=\"${parsed?.modelName}\" url=$finalUrl imageUrl=${parsed?.photoUrl ?: "<none>"}"
                     )
                     return if (parsed != null && isExactModelMatch(userQuery, parsed.modelName, parsed.brand)) {
                         SearchMatchOutcome.DirectPage(parsed)
                     } else {
                         SearchMatchOutcome.NotMatchedOrBlocked(
                             blocked = false,
-                            reason = "Direct page '${parsed?.modelName}' did not exact-match '$userQuery'"
+                            reason = "Direct redirected page '${parsed?.modelName}' did not exact-match '$userQuery'"
                         )
                     }
                 }
 
-                val resultNames = extractResultNamesFromSearchDoc(doc)
-                Log.i(
-                    GSM_CARD_TAG,
-                    "Result names (.makers li a) [${resultNames.size}]: ${resultNames.take(15)}"
+                // Step 2: Otherwise read results from div.makers ul li a and open ONLY an exact match
+                val resultEntries = extractMakerLinksFromSearchDoc(doc)
+                safeLogI(
+                    "Search results (div.makers ul li a) [${resultEntries.size}]: ${resultEntries.take(15).map { it.second }}"
                 )
 
                 val match = selectExactLinkFromSearchDoc(userQuery, doc)
                 if (match != null) {
-                    Log.i(
-                        GSM_CARD_TAG,
-                        "Matched result for \"$userQuery\" -> name=\"${match.second}\" url=${match.first}"
+                    safeLogI(
+                        "Exact match selected for \"$userQuery\" -> name=\"${match.second}\" url=${match.first}"
                     )
                     SearchMatchOutcome.ResultLink(deviceUrl = match.first, modelName = match.second)
                 } else {
                     SearchMatchOutcome.NotMatchedOrBlocked(
                         blocked = false,
-                        reason = if (resultNames.isEmpty()) "0 .makers results returned" else "No exact model match in ${resultNames.size} results"
+                        reason = if (resultEntries.isEmpty()) {
+                            "0 div.makers ul li a results returned"
+                        } else {
+                            "No exact model match in ${resultEntries.size} results"
+                        }
                     )
                 }
             }
@@ -417,20 +462,19 @@ class GsmArenaModelCardRepository private constructor(context: Context) {
     ): ParsedGsmArenaPage? {
         return when (val fetched = executeHtmlGet(deviceUrl, referer = GSM_BASE)) {
             is FetchResult.Failed -> {
-                Log.w(GSM_CARD_TAG, "Device page fetch failed (${fetched.reason}) for $deviceUrl")
+                safeLogW("Device page fetch failed (${fetched.reason}) for $deviceUrl")
                 null
             }
             is FetchResult.Ok -> {
                 val (finalUrl, html) = fetched.data
                 val doc = Jsoup.parse(html, finalUrl.ifBlank { deviceUrl })
                 val parsed = parseDevicePageDocument(doc, finalUrl.ifBlank { deviceUrl })
-                Log.i(
-                    GSM_CARD_TAG,
-                    "Parsed device page \"$deviceUrl\" -> title=\"${parsed?.modelName}\" imageUrl=${parsed?.photoUrl ?: "<none>"}"
+                safeLogI(
+                    "Parsed device page \"$finalUrl\" -> h1=\"${parsed?.modelName}\" imageUrl=${parsed?.photoUrl ?: "<none>"} tables=${parsed?.specs?.fullSpecs?.size ?: 0}"
                 )
                 if (parsed == null) return null
                 if (!isExactModelMatch(userQuery, parsed.modelName, parsed.brand)) {
-                    Log.w(GSM_CARD_TAG, "Rejected non-exact GSMArena page '${parsed.modelName}' for '$userQuery'")
+                    safeLogW("Rejected non-exact GSMArena page '${parsed.modelName}' for '$userQuery'")
                     return null
                 }
                 parsed
@@ -442,61 +486,53 @@ class GsmArenaModelCardRepository private constructor(context: Context) {
         url: String,
         referer: String
     ): FetchResult<Pair<String, String>> {
-        val req = Request.Builder()
-            .url(url)
-            .header("User-Agent", GSM_CARD_USER_AGENT)
-            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-            .header("Accept-Language", "en-US,en;q=0.9")
-            .header("Referer", referer)
-            .build()
+        val req = buildGsmRequest(url, referer)
 
         return try {
             executeCancellable(req) { resp ->
                 val httpStatus = resp.code
                 val finalUrl = normalizeAbsoluteGsmUrl(resp.request.url.toString()).ifBlank { url }
-                if (httpStatus == 401 || httpStatus == 403 || httpStatus == 429 || httpStatus == 503) {
-                    Log.w(GSM_CARD_TAG, "HTTP $httpStatus (blocked/rate-limited) | url=$finalUrl")
+                val html = resp.body?.string().orEmpty()
+                val pageTitle = extractHtmlTitle(html)
+
+                safeLogI(
+                    "GSMArena HTTP $httpStatus | title=\"$pageTitle\" | finalUrl=$finalUrl | bytes=${html.length}"
+                )
+
+                val blockedByStatus = httpStatus == 401 || httpStatus == 403 || httpStatus == 429 || httpStatus == 503
+                val blockedByContent = isBlockedOrTurnstileHtml(html, pageTitle)
+
+                if (blockedByStatus || blockedByContent) {
+                    safeLogW(
+                        "GSMArena verification/block page detected (NOT bypassed): HTTP $httpStatus | title=\"$pageTitle\" | url=$finalUrl"
+                    )
                     return@executeCancellable FetchResult.Failed(
                         blockedOrRateLimited = true,
-                        reason = "HTTP $httpStatus blocked/rate-limited"
+                        reason = "Blocked/verification page (HTTP $httpStatus, title=\"$pageTitle\")"
                     )
                 }
+
                 if (!resp.isSuccessful) {
-                    Log.w(GSM_CARD_TAG, "HTTP $httpStatus (unsuccessful) | url=$finalUrl")
+                    safeLogW("GSMArena HTTP $httpStatus (unsuccessful) | title=\"$pageTitle\" | url=$finalUrl")
                     return@executeCancellable FetchResult.Failed(
                         blockedOrRateLimited = false,
-                        reason = "HTTP $httpStatus"
+                        reason = "HTTP $httpStatus (title=\"$pageTitle\")"
                     )
                 }
-                val html = resp.body?.string().orEmpty()
-                val pageTitle = Regex("""<title[^>]*>(.*?)</title>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-                    .find(html)?.groupValues?.getOrNull(1)?.replace(Regex("""\s+"""), " ")?.trim().orEmpty()
-                Log.i(
-                    GSM_CARD_TAG,
-                    "HTTP $httpStatus | finalUrl=$finalUrl | bytes=${html.length} | title=\"$pageTitle\""
-                )
+
                 if (html.isBlank()) {
                     return@executeCancellable FetchResult.Failed(
                         blockedOrRateLimited = false,
                         reason = "Empty HTML body (HTTP $httpStatus)"
                     )
                 }
-                if (isBlockedOrTurnstileHtml(html)) {
-                    Log.w(
-                        GSM_CARD_TAG,
-                        "Blocked by GSMArena anti-bot / Cloudflare Turnstile check (title=\"$pageTitle\", HTTP $httpStatus) on $finalUrl"
-                    )
-                    return@executeCancellable FetchResult.Failed(
-                        blockedOrRateLimited = true,
-                        reason = "Turnstile check / Cloudflare anti-bot challenge ($pageTitle)"
-                    )
-                }
+
                 FetchResult.Ok(finalUrl to html)
             }
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            Log.w(GSM_CARD_TAG, "HTTP error on $url: ${t.javaClass.simpleName}: ${t.message}")
+            safeLogW("HTTP error on $url: ${t.javaClass.simpleName}: ${t.message}")
             FetchResult.Failed(
                 blockedOrRateLimited = false,
                 reason = t.message ?: "Network error"
@@ -565,7 +601,8 @@ class GsmArenaModelCardRepository private constructor(context: Context) {
         launchDate = launchDate,
         chipset = chipset,
         memory = memory,
-        battery = battery
+        battery = battery,
+        fullSpecs = deserializeSpecSections(fullSpecsJson)
     )
 
     companion object {
@@ -580,6 +617,14 @@ class GsmArenaModelCardRepository private constructor(context: Context) {
 
         private val BR_TAG_REGEX = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
         private val MULTI_SPACE_REGEX = Regex("""\s+""")
+        private val TITLE_TAG_REGEX = Regex(
+            """<title[^>]*>(.*?)</title>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
+        private val NETWORK_TAG_REGEX = Regex(
+            """(?i)(?:^|[\s\-/(])(?:4g\s*/\s*5g|5g\s*/\s*4g|5g|4g)(?=$|[\s\-/)])"""
+        )
+        private val EMPTY_PARENS_REGEX = Regex("""\(\s*\)""")
         private val NON_DEVICE_HREF_REGEX = Regex(
             """(?i)(news|reviews|makers|search|glossary|compare|contact|privacy|terms|tipus|deals|coverage|network-bands|rumored|piccmp|vidcmp|battery-test)"""
         )
@@ -588,9 +633,42 @@ class GsmArenaModelCardRepository private constructor(context: Context) {
             """(?i)\b(ipad|tablet|matepad|mediapad|surface|pad\s+[a-z0-9]|pad$|tab\s+[a-z0-9]|tab$)\b"""
         )
 
+        private fun safeLogI(message: String) {
+            try {
+                Log.i(GSM_CARD_TAG, message)
+            } catch (_: Throwable) {
+                // Unit test JVM without Android Log mock
+            }
+        }
+
+        private fun safeLogW(message: String) {
+            try {
+                Log.w(GSM_CARD_TAG, message)
+            } catch (_: Throwable) {
+                // Unit test JVM without Android Log mock
+            }
+        }
+
         fun buildSearchPageUrl(query: String): String {
             val encoded = URLEncoder.encode(query.trim(), "UTF-8")
-            return "${GSM_BASE}results.php3?sQuickSearch=yes&sName=$encoded"
+            return "${GSM_BASE}res.php3?sSearch=$encoded"
+        }
+
+        private fun buildGsmRequest(url: String, referer: String): Request = Request.Builder()
+            .url(url)
+            .header("User-Agent", GSM_CARD_USER_AGENT)
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .header("Referer", referer)
+            .build()
+
+        internal fun stripNetworkTags(value: String): String {
+            val normalizedOnePlus = value.replace(Regex("""(?i)(?:^|\s)1\+(?=\s|$)"""), " OnePlus ")
+            return normalizedOnePlus
+                .replace(NETWORK_TAG_REGEX, " ")
+                .replace(EMPTY_PARENS_REGEX, " ")
+                .replace(MULTI_SPACE_REGEX, " ")
+                .trim()
         }
 
         fun normalizeIgnoreCaseAndSpaces(value: String): String =
@@ -600,65 +678,66 @@ class GsmArenaModelCardRepository private constructor(context: Context) {
             value: String,
             explicitBrand: String? = null
         ): Pair<String?, String> {
-            val id = BrandNormalization.parseIdentity(value, explicitBrand)
+            val id = BrandNormalization.parseIdentity(stripNetworkTags(value), explicitBrand)
             return id.brand to id.strippedCompact
         }
 
         fun normalizeWithoutBrandPrefix(value: String, explicitBrand: String? = null): String =
-            BrandNormalization.parseIdentity(value, explicitBrand).strippedCompact
+            BrandNormalization.parseIdentity(stripNetworkTags(value), explicitBrand).strippedCompact
 
         fun extractLeadingBrandDisplay(value: String): String =
-            BrandNormalization.formatBrandDisplay(BrandNormalization.parseIdentity(value))
+            BrandNormalization.formatBrandDisplay(BrandNormalization.parseIdentity(stripNetworkTags(value)))
 
         /**
-         * Strict exact model matching after ignoring case, spaces, and brand/compound-brand prefixes
-         * (e.g. `CMF Phone 2 Pro` == `Nothing CMF Phone 2 Pro`, `Redmi Note 13` == `Xiaomi Redmi Note 13`),
-         * while keeping variants (`V80`, `V80 FE`, `V80 Lite`) strictly separate.
+         * Strict exact model matching ignoring case, spaces, brand/compound-brand prefixes,
+         * and 4G/5G tags (e.g. `Vivo T5` == `vivo T5 5G`, `CMF Phone 2 Pro` == `Nothing CMF Phone 2 Pro`,
+         * `Galaxy S24` == `Samsung Galaxy S24 5G`), while strictly separating variants
+         * (`T5` != `T5x`, `V80` != `V80 FE`, `V80` != `V80 Lite`) and conflicting brands.
          */
         fun isExactModelMatch(
             userQuery: String,
             candidateName: String,
             candidateBrand: String? = null
         ): Boolean {
-            val qId = BrandNormalization.parseIdentity(userQuery)
-            val cId = BrandNormalization.parseIdentity(candidateName, candidateBrand)
+            val qId = BrandNormalization.parseIdentity(stripNetworkTags(userQuery))
+            val cId = BrandNormalization.parseIdentity(stripNetworkTags(candidateName), candidateBrand)
             return BrandNormalization.isExactMatch(qId, cId)
         }
 
-        internal fun isBlockedOrTurnstileHtml(html: String): Boolean {
+        internal fun extractHtmlTitle(html: String): String {
+            if (html.isBlank()) return ""
+            val raw = TITLE_TAG_REGEX.find(html)?.groupValues?.getOrNull(1).orEmpty()
+            return Jsoup.parse(raw).text().replace(MULTI_SPACE_REGEX, " ").trim()
+        }
+
+        internal fun isBlockedOrTurnstileHtml(html: String, pageTitle: String = extractHtmlTitle(html)): Boolean {
             val lower = html.lowercase(Locale.ROOT)
-            return lower.contains("turnstile check") ||
+            val titleLower = pageTitle.lowercase(Locale.ROOT)
+            return titleLower.contains("turnstile") ||
+                titleLower.contains("just a moment") ||
+                titleLower.contains("attention required") ||
+                titleLower.contains("access denied") ||
+                titleLower.contains("too many requests") ||
+                titleLower.contains("verify") ||
+                titleLower.contains("captcha") ||
+                lower.contains("turnstile check") ||
                 lower.contains("challenges.cloudflare.com") ||
                 lower.contains("cf-turnstile") ||
                 lower.contains("<title>just a moment") ||
-                lower.contains("too many requests") ||
+                lower.contains("verify you are human") ||
                 lower.contains("you are being rate limited")
         }
 
-        internal fun extractResultNamesFromSearchDoc(doc: Document): List<String> {
-            val anchors = doc.select(".makers li a, .makers a")
-            val names = ArrayList<String>(anchors.size)
-            for (a in anchors) {
-                val labelEl = a.selectFirst("strong span")
-                    ?: a.selectFirst("span")
-                    ?: a.selectFirst("strong")
-                    ?: a
-                val normalizedName = Jsoup.parse(labelEl.html().replace(BR_TAG_REGEX, " "))
-                    .text()
-                    .replace(MULTI_SPACE_REGEX, " ")
-                    .trim()
-                if (normalizedName.isNotEmpty()) {
-                    names.add(normalizedName)
-                }
-            }
-            return names
+        internal fun isPhoneSpecPageDocument(doc: Document): Boolean {
+            if (doc.selectFirst("div.makers ul li a") != null) return false
+            return doc.selectFirst("div#specs-list") != null ||
+                doc.selectFirst("div.specs-photo-main") != null ||
+                doc.selectFirst("h1.specs-phone-name-title") != null
         }
 
-        internal fun selectExactLinkFromSearchDoc(
-            userQuery: String,
-            doc: Document
-        ): Pair<String, String>? {
-            val anchors = doc.select(".makers li a, .makers a")
+        internal fun extractMakerLinksFromSearchDoc(doc: Document): List<Pair<String, String>> {
+            val anchors = doc.select("div.makers ul li a")
+            val out = ArrayList<Pair<String, String>>(anchors.size)
             for (a in anchors) {
                 val rawHref = a.attr("href").trim()
                 if (rawHref.isBlank() || rawHref.startsWith("#") || !rawHref.contains(".php")) continue
@@ -674,24 +753,114 @@ class GsmArenaModelCardRepository private constructor(context: Context) {
                     .trim()
                 if (normalizedName.length < 2) continue
 
-                if (isExactModelMatch(userQuery, normalizedName)) {
-                    val fullUrl = normalizeAbsoluteGsmUrl(
-                        a.absUrl("href").ifBlank { rawHref }
-                    )
-                    if (fullUrl.isNotBlank()) {
-                        return fullUrl to normalizedName
-                    }
+                val fullUrl = normalizeAbsoluteGsmUrl(
+                    a.absUrl("href").ifBlank { rawHref }
+                )
+                if (fullUrl.isNotBlank()) {
+                    out.add(fullUrl to normalizedName)
+                }
+            }
+            return out
+        }
+
+        internal fun extractResultNamesFromSearchDoc(doc: Document): List<String> =
+            extractMakerLinksFromSearchDoc(doc).map { it.second }
+
+        /**
+         * Reads results from `div.makers ul li a` and returns ONLY the result whose name
+         * exactly matches [userQuery] (ignoring case, spaces, brand prefix, and 4G/5G).
+         * Never falls back to the first result.
+         */
+        internal fun selectExactLinkFromSearchDoc(
+            userQuery: String,
+            doc: Document
+        ): Pair<String, String>? {
+            val entries = extractMakerLinksFromSearchDoc(doc)
+            for ((url, name) in entries) {
+                if (isExactModelMatch(userQuery, name)) {
+                    return url to name
                 }
             }
             return null
+        }
+
+        /**
+         * Parses every `table` in `div#specs-list`:
+         * - Category: `th`
+         * - Spec name: `td.ttl`
+         * - Spec value: `td.nfo`
+         */
+        internal fun parseFullSpecsFromSpecsList(doc: Document): List<GsmArenaSpecSection> {
+            val tables = doc.select("div#specs-list table")
+            if (tables.isEmpty()) return emptyList()
+
+            val sections = ArrayList<GsmArenaSpecSection>(tables.size)
+            for (table in tables) {
+                val category = table.selectFirst("th")
+                    ?.text()
+                    ?.replace('\u00A0', ' ')
+                    ?.replace(MULTI_SPACE_REGEX, " ")
+                    ?.trim()
+                    .orEmpty()
+                    .ifBlank { "General" }
+
+                val rows = ArrayList<GsmArenaSpecRow>()
+                for (tr in table.select("tr")) {
+                    val rawName = tr.selectFirst("td.ttl")
+                        ?.text()
+                        ?.replace('\u00A0', ' ')
+                        ?.replace(MULTI_SPACE_REGEX, " ")
+                        ?.trim()
+                        .orEmpty()
+                    val rawValue = tr.selectFirst("td.nfo")
+                        ?.text()
+                        ?.replace('\u00A0', ' ')
+                        ?.replace(MULTI_SPACE_REGEX, " ")
+                        ?.trim()
+                        .orEmpty()
+
+                    val cleanedValue = cleanSpecText(rawValue) ?: continue
+                    if (rawName.isNotEmpty()) {
+                        rows.add(GsmArenaSpecRow(name = rawName, value = cleanedValue))
+                    } else if (rows.isNotEmpty()) {
+                        // Continuation row (GSMArena uses &nbsp; in td.ttl for multi-line values)
+                        val prev = rows.removeAt(rows.lastIndex)
+                        rows.add(prev.copy(value = "${prev.value}\n$cleanedValue"))
+                    }
+                }
+                if (rows.isNotEmpty()) {
+                    sections.add(GsmArenaSpecSection(category = category, rows = rows))
+                }
+            }
+            return sections
+        }
+
+        private fun findTableSpec(
+            sections: List<GsmArenaSpecSection>,
+            categoryKeyword: String,
+            rowNameKeyword: String
+        ): String? {
+            val section = sections.firstOrNull {
+                it.category.equals(categoryKeyword, ignoreCase = true) ||
+                    it.category.contains(categoryKeyword, ignoreCase = true)
+            } ?: return null
+            val row = section.rows.firstOrNull {
+                it.name.equals(rowNameKeyword, ignoreCase = true) ||
+                    it.name.contains(rowNameKeyword, ignoreCase = true)
+            } ?: return null
+            return cleanSpecText(row.value.substringBefore('\n'))
         }
 
         internal fun parseDevicePageDocument(
             doc: Document,
             deviceUrl: String
         ): ParsedGsmArenaPage? {
-            val title = doc.selectFirst("h1.specs-phone-name-title, h1[data-spec=modelname]")
-                ?.text()
+            // Step 3: Title from h1
+            val title = (
+                doc.selectFirst("h1.specs-phone-name-title")
+                    ?: doc.selectFirst("h1[data-spec=modelname]")
+                    ?: doc.selectFirst("h1")
+                )?.text()
                 ?.replace(MULTI_SPACE_REGEX, " ")
                 ?.trim()
                 ?.takeIf { it.isNotBlank() }
@@ -702,8 +871,9 @@ class GsmArenaModelCardRepository private constructor(context: Context) {
             }
             val deviceType = inferDeviceTypeLabel(title, brand)
 
-            val imgEl = doc.selectFirst(".specs-photo-main img")
-                ?: doc.selectFirst(".specs-photo-main a img")
+            // Step 4: Photo from div.specs-photo-main img
+            val imgEl = doc.selectFirst("div.specs-photo-main img")
+                ?: doc.selectFirst("div.specs-photo-main a img")
             val rawPhoto = listOfNotNull(
                 imgEl?.absUrl("src")?.trim(),
                 imgEl?.attr("src")?.trim(),
@@ -714,24 +884,41 @@ class GsmArenaModelCardRepository private constructor(context: Context) {
             ).firstOrNull { it.isNotBlank() && !it.startsWith("data:", ignoreCase = true) }.orEmpty()
             val photoUrl = normalizeAbsoluteGsmUrl(rawPhoto).takeIf { it.isNotBlank() }
 
-            val rawScreenSize = cleanSpecText(doc.selectFirst("[data-spec=displaysize]")?.text())
+            // Step 5: Every table in div#specs-list (th category, td.ttl name, td.nfo value)
+            val fullSpecs = parseFullSpecsFromSpecsList(doc)
+
+            val rawScreenSize = findTableSpec(fullSpecs, "Display", "Size")
+                ?: cleanSpecText(doc.selectFirst("[data-spec=displaysize]")?.text())
             val screenSize = formatConciseScreenSize(rawScreenSize)
 
-            val rawDimensions = cleanSpecText(doc.selectFirst("[data-spec=dimensions]")?.text())
+            val rawDimensions = findTableSpec(fullSpecs, "Body", "Dimensions")
+                ?: cleanSpecText(doc.selectFirst("[data-spec=dimensions]")?.text())
             val dimensions = formatConciseDimensions(rawDimensions)
 
-            val resolution = cleanSpecText(doc.selectFirst("[data-spec=displayresolution]")?.text())
-            val displayType = cleanSpecText(doc.selectFirst("[data-spec=displaytype]")?.text())
+            val resolution = findTableSpec(fullSpecs, "Display", "Resolution")
+                ?: cleanSpecText(doc.selectFirst("[data-spec=displayresolution]")?.text())
+
+            val displayType = findTableSpec(fullSpecs, "Display", "Type")
+                ?: cleanSpecText(doc.selectFirst("[data-spec=displaytype]")?.text())
+
             val launchDate = extractLaunchDate(
-                statusText = cleanSpecText(doc.selectFirst("[data-spec=status]")?.text()),
+                statusText = findTableSpec(fullSpecs, "Launch", "Status")
+                    ?: cleanSpecText(doc.selectFirst("[data-spec=status]")?.text()),
                 releasedHlText = cleanSpecText(doc.selectFirst("[data-spec=released-hl]")?.text()),
-                announcedText = cleanSpecText(doc.selectFirst("[data-spec=year]")?.text())
+                announcedText = findTableSpec(fullSpecs, "Launch", "Announced")
+                    ?: cleanSpecText(doc.selectFirst("[data-spec=year]")?.text())
             )
-            val chipset = cleanSpecText(doc.selectFirst("[data-spec=chipset]")?.text())
-            val memory = cleanSpecText(doc.selectFirst("[data-spec=internalmemory]")?.text())
-            val battery = cleanSpecText(
-                doc.selectFirst("[data-spec=batdescription1], [data-spec=batdescription], [data-spec=batsize-hl]")?.text()
-            )
+
+            val chipset = findTableSpec(fullSpecs, "Platform", "Chipset")
+                ?: cleanSpecText(doc.selectFirst("[data-spec=chipset]")?.text())
+
+            val memory = findTableSpec(fullSpecs, "Memory", "Internal")
+                ?: cleanSpecText(doc.selectFirst("[data-spec=internalmemory]")?.text())
+
+            val battery = findTableSpec(fullSpecs, "Battery", "Type")
+                ?: cleanSpecText(
+                    doc.selectFirst("[data-spec=batdescription1], [data-spec=batdescription], [data-spec=batsize-hl]")?.text()
+                )
 
             val specs = GsmArenaModelCardSpecs(
                 deviceUrl = deviceUrl,
@@ -745,7 +932,8 @@ class GsmArenaModelCardRepository private constructor(context: Context) {
                 launchDate = launchDate,
                 chipset = chipset,
                 memory = memory,
-                battery = battery
+                battery = battery,
+                fullSpecs = fullSpecs
             )
 
             return ParsedGsmArenaPage(
@@ -758,8 +946,147 @@ class GsmArenaModelCardRepository private constructor(context: Context) {
             )
         }
 
+        private val specSectionsAdapter by lazy {
+            val moshi = Moshi.Builder()
+                .add(KotlinJsonAdapterFactory())
+                .build()
+            val listType = Types.newParameterizedType(List::class.java, GsmArenaSpecSection::class.java)
+            moshi.adapter<List<GsmArenaSpecSection>>(listType)
+        }
+
+        internal fun serializeSpecSections(sections: List<GsmArenaSpecSection>): String {
+            if (sections.isEmpty()) return "[]"
+            return try {
+                specSectionsAdapter.toJson(sections) ?: "[]"
+            } catch (_: Throwable) {
+                "[]"
+            }
+        }
+
+        internal fun deserializeSpecSections(rawJson: String?): List<GsmArenaSpecSection> {
+            if (rawJson.isNullOrBlank() || rawJson == "[]") return emptyList()
+            return try {
+                specSectionsAdapter.fromJson(rawJson)
+                    ?.filter { it.rows.isNotEmpty() }
+                    .orEmpty()
+            } catch (_: Throwable) {
+                emptyList()
+            }
+        }
+
+        /**
+         * Pure JVM/OkHttp+Jsoup execution of the exact 5-step lookup pipeline for live diagnostics
+         * and unit test verification (never bypasses verification/block pages).
+         */
+        internal fun runLiveLookup(
+            query: String,
+            httpClient: OkHttpClient = OkHttpClient.Builder()
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .connectTimeout(GSM_CARD_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .readTimeout(GSM_CARD_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .build()
+        ): GsmArenaLiveLookupReport {
+            val searchUrl = buildSearchPageUrl(query)
+            val searchSnap = fetchSnapshotSync(httpClient, searchUrl, referer = GSM_BASE)
+            if (searchSnap.error != null || searchSnap.isBlockedOrVerification || searchSnap.httpStatus !in 200..299) {
+                return GsmArenaLiveLookupReport(
+                    query = query,
+                    searchSnapshot = searchSnap,
+                    wasDirectRedirect = false,
+                    makerResults = emptyList(),
+                    matchedLink = null,
+                    deviceSnapshot = null,
+                    parsedPage = null
+                )
+            }
+
+            val searchDoc = Jsoup.parse(searchSnap.html, searchSnap.finalUrl.ifBlank { searchUrl })
+            if (isPhoneSpecPageDocument(searchDoc)) {
+                val parsed = parseDevicePageDocument(searchDoc, searchSnap.finalUrl)
+                return GsmArenaLiveLookupReport(
+                    query = query,
+                    searchSnapshot = searchSnap,
+                    wasDirectRedirect = true,
+                    makerResults = emptyList(),
+                    matchedLink = null,
+                    deviceSnapshot = null,
+                    parsedPage = parsed
+                )
+            }
+
+            val makers = extractMakerLinksFromSearchDoc(searchDoc)
+            val matched = selectExactLinkFromSearchDoc(query, searchDoc)
+            if (matched == null) {
+                return GsmArenaLiveLookupReport(
+                    query = query,
+                    searchSnapshot = searchSnap,
+                    wasDirectRedirect = false,
+                    makerResults = makers,
+                    matchedLink = null,
+                    deviceSnapshot = null,
+                    parsedPage = null
+                )
+            }
+
+            val deviceSnap = fetchSnapshotSync(httpClient, matched.first, referer = searchSnap.finalUrl.ifBlank { GSM_BASE })
+            val parsed = if (deviceSnap.error == null && !deviceSnap.isBlockedOrVerification && deviceSnap.httpStatus in 200..299) {
+                val deviceDoc = Jsoup.parse(deviceSnap.html, deviceSnap.finalUrl.ifBlank { matched.first })
+                parseDevicePageDocument(deviceDoc, deviceSnap.finalUrl.ifBlank { matched.first })
+            } else {
+                null
+            }
+
+            return GsmArenaLiveLookupReport(
+                query = query,
+                searchSnapshot = searchSnap,
+                wasDirectRedirect = false,
+                makerResults = makers,
+                matchedLink = matched,
+                deviceSnapshot = deviceSnap,
+                parsedPage = parsed
+            )
+        }
+
+        private fun fetchSnapshotSync(
+            httpClient: OkHttpClient,
+            url: String,
+            referer: String
+        ): GsmArenaPageFetchSnapshot {
+            return try {
+                val req = buildGsmRequest(url, referer)
+                httpClient.newCall(req).execute().use { resp ->
+                    val status = resp.code
+                    val finalUrl = normalizeAbsoluteGsmUrl(resp.request.url.toString()).ifBlank { url }
+                    val html = resp.body?.string().orEmpty()
+                    val title = extractHtmlTitle(html)
+                    val blocked = status in setOf(401, 403, 429, 503) || isBlockedOrTurnstileHtml(html, title)
+                    GsmArenaPageFetchSnapshot(
+                        requestUrl = url,
+                        finalUrl = finalUrl,
+                        httpStatus = status,
+                        pageTitle = title,
+                        isBlockedOrVerification = blocked,
+                        bodyLength = html.length,
+                        html = html
+                    )
+                }
+            } catch (t: Throwable) {
+                GsmArenaPageFetchSnapshot(
+                    requestUrl = url,
+                    finalUrl = url,
+                    httpStatus = -1,
+                    pageTitle = "",
+                    isBlockedOrVerification = false,
+                    bodyLength = 0,
+                    html = "",
+                    error = "${t.javaClass.simpleName}: ${t.message}"
+                )
+            }
+        }
+
         private fun cleanSpecText(raw: String?): String? {
-            val cleaned = raw?.replace(MULTI_SPACE_REGEX, " ")?.trim().orEmpty()
+            val cleaned = raw?.replace('\u00A0', ' ')?.replace(MULTI_SPACE_REGEX, " ")?.trim().orEmpty()
             if (cleaned.isEmpty() ||
                 cleaned == "-" ||
                 cleaned == "—" ||

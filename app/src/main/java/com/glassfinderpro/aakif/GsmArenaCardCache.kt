@@ -35,6 +35,7 @@ data class GsmArenaModelCardEntity(
     val battery: String? = null,
     val photoUrl: String? = null,
     val localImagePath: String? = null,
+    val fullSpecsJson: String? = null,
     val fetchedAt: Long = System.currentTimeMillis()
 ) {
     fun hasAnySpecs(): Boolean = listOf(
@@ -46,7 +47,7 @@ data class GsmArenaModelCardEntity(
         chipset,
         memory,
         battery
-    ).any { !it.isNullOrBlank() }
+    ).any { !it.isNullOrBlank() } || (!fullSpecsJson.isNullOrBlank() && fullSpecsJson != "[]")
 }
 
 @Dao

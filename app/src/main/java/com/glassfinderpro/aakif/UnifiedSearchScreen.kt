@@ -4,8 +4,11 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -44,6 +47,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.ImageSearch
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Refresh
@@ -69,7 +73,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -80,6 +86,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.SubcomposeAsyncImage
+import coil.request.CachePolicy
+import coil.request.ImageRequest
 import com.glassfinderpro.aakif.ui.NeoCard
 import com.glassfinderpro.aakif.ui.NeoDivider
 import com.glassfinderpro.aakif.ui.NeoHomeReadyCard
@@ -432,6 +441,10 @@ fun UnifiedSearchScreen(
                                 cardState = uiState.gsmArenaCardState,
                                 fallbackTitle = uiState.activeQuery,
                                 cardRadius = cardRadius,
+                                onPhotoClick = { photoUrl, title, subtitle ->
+                                    performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                    onOpenImage(photoUrl, title, subtitle)
+                                },
                                 onViewPhotoClick = { modelName ->
                                     performConfiguredHaptic(view, uiConfig.hapticStrength)
                                     val url = buildGoogleImagesSearchUrl(modelName)
@@ -1245,8 +1258,11 @@ private fun AiResponseLoadingCard(
 
 /**
  * Top Model Card:
- * - Left: Tappable "View photo" box opening Google Images (`tbm=isch`) in an in-app browser tab.
- * - Right: Model Name + Brand Badge + Smartphone/Tablet label.
+ * - Left: Phone photo loaded via Coil (tap to zoom in ImageLightboxDialog).
+ *   When photo/specs fail to load, keeps the tappable "View photo" button (Google Images in-app tab).
+ * - Right: Model Name (h1) + Brand Badge + Smartphone/Tablet label.
+ * - Below: Summary specs (Display size, Resolution, Dimensions, Chipset, Memory, Battery, Launch date)
+ *   with a "Full specs" expand/collapse button showing all div#specs-list categories and rows.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -1254,14 +1270,53 @@ private fun CompactDeviceSpecHeaderCard(
     cardState: GsmArenaModelCardState,
     fallbackTitle: String,
     cardRadius: androidx.compose.ui.unit.Dp,
+    onPhotoClick: (photoUrl: String, title: String, subtitle: String) -> Unit,
     onViewPhotoClick: (modelName: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = NeoTheme.colors
+    val context = LocalContext.current
 
     val displayTitle = cardState.displayModelName.ifBlank { fallbackTitle }.trim()
     val displayBrand = cardState.displayBrand.trim().uppercase(Locale.ROOT)
     val deviceTypeLabel = cardState.deviceTypeLabel.ifBlank { "Smartphone" }
+    val photoUri = cardState.photoUri?.takeIf { it.isNotBlank() }
+    val specs = cardState.specs
+
+    var fullSpecsExpanded by rememberSaveable(cardState.query, specs?.deviceUrl) {
+        mutableStateOf(false)
+    }
+
+    val summaryRows = remember(specs) {
+        if (specs == null) {
+            emptyList()
+        } else {
+            listOfNotNull(
+                specs.screenSize?.takeIf { it.isNotBlank() }?.let { "Display" to it },
+                specs.resolution?.takeIf { it.isNotBlank() }?.let { "Resolution" to it },
+                specs.dimensions?.takeIf { it.isNotBlank() }?.let { "Dimensions" to it },
+                specs.chipset?.takeIf { it.isNotBlank() }?.let { "Chipset" to it },
+                specs.memory?.takeIf { it.isNotBlank() }?.let { "Memory" to it },
+                specs.battery?.takeIf { it.isNotBlank() }?.let { "Battery" to it },
+                specs.launchDate?.takeIf { it.isNotBlank() }?.let { "Launch" to it }
+            )
+        }
+    }
+
+    val coilImageRequest = remember(photoUri, context) {
+        if (photoUri == null) {
+            null
+        } else {
+            ImageRequest.Builder(context)
+                .data(photoUri)
+                .addHeader("User-Agent", GSM_CARD_USER_AGENT)
+                .addHeader("Referer", "https://www.gsmarena.com/")
+                .crossfade(true)
+                .memoryCachePolicy(CachePolicy.ENABLED)
+                .diskCachePolicy(CachePolicy.ENABLED)
+                .build()
+        }
+    }
 
     NeoCard(
         modifier = modifier
@@ -1271,110 +1326,342 @@ private fun CompactDeviceSpecHeaderCard(
         backgroundColor = colors.card,
         contentPadding = PaddingValues(13.dp)
     ) {
-        Row(
+        Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Left: Tappable "View photo" box -> Google Images in an in-app browser tab
-            Surface(
-                onClick = { onViewPhotoClick(displayTitle) },
-                shape = RoundedCornerShape(10.dp),
-                color = colors.secondaryCard,
-                border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.38f)),
-                modifier = Modifier
-                    .size(width = 76.dp, height = 84.dp)
-                    .testTag("spec_header_photo")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 6.dp, vertical = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.ImageSearch,
-                        contentDescription = "View photo of $displayTitle",
-                        tint = colors.accent,
-                        modifier = Modifier.size(24.dp)
-                    )
-                    Spacer(modifier = Modifier.height(5.dp))
-                    Text(
-                        text = "View photo",
-                        style = NeoTextStyles.MonoSmall.copy(
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            lineHeight = 12.sp
-                        ),
-                        color = colors.accent,
-                        textAlign = TextAlign.Center,
-                        maxLines = 2
-                    )
+                // Left: GSMArena photo (tap to zoom) OR fallback "View photo" button
+                if (coilImageRequest != null && photoUri != null) {
+                    val lightboxSubtitle = listOfNotNull(
+                        displayBrand.takeIf { it.isNotBlank() },
+                        specs?.screenSize?.takeIf { it.isNotBlank() }
+                    ).joinToString(" • ")
+
+                    Surface(
+                        onClick = { onPhotoClick(photoUri, displayTitle, lightboxSubtitle) },
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color.White,
+                        border = BorderStroke(1.dp, colors.border),
+                        modifier = Modifier
+                            .size(width = 76.dp, height = 88.dp)
+                            .testTag("spec_header_photo")
+                    ) {
+                        SubcomposeAsyncImage(
+                            model = coilImageRequest,
+                            contentDescription = "Photo of $displayTitle — tap to zoom",
+                            contentScale = ContentScale.Fit,
+                            filterQuality = FilterQuality.High,
+                            loading = {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(colors.secondaryCard),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        strokeWidth = 2.dp,
+                                        color = colors.accent
+                                    )
+                                }
+                            },
+                            error = {
+                                ViewPhotoFallbackContent(
+                                    displayTitle = displayTitle,
+                                    onClick = { onViewPhotoClick(displayTitle) }
+                                )
+                            },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(4.dp)
+                        )
+                    }
+                } else {
+                    Surface(
+                        onClick = { onViewPhotoClick(displayTitle) },
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.secondaryCard,
+                        border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.38f)),
+                        modifier = Modifier
+                            .size(width = 76.dp, height = 84.dp)
+                            .testTag("spec_header_photo")
+                    ) {
+                        if (cardState.isLoading) {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = colors.accent
+                                )
+                            }
+                        } else {
+                            ViewPhotoFallbackContent(
+                                displayTitle = displayTitle,
+                                onClick = null
+                            )
+                        }
+                    }
                 }
-            }
 
-            // Right: Model Name, Brand + Smartphone/Tablet badges
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = displayTitle,
-                    style = NeoTextStyles.CardTitle.copy(
-                        fontFamily = SpaceGroteskFontFamily,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    color = colors.textPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                // Right: Model Name, Brand + Smartphone/Tablet badges
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    if (displayBrand.isNotBlank() && !displayBrand.equals(displayTitle, ignoreCase = true)) {
+                    Text(
+                        text = displayTitle,
+                        style = NeoTextStyles.CardTitle.copy(
+                            fontFamily = SpaceGroteskFontFamily,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = colors.textPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        if (displayBrand.isNotBlank() && !displayBrand.equals(displayTitle, ignoreCase = true)) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = colors.accentContainer
+                            ) {
+                                Text(
+                                    text = displayBrand,
+                                    style = NeoTextStyles.MonoSmall.copy(
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        letterSpacing = 0.4.sp
+                                    ),
+                                    color = colors.onAccentContainer,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+
                         Surface(
                             shape = RoundedCornerShape(6.dp),
-                            color = colors.accentContainer
+                            color = colors.secondaryCard,
+                            border = BorderStroke(0.8.dp, colors.border)
                         ) {
                             Text(
-                                text = displayBrand,
+                                text = deviceTypeLabel,
                                 style = NeoTextStyles.MonoSmall.copy(
                                     fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    letterSpacing = 0.4.sp
+                                    fontWeight = FontWeight.SemiBold
                                 ),
-                                color = colors.onAccentContainer,
+                                color = colors.textSecondary,
                                 maxLines = 1,
                                 softWrap = false,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
                             )
                         }
                     }
+                }
+            }
 
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = colors.secondaryCard,
-                        border = BorderStroke(0.8.dp, colors.border)
+            // Key Specs + Full Specs Expandable Section
+            if (summaryRows.isNotEmpty() || (specs != null && specs.fullSpecs.isNotEmpty())) {
+                NeoDivider()
+
+                if (summaryRows.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("spec_header_summary_rows"),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        Text(
-                            text = deviceTypeLabel,
-                            style = NeoTextStyles.MonoSmall.copy(
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.SemiBold
-                            ),
-                            color = colors.textSecondary,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                        )
+                        summaryRows.forEach { (label, value) ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = NeoTextStyles.MonoSmall.copy(
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = colors.textSecondary,
+                                    modifier = Modifier.widthIn(min = 78.dp),
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = value,
+                                    style = NeoTextStyles.Body.copy(
+                                        fontSize = 12.5.sp,
+                                        lineHeight = 16.sp,
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    color = colors.textPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (specs != null && specs.fullSpecs.isNotEmpty()) {
+                    Surface(
+                        onClick = { fullSpecsExpanded = !fullSpecsExpanded },
+                        shape = RoundedCornerShape(9.dp),
+                        color = colors.secondaryCard,
+                        border = BorderStroke(0.9.dp, colors.border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("toggle_full_specs_button")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = if (fullSpecsExpanded) "Hide full specs" else "Full specs",
+                                style = NeoTextStyles.MonoSmall.copy(
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = colors.accent
+                            )
+                            Spacer(modifier = Modifier.size(4.dp))
+                            Icon(
+                                imageVector = if (fullSpecsExpanded) {
+                                    Icons.Default.KeyboardArrowUp
+                                } else {
+                                    Icons.Default.KeyboardArrowDown
+                                },
+                                contentDescription = if (fullSpecsExpanded) "Collapse full specs" else "Expand full specs",
+                                tint = colors.accent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = fullSpecsExpanded,
+                        enter = expandVertically(tween(200)),
+                        exit = shrinkVertically(tween(180))
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("full_specs_container"),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            specs.fullSpecs.forEach { section ->
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = colors.secondaryCard,
+                                    border = BorderStroke(0.8.dp, colors.border),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Text(
+                                            text = section.category.uppercase(Locale.ROOT),
+                                            style = NeoTextStyles.MonoSmall.copy(
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                letterSpacing = 0.5.sp
+                                            ),
+                                            color = colors.accent
+                                        )
+                                        section.rows.forEach { row ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.Top
+                                            ) {
+                                                Text(
+                                                    text = row.name,
+                                                    style = NeoTextStyles.MonoSmall.copy(
+                                                        fontSize = 10.5.sp,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    ),
+                                                    color = colors.textSecondary,
+                                                    modifier = Modifier.widthIn(min = 82.dp, max = 96.dp)
+                                                )
+                                                Text(
+                                                    text = row.value,
+                                                    style = NeoTextStyles.Body.copy(
+                                                        fontSize = 12.sp,
+                                                        lineHeight = 16.sp
+                                                    ),
+                                                    color = colors.textPrimary,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ViewPhotoFallbackContent(
+    displayTitle: String,
+    onClick: (() -> Unit)?
+) {
+    val colors = NeoTheme.colors
+    val clickMod = if (onClick != null) {
+        Modifier
+            .fillMaxSize()
+            .background(colors.secondaryCard)
+            .clickable(onClick = onClick)
+    } else {
+        Modifier.fillMaxSize()
+    }
+    Column(
+        modifier = clickMod.padding(horizontal = 6.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(
+            imageVector = Icons.Default.ImageSearch,
+            contentDescription = "View photo of $displayTitle",
+            tint = colors.accent,
+            modifier = Modifier.size(24.dp)
+        )
+        Spacer(modifier = Modifier.height(5.dp))
+        Text(
+            text = "View photo",
+            style = NeoTextStyles.MonoSmall.copy(
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                lineHeight = 12.sp
+            ),
+            color = colors.accent,
+            textAlign = TextAlign.Center,
+            maxLines = 2
+        )
     }
 }
 
