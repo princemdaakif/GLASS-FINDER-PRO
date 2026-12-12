@@ -58,6 +58,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -416,13 +417,15 @@ fun UnifiedSearchScreen(
                     // ==============================================================
                     if (uiState.hasSearched) {
                         item(key = "top_device_spec_header", contentType = "device_spec_header") {
+                            val resolvedModelForPhoto = topSpec?.model?.ifBlank { successAiResp?.normalizedQuery }
+                                ?: successAiResp?.normalizedQuery
+                                ?: uiState.activeQuery
                             CompactDeviceSpecHeaderCard(
                                 spec = topSpec,
-                                fallbackTitle = successAiResp?.normalizedQuery?.ifBlank { uiState.activeQuery }
-                                    ?: uiState.activeQuery,
+                                fallbackTitle = resolvedModelForPhoto.ifBlank { uiState.activeQuery },
                                 fallbackPhotoUrl = successAiResp?.masterImageUrl?.ifBlank {
-                                    GsmArenaRepository.buildFallbackPhotoUrl(uiState.activeQuery)
-                                } ?: GsmArenaRepository.buildFallbackPhotoUrl(uiState.activeQuery),
+                                    GsmArenaRepository.buildFallbackPhotoUrl(resolvedModelForPhoto)
+                                } ?: GsmArenaRepository.buildFallbackPhotoUrl(resolvedModelForPhoto),
                                 fallbackSpecSummary = successAiResp?.specSummary,
                                 cardRadius = cardRadius,
                                 onPhotoClick = { url, title, subtitle ->
@@ -1250,10 +1253,10 @@ private fun CompactDeviceSpecHeaderCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Left: 60.dp × 80.dp rounded product photo in crisp white frame (tap to zoom)
+            // Left: 64.dp × 84.dp rounded product photo in crisp white frame (tap to zoom)
             Box(
                 modifier = Modifier
-                    .size(width = 60.dp, height = 80.dp)
+                    .size(width = 64.dp, height = 84.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(Color.White)
                     .border(1.dp, colors.border, RoundedCornerShape(12.dp))
@@ -1269,33 +1272,35 @@ private fun CompactDeviceSpecHeaderCard(
                 contentAlignment = Alignment.Center
             ) {
                 if (photoUrl.isNotBlank()) {
-                    SubcomposeAsyncImage(
-                        model = ImageRequest.Builder(context)
-                            .data(photoUrl)
-                            .diskCachePolicy(CachePolicy.ENABLED)
-                            .memoryCachePolicy(CachePolicy.ENABLED)
-                            .crossfade(true)
-                            .build(),
-                        contentDescription = displayTitle,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize(),
-                        loading = {
-                            Icon(
-                                imageVector = placeholderIcon,
-                                contentDescription = null,
-                                tint = Color(0xFF94A3B8),
-                                modifier = Modifier.size(24.dp)
-                            )
-                        },
-                        error = {
-                            Icon(
-                                imageVector = placeholderIcon,
-                                contentDescription = null,
-                                tint = Color(0xFF94A3B8),
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-                    )
+                    key(photoUrl) {
+                        SubcomposeAsyncImage(
+                            model = ImageRequest.Builder(context)
+                                .data(photoUrl)
+                                .diskCachePolicy(CachePolicy.ENABLED)
+                                .memoryCachePolicy(CachePolicy.ENABLED)
+                                .crossfade(true)
+                                .build(),
+                            contentDescription = displayTitle,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize(),
+                            loading = {
+                                Icon(
+                                    imageVector = placeholderIcon,
+                                    contentDescription = null,
+                                    tint = Color(0xFF94A3B8),
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            },
+                            error = {
+                                Icon(
+                                    imageVector = placeholderIcon,
+                                    contentDescription = null,
+                                    tint = Color(0xFF94A3B8),
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                        )
+                    }
                 } else {
                     Icon(
                         imageVector = placeholderIcon,
@@ -1329,22 +1334,24 @@ private fun CompactDeviceSpecHeaderCard(
                         modifier = Modifier.weight(1f, fill = false)
                     )
 
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = colors.accentContainer
-                    ) {
-                        Text(
-                            text = brandBadge,
-                            style = NeoTextStyles.MonoSmall.copy(
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = 0.4.sp
-                            ),
-                            color = colors.onAccentContainer,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                        )
+                    if (brandBadge.isNotBlank() && !brandBadge.equals(displayTitle, ignoreCase = true)) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = colors.accentContainer
+                        ) {
+                            Text(
+                                text = brandBadge,
+                                style = NeoTextStyles.MonoSmall.copy(
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    letterSpacing = 0.4.sp
+                                ),
+                                color = colors.onAccentContainer,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                            )
+                        }
                     }
                 }
 

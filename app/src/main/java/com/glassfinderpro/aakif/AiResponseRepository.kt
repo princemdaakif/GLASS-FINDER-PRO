@@ -27,9 +27,11 @@ private const val STRICT_MOLD_MAX_NOISY_GROUP_SIZE = 12
 private const val RETAIL_BROWSER_USER_AGENT =
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
 
-private val SLASH_SPLIT_REGEX = Regex("""\s*[/|,;、+]+\s*""")
+private val SLASH_SPLIT_REGEX = Regex("""(?:\s*[,/|;\r\n、，／]+\s*|\s+\+\s+(?!$)|(?<=\w)\+(?=\s+[A-Za-z0-9]))""")
+private val LEADING_SKU_PREFIX_REGEX = Regex("""^(?:w|ag|p|h|ne|m|t|g|s|x)-[a-z0-9\-]+\s*""", RegexOption.IGNORE_CASE)
+private val LEADING_FOR_NOISE_REGEX = Regex("""(?i)^(?:for|compatible\s+with|fits)\s+""")
 private val GLASS_NOISE_REGEX = Regex(
-    """(?i)\b(tempered|glass|screen|protector|guard|full\s*glue|uv|5d|6d|9d|11d|21d|hd\s*clear|matte|privacy|anti[- ]?glare|anti[- ]?spy|esd|super\s*d|og|borderless|clear|black\s*border|curved\s*glass|ceramic|0\.\d+\s*mm)\b"""
+    """(?i)\b(tempered|glass|screen|protector|guard|full\s*glue|glue|prince|hydrogel|soft|film|nano|anti[- ]?shock|original|premium|uv|5d|6d|9d|11d|21d|hd\s*clear|hd|matte|privacy|anti[- ]?glare|anti[- ]?spy|esd|super\s*d|super|og|borderless|clear|black\s*border|curved\s*glass|ceramic|0\.\d+\s*mm)\b"""
 )
 private val DISPLAY_INCH_REGEX = Regex("""(?i)\b([5-9]|1[0-5])\.\d{1,2}\s*(?:-?\s*inch(?:es)?|["”″])""")
 private val CURVED_HINT_REGEX = Regex("""(?i)\b(curved|3d\s+curved|quad[- ]?curved|waterfall|edge\s+display|dual[- ]?edge)\b""")
@@ -404,10 +406,13 @@ class AiResponseRepository(context: Context) {
                 emptyList()
             }
             val initialCatalogModels = dualCatalogDeferred.await()
-            val liveRebrands = heroSpec?.knownAsList().orEmpty()
+            val liveRebrands = buildList {
+                heroSpec?.model?.takeIf { it.isNotBlank() }?.let { add(it) }
+                addAll(heroSpec?.knownAsList().orEmpty())
+            }.distinct()
             val dualCatalogModels = if (initialCatalogModels.isEmpty() && shouldRunLiveSources && liveRebrands.isNotEmpty()) {
                 synthesizeFromDualCatalogsStrict(
-                    searchedModel = displayTarget,
+                    searchedModel = heroSpec?.model?.ifBlank { displayTarget } ?: displayTarget,
                     verifiedTwins = (rawStage1Twins + liveRebrands).distinct(),
                     bypassCache = bypassCache
                 )
@@ -428,12 +433,9 @@ class AiResponseRepository(context: Context) {
         val heroSpec = fusionBundle.heroSpec
         val gsmCompatibleSpecs = fusionBundle.gsmCompatibleSpecs
 
-        // Apply Strict Physical Dimension & Screen Profile Lock against heroSpec across ALL sources
-        val validatedCatalogModels = filterModelsByPhysicalLock(
-            models = fusionBundle.dualCatalogModels,
-            heroSpec = heroSpec,
-            allowSameDisplayFactoryMold = true
-        )
+        // Confirmed factory mold models (Meibo + NE-Minute) are ground truth even across universal-notch variants;
+        // apply physical dimension lock to unverified twin/web candidates only.
+        val validatedCatalogModels = fusionBundle.dualCatalogModels
         val validatedTwins = filterModelsByPhysicalLock(
             models = rawStage1Twins,
             heroSpec = heroSpec,
@@ -460,11 +462,6 @@ class AiResponseRepository(context: Context) {
             validatedRetailModels.isNotEmpty()
 
         if (hasDirectMatches || heroSpec != null) {
-            // Priority Order:
-            // 1. Factory Mold Consensus (Meibo + NE-Minute ground truth — highest priority)
-            // 2. Strict GSMArena Rebrands & Physical Dimension Lock (±0.20mm × ±0.15mm)
-            // 3. Audited Verified Twins (model_aliases.json)
-            // 4. Keyless Web Retail Consensus (DuckDuckGo HTML)
             val allMergedNames = mergeConsensusModels(
                 orderedLayers = listOf(
                     validatedCatalogModels,
@@ -473,7 +470,8 @@ class AiResponseRepository(context: Context) {
                     validatedRetailModels
                 ),
                 searchedModel = heroSpec?.model ?: displayTarget,
-                limit = 20
+                extraSelfModels = listOfNotNull(displayTarget, heroSpec?.model),
+                limit = 120
             )
             val filteredNames = allMergedNames.filterNot {
                 SmartQueryEngine.normalizeModelKeyForMatch(it) in excludedKeys
@@ -774,23 +772,269 @@ class AiResponseRepository(context: Context) {
             if (variant.length >= 3) queries.add(variant)
         }
 
-        // Only add brand-stripped query if it still contains a distinct multi-char model + tier (e.g. "200 Lite")
-        if (queries.size < 2) {
-            val noBrand = SmartQueryEngine.dropLeadingBrand(core)
-            if (!noBrand.equals(core, ignoreCase = true) && noBrand.length >= 4 && noBrand.any { it.isDigit() }) {
-                queries.add(noBrand)
+        // Check stripped core + spacing variant as secondary lookups (up to 3 total)
+        val noBrand = SmartQueryEngine.stripBrand(core)
+        if (!noBrand.equals(core, ignoreCase = true) && noBrand.length >= 2) {
+            queries.add(noBrand)
+        }
+        SmartQueryEngine.generateSpacingVariants(core).firstOrNull()?.let { variant ->
+            if (variant.length >= 2) queries.add(variant)
+        }
+        return queries.take(3)
+    }
+
+    /**
+     * Extracts all starred (matched) models from loaded Meibo and NE-Minute catalog cards
+     * using exact boundary + brand-stripped matching (e.g., `"Y04"` -> `"VIVO Y04"` without
+     * picking `"VIVO Y04S"` or `"VIVO Y104"`).
+     */
+    fun extractStarredCatalogModels(
+        query: String,
+        meiboProducts: List<ProductItem>,
+        neMinuteItems: List<NEMinuteItem>
+    ): List<String> {
+        val norm = SmartQueryEngine.normalizeQueryForAi(query)
+        val displayTarget = norm.coreQuery.ifBlank { query.trim() }
+        val targetKeys = buildStrictTargetKeys(displayTarget, emptyList())
+        val searchedBrand = extractLeadingBrandToken(displayTarget)
+        val searchedNoBrandKey = SmartQueryEngine.normalizeModelKeyForMatch(
+            SmartQueryEngine.stripBrand(displayTarget)
+        )
+        if (targetKeys.isEmpty() && searchedNoBrandKey.isEmpty()) return emptyList()
+
+        val found = LinkedHashMap<String, String>()
+
+        fun scanRawEntry(raw: String) {
+            for (part in splitCatalogEntry(raw)) {
+                val cleaned = cleanCatalogModelName(part) ?: continue
+                if (SmartQueryEngine.matchesExactModelOrBrandStripped(
+                        candidate = cleaned,
+                        targetKeys = targetKeys,
+                        searchedNoBrandKey = searchedNoBrandKey,
+                        searchedBrand = searchedBrand,
+                        resolvedBrand = null
+                    )
+                ) {
+                    val k = SmartQueryEngine.normalizeModelKeyForMatch(cleaned)
+                    if (k.isNotEmpty()) {
+                        val existing = found[k]
+                        found[k] = if (existing == null) cleaned else chooseCleanerLabel(existing, cleaned)
+                    }
+                }
             }
         }
-        return queries.take(2)
+
+        meiboProducts.forEach { product ->
+            product.mobiles.forEach(::scanRawEntry)
+            val cleanedTitle = LEADING_SKU_PREFIX_REGEX.replace(product.title, "").trim()
+            scanRawEntry(cleanedTitle)
+        }
+        neMinuteItems.forEach { item ->
+            if (item.deviceGroups.isNotEmpty()) {
+                item.deviceGroups.forEach { g -> g.devices.forEach(::scanRawEntry) }
+            } else {
+                item.compatibleDevices.forEach(::scanRawEntry)
+            }
+            val cleanedTitle = LEADING_SKU_PREFIX_REGEX.replace(item.title, "").trim()
+            scanRawEntry(cleanedTitle)
+        }
+
+        return found.values
+            .sortedWith(
+                compareByDescending<String> { extractLeadingBrandToken(it) != null }
+                    .thenBy { it.length }
+            )
+    }
+
+    /**
+     * Re-synthesizes the full Glass Finder AI compatibility result directly from already-loaded
+     * live Meibo and NE-Minute catalog lists (plus GSMArena spec & verified twins) so that once
+     * catalogs finish loading, ALL unique compatible models from matched molds appear immediately.
+     */
+    suspend fun synthesizeFromCatalogs(
+        phoneModel: String,
+        preference: AiModelPreference,
+        meiboProducts: List<ProductItem>,
+        neMinuteItems: List<NEMinuteItem>,
+        existingHeroSpec: DeviceSpecEntity? = null
+    ): AiCompatibilityResponse = withContext(Dispatchers.IO) {
+        val startMs = System.currentTimeMillis()
+        val rawInput = phoneModel.trim()
+        val normalized = SmartQueryEngine.normalizeQueryForAi(rawInput)
+        val displayTarget = normalized.coreQuery.ifBlank { normalized.correctedQuery.ifBlank { rawInput } }
+        SmartQueryEngine.ensureBundledAliasesLoaded(appContext)
+
+        val starredModels = extractStarredCatalogModels(displayTarget, meiboProducts, neMinuteItems)
+        val rawStage1Twins = lookupVerifiedTwins(rawInput, normalized)
+        val liveRebrands = existingHeroSpec?.knownAsList().orEmpty()
+        val targetSeedModels = (rawStage1Twins + liveRebrands + starredModels +
+            listOfNotNull(existingHeroSpec?.model)).distinct()
+
+        val targetKeys = buildStrictTargetKeys(displayTarget, targetSeedModels)
+        val searchedBrand = extractLeadingBrandToken(displayTarget)
+        val resolvedBrand = searchedBrand
+            ?: existingHeroSpec?.brand?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }
+            ?: starredModels.firstNotNullOfOrNull { extractLeadingBrandToken(it) }
+        val searchedNoBrandKey = SmartQueryEngine.normalizeModelKeyForMatch(
+            SmartQueryEngine.stripBrand(displayTarget)
+        )
+
+        val meiboMoldGroups = extractMatchingMeiboMolds(
+            products = meiboProducts,
+            targetKeys = targetKeys,
+            searchedBrand = searchedBrand,
+            resolvedBrand = resolvedBrand,
+            searchedNoBrandKey = searchedNoBrandKey,
+            maxMolds = 16
+        )
+        val neMinuteMoldGroups = extractMatchingNeMinuteMolds(
+            items = neMinuteItems,
+            targetKeys = targetKeys,
+            searchedBrand = searchedBrand,
+            resolvedBrand = resolvedBrand,
+            searchedNoBrandKey = searchedNoBrandKey,
+            maxMolds = 16
+        )
+
+        val selfModels = (listOfNotNull(displayTarget, existingHeroSpec?.model) + starredModels).distinct()
+        val synthesizedCatalogModels = scoreAndMergeMoldGroups(
+            searchedModel = displayTarget,
+            selfModels = selfModels,
+            searchedBrand = searchedBrand,
+            resolvedBrand = resolvedBrand,
+            meiboMoldGroups = meiboMoldGroups,
+            neMinuteMoldGroups = neMinuteMoldGroups,
+            limit = 120
+        )
+
+        val gsmCompatibleSpecs = if (existingHeroSpec != null) {
+            gsmArenaRepository.findCompatibleSpecs(existingHeroSpec)
+        } else {
+            emptyList()
+        }
+        val validatedTwins = filterModelsByPhysicalLock(
+            models = rawStage1Twins,
+            heroSpec = existingHeroSpec,
+            allowSameDisplayFactoryMold = true
+        )
+        val cachedWebModels = retailConsensusCache.get(
+            SmartQueryEngine.normalizeModelKeyForMatch(displayTarget)
+        ).orEmpty()
+        val gsmModelNames = gsmCompatibleSpecs.map { it.model }
+
+        val effectiveHeroModel = existingHeroSpec?.model?.ifBlank { null }
+            ?: starredModels.firstOrNull { extractLeadingBrandToken(it) != null }
+            ?: displayTarget
+
+        val allMergedNames = mergeConsensusModels(
+            orderedLayers = listOf(
+                synthesizedCatalogModels,
+                gsmModelNames,
+                validatedTwins,
+                cachedWebModels
+            ),
+            searchedModel = effectiveHeroModel,
+            extraSelfModels = selfModels,
+            limit = 120
+        )
+        val excludedKeys = existingHeroSpec?.excludedModelKeys().orEmpty()
+        val filteredNames = allMergedNames.filterNot {
+            SmartQueryEngine.normalizeModelKeyForMatch(it) in excludedKeys
+        }
+        val excludedCount = (allMergedNames.size - filteredNames.size).coerceAtLeast(0)
+
+        val activeSources = ArrayList<String>(4).apply {
+            if (synthesizedCatalogModels.isNotEmpty()) add("Mold")
+            if (existingHeroSpec != null || gsmCompatibleSpecs.isNotEmpty()) add("Spec")
+            if (validatedTwins.isNotEmpty()) add("Twin")
+            if (cachedWebModels.isNotEmpty()) add("Web")
+        }
+
+        val specByKey = HashMap<String, DeviceSpecEntity>().apply {
+            existingHeroSpec?.let { put(it.modelKey, it) }
+            gsmCompatibleSpecs.forEach { put(it.modelKey, it) }
+        }
+        val twinKeySet = validatedTwins.map { SmartQueryEngine.normalizeModelKeyForMatch(it) }.toSet()
+        val gsmKeySet = gsmCompatibleSpecs.map { it.modelKey }.toSet()
+
+        val effectiveHeroKey = SmartQueryEngine.normalizeModelKeyForMatch(effectiveHeroModel)
+        val masterCandidate = selectMasterModel(
+            searchedModel = effectiveHeroModel,
+            heroSpec = existingHeroSpec,
+            siblings = filteredNames,
+            specByKey = specByKey
+        )
+        val masterKey = SmartQueryEngine.normalizeModelKeyForMatch(masterCandidate)
+
+        val matchedItems = buildMatchedPhoneItems(
+            searchedModel = effectiveHeroModel,
+            searchedKey = effectiveHeroKey,
+            heroSpec = existingHeroSpec,
+            masterKey = masterKey,
+            siblingModels = filteredNames,
+            specByKey = specByKey,
+            twinKeySet = twinKeySet,
+            gsmKeySet = gsmKeySet
+        )
+
+        val masterImage = matchedItems.firstOrNull { it.modelKey == masterKey }?.imageUrl
+            ?: existingHeroSpec?.imageUrl.orEmpty()
+
+        val specSummary = existingHeroSpec?.let { spec ->
+            val edge = if (spec.isCurved) "Curved" else "Flat"
+            val sizePart = if (spec.displayInches > 4.0) {
+                String.format(Locale.US, "%.2f\"", spec.displayInches).replace(".00\"", "\"")
+            } else ""
+            listOf(sizePart, edge, spec.formattedCutoutLabel()).filter { it.isNotBlank() }.joinToString(" • ")
+        }
+
+        val hasMoldMatches = synthesizedCatalogModels.isNotEmpty()
+        val engineSubtitle = when {
+            hasMoldMatches && existingHeroSpec != null -> "Mold + Spec Consensus"
+            hasMoldMatches -> "Factory Mold Consensus"
+            existingHeroSpec != null && filteredNames.isNotEmpty() -> "Verified Spec Lock"
+            filteredNames.isNotEmpty() -> "Verified Twin Match"
+            else -> AI_NAME_FUZZY_MATCHER
+        }
+        val stageTag = if (activeSources.isNotEmpty()) {
+            activeSources.joinToString(" + ")
+        } else {
+            "STAGE 2 • CATALOG SYNTHESIS"
+        }
+
+        val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+        val resp = AiCompatibilityResponse(
+            query = rawInput,
+            normalizedQuery = effectiveHeroModel,
+            respondingAiName = engineSubtitle,
+            respondingModelId = "catalog-mold-synthesizer-v6",
+            matchedModels = filteredNames,
+            rawText = formatBulletList(filteredNames),
+            latencyMs = latency,
+            stageTag = stageTag,
+            specSummary = specSummary,
+            wasTypoCorrected = normalized.wasTypoCorrected,
+            isFuzzyFallback = filteredNames.isEmpty(),
+            fromCache = false,
+            heroSpec = existingHeroSpec,
+            masterModelName = masterCandidate,
+            masterImageUrl = masterImage,
+            matchedItems = matchedItems,
+            excludedCount = excludedCount,
+            activeSources = activeSources
+        )
+        if (filteredNames.isNotEmpty()) {
+            responseCache.put(cacheKey(rawInput, preference), resp)
+        }
+        resp
     }
 
     /**
      * Stage 2: Runs fast direct Meibo and NE-Minute lookups concurrently (3.5s cap each)
      * and applies STRICT mold-match filtering:
-     * - A product card / NE-Minute device group ONLY contributes sibling models if that card/group
-     *   explicitly lists the exact searched model (or its verified twin alias).
+     * - A product card / NE-Minute device group contributes ALL its sibling models when that card/group
+     *   matches the searched model via full key, brand-stripped key, or verified/resolved twin key.
      * - Raw Chinese labels & OCR typos are cleaned to English and deduplicated case-insensitively.
-     * - Tier/Screen Conflict Guard prevents pairing flat/budget models with curved flagships.
      */
     private suspend fun synthesizeFromDualCatalogsStrict(
         searchedModel: String,
@@ -802,8 +1046,10 @@ class AiResponseRepository(context: Context) {
 
         val targetKeys = buildStrictTargetKeys(searchedModel, verifiedTwins)
         val searchedBrand = extractLeadingBrandToken(searchedModel)
+        val resolvedBrand = searchedBrand
+            ?: verifiedTwins.firstNotNullOfOrNull { extractLeadingBrandToken(it) }
         val searchedNoBrandKey = SmartQueryEngine.normalizeModelKeyForMatch(
-            SmartQueryEngine.dropLeadingBrand(searchedModel)
+            SmartQueryEngine.stripBrand(searchedModel)
         )
 
         val meiboDeferred = async {
@@ -812,6 +1058,7 @@ class AiResponseRepository(context: Context) {
                     queries = fastQueries,
                     targetKeys = targetKeys,
                     searchedBrand = searchedBrand,
+                    resolvedBrand = resolvedBrand,
                     searchedNoBrandKey = searchedNoBrandKey,
                     bypassCache = bypassCache
                 )
@@ -824,6 +1071,7 @@ class AiResponseRepository(context: Context) {
                     queries = fastQueries,
                     targetKeys = targetKeys,
                     searchedBrand = searchedBrand,
+                    resolvedBrand = resolvedBrand,
                     searchedNoBrandKey = searchedNoBrandKey,
                     bypassCache = bypassCache
                 )
@@ -833,30 +1081,58 @@ class AiResponseRepository(context: Context) {
         val meiboMoldGroups = meiboDeferred.await()
         val neMinuteMoldGroups = neMinuteDeferred.await()
 
-        val searchedKey = SmartQueryEngine.normalizeModelKeyForMatch(searchedModel)
+        scoreAndMergeMoldGroups(
+            searchedModel = searchedModel,
+            selfModels = listOf(searchedModel) + verifiedTwins.filter {
+                val noBrand = SmartQueryEngine.normalizeModelKeyForMatch(SmartQueryEngine.stripBrand(it))
+                searchedNoBrandKey.isNotEmpty() && noBrand == searchedNoBrandKey
+            },
+            searchedBrand = searchedBrand,
+            resolvedBrand = resolvedBrand,
+            meiboMoldGroups = meiboMoldGroups,
+            neMinuteMoldGroups = neMinuteMoldGroups,
+            limit = 120
+        )
+    }
+
+    private fun scoreAndMergeMoldGroups(
+        searchedModel: String,
+        selfModels: List<String>,
+        searchedBrand: String?,
+        resolvedBrand: String?,
+        meiboMoldGroups: List<List<String>>,
+        neMinuteMoldGroups: List<List<String>>,
+        limit: Int
+    ): List<String> {
+        val selfKeys = selfModels
+            .map { SmartQueryEngine.normalizeModelKeyForMatch(it) }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        val searchedNoBrandKey = SmartQueryEngine.normalizeModelKeyForMatch(
+            SmartQueryEngine.stripBrand(searchedModel)
+        )
+
         // Track label, accumulated consensus weight, and source bitmask (1 = Meibo, 2 = NE-Minute)
         data class MoldConsensusEntry(val label: String, val score: Int, val sourcesMask: Int, val moldCount: Int)
         val scoreMap = LinkedHashMap<String, MoldConsensusEntry>()
 
+        fun isSearchedSelf(candidate: String, candKey: String): Boolean {
+            if (candKey in selfKeys) return true
+            val candNoBrandKey = SmartQueryEngine.normalizeModelKeyForMatch(SmartQueryEngine.stripBrand(candidate))
+            if (searchedNoBrandKey.length >= 2 && candNoBrandKey == searchedNoBrandKey) {
+                val candBrand = extractLeadingBrandToken(candidate)
+                val effectiveBrand = searchedBrand ?: resolvedBrand
+                if (effectiveBrand == null || candBrand == null || candBrand == effectiveBrand) {
+                    return true
+                }
+            }
+            return false
+        }
+
         fun recordFromVerifiedMold(moldModels: List<String>, baseWeight: Int, sourceBit: Int) {
             for (cleaned in moldModels) {
                 val candKey = SmartQueryEngine.normalizeModelKeyForMatch(cleaned)
-                if (candKey.length < 3 || candKey == searchedKey) continue
-
-                val isVerifiedTwin = SmartQueryEngine.areVerifiedTwins(searchedModel, cleaned) ||
-                    verifiedTwins.any { SmartQueryEngine.normalizeModelKeyForMatch(it) == candKey }
-                val hasTierConflict = SmartQueryEngine.hasTierOrScreenConflict(searchedModel, cleaned)
-                val hasSeriesVariantConflict = SmartQueryEngine.hasSeriesVariantConflict(searchedModel, cleaned)
-
-                // A verified factory mold (Meibo or NE-Minute) explicitly listing both models together
-                // is trusted ONLY if it is a tight single-glass mold (<= 10 models) and not an opposite
-                // flat-vs-curved clash. Broad noisy catalog cards (> 10 models) never bypass suffix isolation.
-                if (hasSeriesVariantConflict && !isVerifiedTwin && moldModels.size > 10) {
-                    continue
-                }
-                if (hasTierConflict && !hasSeriesVariantConflict && !isVerifiedTwin && moldModels.size > 10) {
-                    continue
-                }
+                if (candKey.length < 2 || isSearchedSelf(cleaned, candKey)) continue
 
                 val existing = scoreMap[candKey]
                 if (existing == null) {
@@ -889,7 +1165,7 @@ class AiResponseRepository(context: Context) {
         }
 
         // Dual-catalog confirmed models (Meibo AND NE-Minute = sourcesMask == 3) get top consensus boost
-        scoreMap.values
+        return scoreMap.values
             .sortedByDescending { entry ->
                 val dualSourceBonus = if (entry.sourcesMask == 3) 400 else 0
                 val multiMoldBonus = (entry.moldCount - 1).coerceAtLeast(0) * 35
@@ -897,17 +1173,17 @@ class AiResponseRepository(context: Context) {
                     (SmartQueryEngine.fuzzyScore(searchedModel, entry.label) * 15.0).toInt()
             }
             .map { it.label }
-            .take(18)
+            .take(limit)
     }
 
     private suspend fun fetchDirectMeiboMolds(
         queries: List<String>,
         targetKeys: Set<String>,
         searchedBrand: String?,
+        resolvedBrand: String?,
         searchedNoBrandKey: String,
         bypassCache: Boolean
     ): List<List<String>> {
-        val verifiedMolds = ArrayList<List<String>>()
         for (q in queries) {
             currentCoroutineContext().ensureActive()
             val products = try {
@@ -925,20 +1201,49 @@ class AiResponseRepository(context: Context) {
                 emptyList()
             }
 
-            for (product in products.take(16)) {
-                val rawEntries = if (product.mobiles.isNotEmpty()) {
-                    product.mobiles.flatMap { splitCatalogEntry(it) }
-                } else {
-                    splitCatalogEntry(product.title)
-                }
-                val cleanedEntries = cleanAndDeduplicateMoldEntries(rawEntries, product.title, searchedBrand)
-                if (moldContainsTarget(cleanedEntries, product.title, targetKeys, searchedBrand, searchedNoBrandKey)) {
-                    verifiedMolds.add(cleanedEntries)
-                    if (verifiedMolds.size >= 6) break
-                }
-            }
+            val verifiedMolds = extractMatchingMeiboMolds(
+                products = products,
+                targetKeys = targetKeys,
+                searchedBrand = searchedBrand,
+                resolvedBrand = resolvedBrand,
+                searchedNoBrandKey = searchedNoBrandKey,
+                maxMolds = 16
+            )
             // Early exit as soon as direct mold matches are found — skip further retries!
-            if (verifiedMolds.isNotEmpty()) break
+            if (verifiedMolds.isNotEmpty()) return verifiedMolds
+        }
+        return emptyList()
+    }
+
+    private fun extractMatchingMeiboMolds(
+        products: List<ProductItem>,
+        targetKeys: Set<String>,
+        searchedBrand: String?,
+        resolvedBrand: String?,
+        searchedNoBrandKey: String,
+        maxMolds: Int = 16
+    ): List<List<String>> {
+        val verifiedMolds = ArrayList<List<String>>()
+        for (product in products.take(40)) {
+            val cleanedTitle = LEADING_SKU_PREFIX_REGEX.replace(product.title, "").trim()
+            val rawEntries = ArrayList<String>(product.mobiles.size + 4)
+            product.mobiles.forEach { rawEntries.addAll(splitCatalogEntry(it)) }
+            rawEntries.addAll(splitCatalogEntry(cleanedTitle))
+
+            val cleanedEntries = cleanAndDeduplicateMoldEntries(rawEntries, product.title)
+            if (moldContainsTarget(
+                    cleanedMoldEntries = cleanedEntries,
+                    rawEntries = rawEntries,
+                    cardTitle = cleanedTitle,
+                    targetKeys = targetKeys,
+                    searchedBrand = searchedBrand,
+                    resolvedBrand = resolvedBrand,
+                    searchedNoBrandKey = searchedNoBrandKey
+                )
+            ) {
+                verifiedMolds.add(cleanedEntries)
+                if (verifiedMolds.size >= maxMolds) break
+            }
         }
         return verifiedMolds
     }
@@ -947,10 +1252,10 @@ class AiResponseRepository(context: Context) {
         queries: List<String>,
         targetKeys: Set<String>,
         searchedBrand: String?,
+        resolvedBrand: String?,
         searchedNoBrandKey: String,
         bypassCache: Boolean
     ): List<List<String>> {
-        val verifiedMolds = ArrayList<List<String>>()
         for (q in queries) {
             currentCoroutineContext().ensureActive()
             val items = try {
@@ -962,32 +1267,70 @@ class AiResponseRepository(context: Context) {
                 emptyList()
             }
 
-            for (item in items.take(16)) {
-                val candidateGroups = if (item.deviceGroups.isNotEmpty()) {
-                    item.deviceGroups.map { it.devices }
-                } else {
-                    listOf(item.compatibleDevices)
-                }
-                for (rawGroup in candidateGroups) {
-                    val splitParts = rawGroup.flatMap { splitCatalogEntry(it) }
-                    val cleanedEntries = cleanAndDeduplicateMoldEntries(splitParts, item.title, searchedBrand)
-                    if (moldContainsTarget(cleanedEntries, item.title, targetKeys, searchedBrand, searchedNoBrandKey)) {
-                        verifiedMolds.add(cleanedEntries)
-                        if (verifiedMolds.size >= 6) break
-                    }
-                }
-                if (verifiedMolds.size >= 6) break
-            }
+            val verifiedMolds = extractMatchingNeMinuteMolds(
+                items = items,
+                targetKeys = targetKeys,
+                searchedBrand = searchedBrand,
+                resolvedBrand = resolvedBrand,
+                searchedNoBrandKey = searchedNoBrandKey,
+                maxMolds = 16
+            )
             // Early exit as soon as direct mold matches are found — skip further retries!
-            if (verifiedMolds.isNotEmpty()) break
+            if (verifiedMolds.isNotEmpty()) return verifiedMolds
+        }
+        return emptyList()
+    }
+
+    private fun extractMatchingNeMinuteMolds(
+        items: List<NEMinuteItem>,
+        targetKeys: Set<String>,
+        searchedBrand: String?,
+        resolvedBrand: String?,
+        searchedNoBrandKey: String,
+        maxMolds: Int = 16
+    ): List<List<String>> {
+        val verifiedMolds = ArrayList<List<String>>()
+        for (item in items.take(40)) {
+            val cleanedTitle = LEADING_SKU_PREFIX_REGEX.replace(item.title, "").trim()
+            val candidateGroups = if (item.deviceGroups.isNotEmpty()) {
+                item.deviceGroups.map { it.devices }
+            } else {
+                listOf(item.compatibleDevices)
+            }
+            for (rawGroup in candidateGroups) {
+                val splitParts = ArrayList<String>(rawGroup.size + 4)
+                rawGroup.forEach { splitParts.addAll(splitCatalogEntry(it)) }
+                splitParts.addAll(splitCatalogEntry(cleanedTitle))
+
+                val cleanedEntries = cleanAndDeduplicateMoldEntries(splitParts, item.title)
+                if (moldContainsTarget(
+                        cleanedMoldEntries = cleanedEntries,
+                        rawEntries = splitParts,
+                        cardTitle = cleanedTitle,
+                        targetKeys = targetKeys,
+                        searchedBrand = searchedBrand,
+                        resolvedBrand = resolvedBrand,
+                        searchedNoBrandKey = searchedNoBrandKey
+                    )
+                ) {
+                    verifiedMolds.add(cleanedEntries)
+                    if (verifiedMolds.size >= maxMolds) break
+                }
+            }
+            if (verifiedMolds.size >= maxMolds) break
         }
         return verifiedMolds
     }
 
     private fun buildStrictTargetKeys(searchedModel: String, verifiedTwins: List<String>): Set<String> {
-        val keys = HashSet<String>()
+        val keys = LinkedHashSet<String>()
         val primaryKey = SmartQueryEngine.normalizeModelKeyForMatch(searchedModel)
         if (primaryKey.isNotEmpty()) keys.add(primaryKey)
+
+        val strippedKey = SmartQueryEngine.normalizeModelKeyForMatch(
+            SmartQueryEngine.stripBrand(searchedModel)
+        )
+        if (strippedKey.length >= 2) keys.add(strippedKey)
 
         // Include Samsung Galaxy <-> Galaxy and Motorola <-> Moto equivalence
         val lower = SmartQueryEngine.normalizeCatalogModelLabel(searchedModel).lowercase(Locale.ROOT)
@@ -1002,43 +1345,67 @@ class AiResponseRepository(context: Context) {
         verifiedTwins.forEach { twin ->
             val tk = SmartQueryEngine.normalizeModelKeyForMatch(twin)
             if (tk.isNotEmpty()) keys.add(tk)
+            val strippedTwin = SmartQueryEngine.normalizeModelKeyForMatch(SmartQueryEngine.stripBrand(twin))
+            if (strippedTwin.length >= 2) keys.add(strippedTwin)
         }
         return keys
     }
 
     /**
      * Strict Mold Membership Check:
-     * Returns true ONLY if at least one normalized model inside this exact glass mold equals
-     * the exact searched model (or one of its verified twins), OR matches the brand-stripped
-     * model when the card context explicitly belongs to the same brand.
+     * Matches if at least one normalized model inside the card matches by EITHER its full normalized key
+     * OR its brand-stripped canonical key against targetKeys (query, stripBrand(query), alias/brand-expanded,
+     * and starred models), enforcing exact suffix/number boundaries (`Y04` != `Y04S` != `Y104`).
      */
     private fun moldContainsTarget(
         cleanedMoldEntries: List<String>,
+        rawEntries: List<String>,
         cardTitle: String,
         targetKeys: Set<String>,
         searchedBrand: String?,
+        resolvedBrand: String?,
         searchedNoBrandKey: String
     ): Boolean {
-        if (cleanedMoldEntries.isEmpty() || targetKeys.isEmpty()) return false
-
-        val normalizedTitle = SmartQueryEngine.normalizeCatalogModelLabel(cardTitle).lowercase(Locale.ROOT)
-        val cardMentionsBrand = searchedBrand != null && (
-            normalizedTitle.contains(searchedBrand) ||
-                cleanedMoldEntries.any { extractLeadingBrandToken(it) == searchedBrand }
-            )
+        if (targetKeys.isEmpty()) return false
 
         for (entry in cleanedMoldEntries) {
-            val entryKey = SmartQueryEngine.normalizeModelKeyForMatch(entry)
-            if (entryKey.isEmpty()) continue
-            if (entryKey in targetKeys) return true
-
-            // Allow brandless entry (e.g. "200 Lite") ONLY when the card itself belongs to the exact same brand (e.g. "Honor")
-            if (cardMentionsBrand &&
-                searchedNoBrandKey.length >= 4 &&
-                entryKey == searchedNoBrandKey &&
-                extractLeadingBrandToken(entry) == null
+            if (SmartQueryEngine.matchesExactModelOrBrandStripped(
+                    candidate = entry,
+                    targetKeys = targetKeys,
+                    searchedNoBrandKey = searchedNoBrandKey,
+                    searchedBrand = searchedBrand,
+                    resolvedBrand = resolvedBrand
+                )
             ) {
                 return true
+            }
+        }
+
+        for (raw in rawEntries) {
+            if (SmartQueryEngine.matchesExactModelOrBrandStripped(
+                    candidate = raw,
+                    targetKeys = targetKeys,
+                    searchedNoBrandKey = searchedNoBrandKey,
+                    searchedBrand = searchedBrand,
+                    resolvedBrand = resolvedBrand
+                )
+            ) {
+                return true
+            }
+        }
+
+        if (cardTitle.isNotBlank()) {
+            for (part in splitCatalogEntry(cardTitle)) {
+                if (SmartQueryEngine.matchesExactModelOrBrandStripped(
+                        candidate = part,
+                        targetKeys = targetKeys,
+                        searchedNoBrandKey = searchedNoBrandKey,
+                        searchedBrand = searchedBrand,
+                        resolvedBrand = resolvedBrand
+                    )
+                ) {
+                    return true
+                }
             }
         }
         return false
@@ -1046,28 +1413,33 @@ class AiResponseRepository(context: Context) {
 
     private fun cleanAndDeduplicateMoldEntries(
         rawEntries: List<String>,
-        cardTitle: String,
-        fallbackBrand: String?
+        cardTitle: String
     ): List<String> {
-        val out = ArrayList<String>(rawEntries.size)
-        val seenKeys = HashSet<String>()
-        val titleBrand = extractLeadingBrandToken(SmartQueryEngine.normalizeCatalogModelLabel(cardTitle))
-            ?: fallbackBrand
-
+        val prelim = ArrayList<String>(rawEntries.size)
+        val distinctCardBrands = HashSet<String>()
         for (raw in rawEntries) {
             val cleaned = cleanCatalogModelName(raw) ?: continue
+            prelim.add(cleaned)
+            extractLeadingBrandToken(cleaned)?.let { distinctCardBrands.add(it) }
+        }
+
+        val titleBrand = extractLeadingBrandToken(
+            SmartQueryEngine.normalizeCatalogModelLabel(LEADING_SKU_PREFIX_REGEX.replace(cardTitle, "").trim())
+        )
+        val inferredBrand = if (distinctCardBrands.size <= 1) titleBrand else null
+
+        val out = ArrayList<String>(prelim.size)
+        val seenKeys = HashSet<String>()
+        for (cleaned in prelim) {
             val existingBrand = extractLeadingBrandToken(cleaned)
             val mentionsOtherBrandOrLine = containsAnyBrandOrDistinctLine(cleaned)
-
-            // NEVER blindly prepend titleBrand onto another brand/sub-brand or line
-            // (e.g. iQOO, Nothing, Phone 4a, Moto, Mt G67, Redmi, POCO, Realme, OPPO, OnePlus, Samsung, Honor)
-            val labeled = if (existingBrand == null &&
+            val labeled = if (inferredBrand != null &&
+                existingBrand == null &&
                 !mentionsOtherBrandOrLine &&
-                titleBrand != null &&
                 cleaned.any { it.isDigit() } &&
                 cleaned.length <= 10
             ) {
-                SmartQueryEngine.normalizeCanonicalChipLabel("$titleBrand $cleaned").ifBlank { cleaned }
+                SmartQueryEngine.normalizeCanonicalChipLabel("$inferredBrand $cleaned").ifBlank { cleaned }
             } else {
                 cleaned
             }
@@ -1116,6 +1488,10 @@ class AiResponseRepository(context: Context) {
     }
 
     private fun chooseCleanerLabel(existing: String, candidate: String): String {
+        val existingHasUniversalNote = existing.contains("(Universal Notch)", ignoreCase = true)
+        val candHasUniversalNote = candidate.contains("(Universal Notch)", ignoreCase = true)
+        if (candHasUniversalNote && !existingHasUniversalNote) return candidate
+        if (existingHasUniversalNote && !candHasUniversalNote) return existing
         val existingHasParen = existing.contains('(')
         val candHasParen = candidate.contains('(')
         if (existingHasParen && !candHasParen) return candidate
@@ -1133,17 +1509,26 @@ class AiResponseRepository(context: Context) {
     }
 
     private fun cleanCatalogModelName(raw: String): String? {
-        val translated = SmartQueryEngine.normalizeCatalogModelLabel(raw)
+        val withoutPrefix = LEADING_FOR_NOISE_REGEX.replace(
+            LEADING_SKU_PREFIX_REGEX.replace(raw.trim(), "").trim(),
+            ""
+        )
+        val translated = SmartQueryEngine.normalizeCatalogModelLabel(withoutPrefix)
         if (translated.isBlank()) return null
         val noGlassNoise = GLASS_NOISE_REGEX.replace(translated, " ")
         val canonical = SmartQueryEngine.normalizeCanonicalChipLabel(noGlassNoise)
-        if (canonical.length < 3 || canonical.length > 42) return null
+        if (canonical.length < 2 || canonical.length > 64) return null
         if (!canonical.any { it.isLetter() }) return null
         val lower = canonical.lowercase(Locale.ROOT)
         if (lower.startsWith("model code") ||
             lower.startsWith("special glue") ||
             lower == "general" ||
-            lower == "glass"
+            lower == "universal" ||
+            lower == "universal notch" ||
+            lower == "notch" ||
+            lower == "glass" ||
+            lower == "prince" ||
+            lower == "for"
         ) {
             return null
         }
@@ -1174,17 +1559,21 @@ class AiResponseRepository(context: Context) {
     private fun mergeConsensusModels(
         orderedLayers: List<List<String>>,
         searchedModel: String,
+        extraSelfModels: List<String> = emptyList(),
         limit: Int
     ): List<String> {
-        val out = ArrayList<String>(limit)
+        val out = ArrayList<String>(limit.coerceAtMost(128))
         val seen = HashSet<String>()
-        val searchedKey = SmartQueryEngine.normalizeModelKeyForMatch(searchedModel)
+        val selfKeys = (listOf(searchedModel) + extraSelfModels)
+            .map { SmartQueryEngine.normalizeModelKeyForMatch(it) }
+            .filter { it.isNotEmpty() }
+            .toSet()
 
         fun addIfNew(model: String) {
             if (out.size >= limit) return
             val cleaned = cleanCatalogModelName(model) ?: return
             val key = SmartQueryEngine.normalizeModelKeyForMatch(cleaned)
-            if (key.length >= 2 && key != searchedKey && seen.add(key)) {
+            if (key.length >= 2 && key !in selfKeys && seen.add(key)) {
                 out.add(cleaned)
             }
         }

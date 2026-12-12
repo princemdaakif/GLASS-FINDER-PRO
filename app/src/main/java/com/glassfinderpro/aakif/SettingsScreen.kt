@@ -39,6 +39,7 @@ import java.util.Locale
 enum class SettingsPage {
     HOME,
     APPEARANCE,
+    SMART_SEARCH,
     COPY_AND_SHARE,
     SCANNER_AND_VOICE,
     PERFORMANCE_AND_DATA,
@@ -68,6 +69,10 @@ fun SettingsScreen(
     val voiceSearchEnabled by themePreferences.voiceSearchEnabled.collectAsState(initial = true)
     val fastModeEnabled by themePreferences.fastMode.collectAsState(initial = true)
     val appLockEnabled by themePreferences.appLockEnabled.collectAsState(initial = false)
+    val customAiProvider by themePreferences.customAiProvider.collectAsStateWithLifecycle(initialValue = "none")
+    val customAiApiKey by themePreferences.customAiApiKey.collectAsStateWithLifecycle(initialValue = "")
+    val geminiApiKey by themePreferences.geminiApiKey.collectAsStateWithLifecycle(initialValue = "")
+    val defaultAiTabMode by themePreferences.defaultAiTabMode.collectAsStateWithLifecycle(initialValue = AiTabMode.SERVER_MERGE)
 
     var storageDisplaySize by remember { mutableStateOf("Calculating...") }
 
@@ -138,6 +143,10 @@ fun SettingsScreen(
                         highRefreshRate = uiConfig.highRefreshRate,
                         storageDisplaySize = storageDisplaySize,
                         appLockEnabled = appLockEnabled,
+                        defaultAiTabMode = defaultAiTabMode,
+                        hasGeminiKey = geminiApiKey.isNotBlank(),
+                        customAiProvider = customAiProvider,
+                        hasCustomAiKey = customAiApiKey.isNotBlank(),
                         onBackClick = onBackClick,
                         onOpenPage = { target ->
                             performConfiguredHaptic(view, uiConfig.hapticStrength)
@@ -148,6 +157,14 @@ fun SettingsScreen(
 
                 SettingsPage.APPEARANCE -> {
                     AppearanceSettingsPage(
+                        themePreferences = themePreferences,
+                        showSnackbar = showSnackbar,
+                        onBackClick = { currentPage = SettingsPage.HOME }
+                    )
+                }
+
+                SettingsPage.SMART_SEARCH -> {
+                    SmartSearchSettingsPage(
                         themePreferences = themePreferences,
                         showSnackbar = showSnackbar,
                         onBackClick = { currentPage = SettingsPage.HOME }
@@ -229,6 +246,10 @@ private fun SettingsHomePage(
     highRefreshRate: Boolean,
     storageDisplaySize: String,
     appLockEnabled: Boolean,
+    defaultAiTabMode: AiTabMode,
+    hasGeminiKey: Boolean,
+    customAiProvider: String,
+    hasCustomAiKey: Boolean,
     onBackClick: (() -> Unit)?,
     onOpenPage: (SettingsPage) -> Unit
 ) {
@@ -237,6 +258,13 @@ private fun SettingsHomePage(
     val accentLabel = NeoAccent.fromKey(currentAccentColor).displayName
     val shareLabel = if (shareMethod == "whatsapp") "WhatsApp" else "System Sheet"
     val hzTag = if (highRefreshRate) " · 120Hz" else ""
+    val modeLabel = if (defaultAiTabMode == AiTabMode.GEMINI_REALTIME) "Gemini Real-Time" else "Server Merge"
+    val keyLabel = when {
+        hasGeminiKey -> "Gemini Key Connected"
+        hasCustomAiKey && customAiProvider == "groq" -> "Groq Key Active"
+        else -> "Gemini Key Not Set"
+    }
+    val smartSearchSubtitle = "$modeLabel · $keyLabel"
 
     SettingsPageScaffold(
         title = "Settings",
@@ -252,6 +280,16 @@ private fun SettingsHomePage(
             iconTintColor = colors.onAccent,
             testTag = "settings_card_appearance",
             onClick = { onOpenPage(SettingsPage.APPEARANCE) }
+        )
+
+        SettingsHomeCard(
+            title = "Smart Search",
+            subtitle = smartSearchSubtitle,
+            icon = Icons.Default.AutoAwesome,
+            iconBgColor = AccentIndigo,
+            iconTintColor = contrastOnAccent(AccentIndigo),
+            testTag = "settings_card_smart_search",
+            onClick = { onOpenPage(SettingsPage.SMART_SEARCH) }
         )
 
         SettingsHomeCard(
@@ -432,17 +470,26 @@ fun SettingsHomeCard(
 fun SettingsSectionCard(
     title: String,
     icon: ImageVector,
+    headerTrailingContent: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val colors = NeoTheme.colors
     Column(modifier = Modifier.fillMaxWidth()) {
-        NeoStickerLabel(
-            text = title,
-            icon = icon,
-            backgroundColor = colors.accentContainer,
-            textColor = colors.onAccentContainer,
-            modifier = Modifier.padding(start = 2.dp, bottom = 8.dp)
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 2.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            NeoStickerLabel(
+                text = title,
+                icon = icon,
+                backgroundColor = colors.accentContainer,
+                textColor = colors.onAccentContainer
+            )
+            headerTrailingContent?.invoke()
+        }
         NeoCard(
             modifier = Modifier.fillMaxWidth(),
             cornerRadius = NeoDimens.CardRadius,

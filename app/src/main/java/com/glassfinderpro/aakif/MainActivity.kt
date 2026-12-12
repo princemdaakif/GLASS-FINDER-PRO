@@ -135,10 +135,14 @@ class MainActivity : ComponentActivity() {
             val pinnedIds by pinnedStorage.pinnedIds.collectAsStateWithLifecycle(initialValue = emptySet())
             val recentScans by themePreferences.scanHistory.collectAsStateWithLifecycle(initialValue = emptyList())
             val aiModelPref by themePreferences.aiModelPreference.collectAsStateWithLifecycle(initialValue = AiModelPreference.AUTO)
+            val defaultAiTabMode by themePreferences.defaultAiTabMode.collectAsStateWithLifecycle(initialValue = AiTabMode.SERVER_MERGE)
             val unifiedUiState by unifiedSearchViewModel.uiState.collectAsStateWithLifecycle()
 
             LaunchedEffect(aiModelPref) {
                 unifiedSearchViewModel.setAiModelPreference(aiModelPref)
+            }
+            LaunchedEffect(defaultAiTabMode) {
+                unifiedSearchViewModel.applyDefaultAiTabMode(defaultAiTabMode)
             }
 
             val reduceAnimations = appUiConfig.animationsDisabled
@@ -192,7 +196,9 @@ class MainActivity : ComponentActivity() {
                 val activityLifecycleOwner = LocalLifecycleOwner.current
 
                 fun handleDiscoveredRelease(release: AppReleaseInfo) {
-                    if (AppUpdateManager.isUpdateWorkActive()) return
+                    if (AppUpdateManager.isUpdateWorkActive() || AppUpdateManager.isAwaitingInstallConfirmation()) {
+                        return
+                    }
                     if (autoBackgroundUpdate && AppUpdateManager.canInstallUnknownApps(applicationContext)) {
                         AppUpdateManager.startBackgroundDownloadAndInstall(
                             context = applicationContext,
@@ -255,21 +261,25 @@ class MainActivity : ComponentActivity() {
                     val observer = LifecycleEventObserver { _, event ->
                         if (event == Lifecycle.Event.ON_RESUME) {
                             if (hasResumedOnce) {
-                                scope.launch(Dispatchers.IO + resumeHandler) {
-                                    try {
-                                        when (val res = AppUpdateManager.checkForUpdate(
-                                            context = applicationContext,
-                                            themePreferences = themePreferences,
-                                            force = false
-                                        )) {
-                                            is UpdateCheckResult.UpdateAvailable -> {
-                                                withContext(Dispatchers.Main) {
-                                                    handleDiscoveredRelease(res.release)
+                                if (!AppUpdateManager.isUpdateWorkActive() &&
+                                    !AppUpdateManager.isAwaitingInstallConfirmation()
+                                ) {
+                                    scope.launch(Dispatchers.IO + resumeHandler) {
+                                        try {
+                                            when (val res = AppUpdateManager.checkForUpdate(
+                                                context = applicationContext,
+                                                themePreferences = themePreferences,
+                                                force = false
+                                            )) {
+                                                is UpdateCheckResult.UpdateAvailable -> {
+                                                    withContext(Dispatchers.Main) {
+                                                        handleDiscoveredRelease(res.release)
+                                                    }
                                                 }
+                                                else -> Unit
                                             }
-                                            else -> Unit
-                                        }
-                                    } catch (_: Throwable) {}
+                                        } catch (_: Throwable) {}
+                                    }
                                 }
                             } else {
                                 hasResumedOnce = true
@@ -795,12 +805,12 @@ class MainActivity : ComponentActivity() {
                                         )
 
                                         AnimatedVisibility(
-                                            visible = unifiedUiState.showAutocompleteDropdown &&
-                                                (unifiedUiState.autocompleteSuggestions.isNotEmpty() || unifiedUiState.isLiveAutocompleteLoading),
+                                            visible = unifiedUiState.showAutocompleteDropdown && searchInputText.trim().length >= 2,
                                             enter = fadeIn(tween(140)) + expandVertically(tween(160)),
                                             exit = fadeOut(tween(100)) + shrinkVertically(tween(120))
                                         ) {
                                             SearchAutocompleteDropdown(
+                                                query = searchInputText,
                                                 suggestions = unifiedUiState.autocompleteSuggestions,
                                                 selectedFilter = unifiedUiState.autocompleteDeviceFilter,
                                                 onFilterChange = { filter ->
@@ -810,6 +820,10 @@ class MainActivity : ComponentActivity() {
                                                 onSelect = { selectedItem ->
                                                     didYouMeanSuggestions = emptyList()
                                                     handleAutocompleteSelected(selectedItem)
+                                                },
+                                                onSearchDirect = { directQuery ->
+                                                    didYouMeanSuggestions = emptyList()
+                                                    executeUnifiedSearch(directQuery)
                                                 },
                                                 onDismiss = {
                                                     unifiedSearchViewModel.dismissAutocomplete()
@@ -857,6 +871,18 @@ class MainActivity : ComponentActivity() {
                                                 }
                                             },
                                             onRetryAi = { unifiedSearchViewModel.retryAi() },
+                                            onSelectAiTabMode = { mode ->
+                                                unifiedSearchViewModel.selectAiTabMode(mode)
+                                            },
+                                            onVerifyAndSaveGeminiKey = { key ->
+                                                unifiedSearchViewModel.verifyAndSaveGeminiKey(key)
+                                            },
+                                            onRemoveGeminiKey = {
+                                                unifiedSearchViewModel.removeGeminiKey()
+                                                scope.launch {
+                                                    snackbarHostState.showSnackbar("Gemini API key removed")
+                                                }
+                                            },
                                             onRetryMeibo = { unifiedSearchViewModel.retryMeibo() },
                                             onRetryNEMinute = { unifiedSearchViewModel.retryNEMinute() },
                                             onSelectCatalogTab = { tab ->

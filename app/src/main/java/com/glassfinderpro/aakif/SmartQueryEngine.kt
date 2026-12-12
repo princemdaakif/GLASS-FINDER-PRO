@@ -130,12 +130,15 @@ object SmartQueryEngine {
 
     private val CHINESE_GLASS_TERM_RULES: List<Pair<Regex, String>> = listOf(
         Regex("""[(（\[]?\s*0\.\d+\s*(?:mm)?\s*玻璃\s*[)）\]]?""", RegexOption.IGNORE_CASE) to " ",
-        Regex("""[(（\[]?\s*曲屏\s*[)）\]]?""") to " (Curved) ",
+        Regex("""[(（\[]?\s*开槽通用款?\s*[)）\]]?""") to " (Universal Notch) ",
+        Regex("""[(（\[]?\s*开槽\s*[)）\]]?""") to " (Notch) ",
+        Regex("""[(（\[]?\s*通用款?\s*[)）\]]?""") to " (Universal) ",
+        Regex("""[(（\[]?\s*(?:曲面|曲屏)\s*[)）\]]?""") to " (Curved) ",
         Regex("""[(（\[]?\s*直屏\s*[)）\]]?""") to " (Flat) ",
         Regex("""[(（\[]?\s*全胶\s*[)）\]]?""") to " (Full Glue) ",
         Regex("""[(（\[]?\s*高清\s*[)）\]]?""") to " (Clear) ",
         Regex("""[(（\[]?\s*防窥\s*[)）\]]?""") to " (Privacy) ",
-        Regex("""[(（\[]?\s*玻璃\s*[)）\]]?""") to " ",
+        Regex("""[(（\[]?\s*(?:钢化膜|保护膜|贴膜|防爆膜|玻璃)\s*[)）\]]?""") to " ",
         Regex("""[（【]""") to " (",
         Regex("""[）】]""") to ") ",
         Regex("""[、，。；：]""") to " "
@@ -151,6 +154,9 @@ object SmartQueryEngine {
     )
     private val PAREN_SPEC_TAG_REGEX = Regex(
         """(?i)\s*\((?:curved|flat|full\s*glue|clear|privacy|glass|0\.\d+\s*mm?|uv|hd|matte|china|global|india|indian|intl|international|cn|in|eu|us|4g|5g|lte|nfc|dual\s*sim|display\s*size\s*match[^)]*)\)\s*"""
+    )
+    private val PAREN_GLASS_NOTE_REGEX = Regex(
+        """(?i)\s*\((?:universal(?:\s+notch)?|notch|curved|flat|full\s*glue|clear|privacy|glass)\)\s*"""
     )
     private val EMPTY_PARENS_REGEX = Regex("""\(\s*\)""")
     private val UPPERCASE_MODEL_CODE_TOKEN_REGEX = Regex("""(?i)^[a-z]\d+[a-z]{0,2}$|^\d+[a-z]{1,2}$""")
@@ -390,10 +396,19 @@ object SmartQueryEngine {
         }
         text = MULTI_SPACE_REGEX.replace(text, " ")
             .trim()
-            .trim('-', '•', '*', ':', '.', '/', '|', '(', ')')
+            .trim('-', '•', '*', ':', '.', '/', '|')
             .trim()
+        if (text.startsWith("(") && text.endsWith(")") && text.count { it == '(' } == 1 && text.count { it == ')' } == 1 && text.indexOf('(') == 0) {
+            text = text.substring(1, text.length - 1).trim()
+        }
         if (text.isEmpty()) return ""
         return formatDisplayModel(text)
+    }
+
+    fun stripBrand(raw: String): String {
+        if (raw.isBlank()) return ""
+        val canonical = normalizeCanonicalChipLabel(raw).ifBlank { normalizeBasic(raw) }
+        return dropLeadingBrand(canonical).trim()
     }
 
     /**
@@ -405,9 +420,58 @@ object SmartQueryEngine {
     fun normalizeModelKeyForMatch(raw: String): String {
         if (raw.isBlank()) return ""
         val canonical = normalizeCanonicalChipLabel(raw)
-        val noFillers = stripFillerWords(canonical).ifEmpty { canonical }
+        val withoutGlassNote = PAREN_GLASS_NOTE_REGEX.replace(canonical, " ").trim().ifEmpty { canonical }
+        val noFillers = stripFillerWords(withoutGlassNote).ifEmpty { withoutGlassNote }
         val noSuffix = stripNetworkAndEditionSuffixes(noFillers).ifEmpty { noFillers }
         return normalizeAlphanumeric(noSuffix)
+    }
+
+    /**
+     * Matches a catalog model entry (e.g., "VIVO Y04") against precomputed target keys
+     * (e.g., {"y04", "vivoy04"}) using BOTH full key AND brand-stripped canonical key,
+     * while enforcing exact suffix/number boundaries so "Y04" never matches "Y04S" or "Y104".
+     */
+    fun matchesExactModelOrBrandStripped(
+        candidate: String,
+        targetKeys: Set<String>,
+        searchedNoBrandKey: String,
+        searchedBrand: String? = null,
+        resolvedBrand: String? = null
+    ): Boolean {
+        if (candidate.isBlank() || targetKeys.isEmpty()) return false
+        val fullKey = normalizeModelKeyForMatch(candidate)
+        if (fullKey.isEmpty()) return false
+        if (fullKey in targetKeys) return true
+
+        val strippedCand = stripBrand(candidate)
+        val strippedKey = normalizeModelKeyForMatch(strippedCand)
+        if (strippedKey.length < 2) return false
+
+        val candFirstWord = normalizeCatalogModelLabel(candidate).lowercase(Locale.ROOT).substringBefore(' ')
+        val candBrand = if (candFirstWord in BRAND_SINGLE_TOKENS) {
+            when (candFirstWord) {
+                "galaxy" -> "samsung"
+                "moto" -> "motorola"
+                "ipad", "apple" -> "iphone"
+                "pixel" -> "google"
+                else -> candFirstWord
+            }
+        } else {
+            null
+        }
+
+        val matchesStrippedTarget = strippedKey in targetKeys ||
+            (searchedNoBrandKey.length >= 2 && strippedKey == searchedNoBrandKey)
+        if (!matchesStrippedTarget) return false
+
+        val effectiveBrand = searchedBrand ?: resolvedBrand
+        return effectiveBrand == null ||
+            candBrand == null ||
+            candBrand == effectiveBrand ||
+            (effectiveBrand == "redmi" && candBrand == "xiaomi") ||
+            (effectiveBrand == "xiaomi" && candBrand == "redmi") ||
+            (effectiveBrand == "vivo" && candBrand == "iqoo") ||
+            (effectiveBrand == "iqoo" && candBrand == "vivo")
     }
 
     private data class SeriesSignature(
@@ -511,7 +575,7 @@ object SmartQueryEngine {
                 .filter { it.isNotBlank() }
             if (tokens.isEmpty()) return false
             val body = tokens.joinToString("""[\s\-]*""") { Regex.escape(it) }
-            val trailingGuard = """(?![a-z0-9+])(?!\s*(?:pro\s*max|pro\+|pro\s*plus|pro\b|ultra\b|plus\b|lite\b|play\b|neo\b|mini\b|max\b|fe\b|se\b|turbo\b|edge\b|air\b|prime\b|smart\b))"""
+            val trailingGuard = """(?![a-z0-9+])(?!\s*(?:pro\s*max|pro\+|pro\s*plus|pro\b|ultra\b|plus\b|lite\b|play\b|neo\b|mini\b|max\b|fe\b|se\b|gt\b|ce\b|turbo\b|edge\b|air\b|prime\b|power\b|fusion\b|smart\b))"""
             val regex = Regex("""(?i)(?<![a-z0-9])$body$trailingGuard""")
             return regex.containsMatchIn(cleanText)
         }
@@ -919,9 +983,18 @@ object SmartQueryEngine {
     }
 
     fun formatDisplayModel(raw: String): String {
-        return MULTI_SPACE_REGEX.replace(raw.trim(), " ").split(" ").joinToString(" ") { word ->
+        return MULTI_SPACE_REGEX.replace(raw.trim(), " ").split(" ").joinToString(" ") { rawWord ->
+            val leading = if (rawWord.startsWith("(")) "(" else ""
+            val trailingParen = if (rawWord.endsWith(")") && !rawWord.startsWith("(")) ")" else ""
+            val bothParens = if (rawWord.startsWith("(") && rawWord.endsWith(")") && rawWord.length > 2) {
+                true
+            } else {
+                false
+            }
+            val word = rawWord.trim('(', ')')
+            if (word.isEmpty()) return@joinToString rawWord
             val variantMatch = MODEL_CODE_TRAILING_VARIANT_REGEX.matchEntire(word)
-            when {
+            val formattedCore = when {
                 word.equals("iqoo", ignoreCase = true) -> "iQOO"
                 word.equals("iphone", ignoreCase = true) -> "iPhone"
                 word.equals("ipad", ignoreCase = true) -> "iPad"
@@ -940,6 +1013,12 @@ object SmartQueryEngine {
                 }
                 UPPERCASE_MODEL_CODE_TOKEN_REGEX.matches(word) -> word.uppercase(Locale.ROOT)
                 else -> word.lowercase(Locale.ROOT).replaceFirstChar { it.titlecase(Locale.ROOT) }
+            }
+            when {
+                bothParens -> "($formattedCore)"
+                leading.isNotEmpty() -> "$leading$formattedCore"
+                trailingParen.isNotEmpty() -> "$formattedCore$trailingParen"
+                else -> formattedCore
             }
         }
     }

@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.TabletAndroid
 import androidx.compose.material3.HorizontalDivider
@@ -51,23 +52,26 @@ import com.glassfinderpro.aakif.ui.theme.SpaceGroteskFontFamily
 
 /**
  * Elevated Material 3 live GSMArena Phone & Tablet autocomplete dropdown rendered directly below PillSearchBar.
- * - Shows a subtle 2.dp top LinearProgressIndicator while live GSMArena results load
+ * - Stays visible while typing (query.length >= 2) with a subtle 2.dp top LinearProgressIndicator during fetch
  * - Interactive All / Phones / Tablets filter pills with dynamic live counts
- * - Up to 25 scrollable live devices with real GSMArena product photos (42.dp × 54.dp),
- *   model title, brand subtitle, and LIVE / CACHED badge
+ * - Up to 25 scrollable live/cached devices with real GSMArena product photos (42.dp × 54.dp)
+ * - Clean 1-tap direct-search fallback row if live GSMArena returns 0 hits so the dropdown never vanishes mid-typing
  */
 @Composable
 fun SearchAutocompleteDropdown(
+    query: String,
     suggestions: List<AutocompletePhoneItem>,
     selectedFilter: DeviceTypeFilter,
     onFilterChange: (DeviceTypeFilter) -> Unit,
     isLiveSearching: Boolean,
     onSelect: (AutocompletePhoneItem) -> Unit,
+    onSearchDirect: (String) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = NeoTheme.colors
     val context = LocalContext.current
+    val trimmedQuery = query.trim()
 
     val phoneCount = remember(suggestions) { suggestions.count { !it.isTablet() } }
     val tabletCount = remember(suggestions) { suggestions.count { it.isTablet() } }
@@ -114,8 +118,9 @@ fun SearchAutocompleteDropdown(
                 Text(
                     text = when {
                         visibleSuggestions.isNotEmpty() -> "SELECT DEVICE • ${visibleSuggestions.size}"
-                        isLiveSearching -> "SEARCHING GSMARENA..."
-                        else -> "NO ${selectedFilter.label.uppercase()} MATCHED"
+                        isLiveSearching -> "SELECT DEVICE • SEARCHING GSMARENA..."
+                        suggestions.isNotEmpty() -> "NO ${selectedFilter.label.uppercase()} MATCHED"
+                        else -> "SELECT DEVICE"
                     },
                     style = NeoTextStyles.MonoSmall.copy(
                         fontSize = 10.5.sp,
@@ -361,6 +366,59 @@ fun SearchAutocompleteDropdown(
                         style = NeoTextStyles.Subtitle.copy(fontSize = 12.sp),
                         color = colors.textSecondary
                     )
+                }
+            } else if (trimmedQuery.length >= 2) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .clickable { onSearchDirect(trimmedQuery) }
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .testTag("autocomplete_direct_search_row"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.accentContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = "Search directly",
+                            tint = colors.onAccentContainer,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                    ) {
+                        Text(
+                            text = "Search \"$trimmedQuery\" directly",
+                            style = NeoTextStyles.Body.copy(
+                                fontFamily = SpaceGroteskFontFamily,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (isLiveSearching) {
+                                "Fetching live GSMArena models..."
+                            } else {
+                                "Run AI Response + Meibo + NE-Minute lookup now"
+                            },
+                            style = NeoTextStyles.Subtitle.copy(fontSize = 11.5.sp),
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }

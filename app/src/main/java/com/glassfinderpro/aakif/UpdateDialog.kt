@@ -292,7 +292,7 @@ fun AppUpdateDialog(
     fun requestPermissionThenStartUpdate() {
         if (AppUpdateManager.canInstallUnknownApps(context)) {
             if (installState is InstallState.Failed || installState is InstallState.PendingUserConfirmation) {
-                AppUpdateManager.retryInstallOrDownload(context, release)
+                AppUpdateManager.retryInstallOrDownload(context, release, forceRetry = true)
             } else {
                 startBackgroundDownloadAndAutoInstall()
             }

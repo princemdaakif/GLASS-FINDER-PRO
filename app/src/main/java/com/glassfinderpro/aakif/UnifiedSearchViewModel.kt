@@ -113,7 +113,12 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
     private var aiJob: Job? = null
     private var meiboJob: Job? = null
     private var neMinuteJob: Job? = null
+    private var catalogSynthesisJob: Job? = null
+    private var specUpgradeJob: Job? = null
     private var autocompleteJob: Job? = null
+
+    @Volatile
+    private var lastUpgradeCandidateKey: String = ""
 
     init {
         hydrateCacheThenRefreshInBackground()
@@ -411,6 +416,9 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         aiJob?.cancel()
         meiboJob?.cancel()
         neMinuteJob?.cancel()
+        catalogSynthesisJob?.cancel()
+        specUpgradeJob?.cancel()
+        lastUpgradeCandidateKey = ""
 
         searchMasterJob = viewModelScope.launch(Dispatchers.IO + safeHandler) {
             coroutineScope {
@@ -469,7 +477,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
             }
         }
 
-        val fetched = try {
+        var fetched = try {
             gsmArenaRepository.getDeviceSpec(
                 query = query,
                 preferredDetailUrl = preferredGsmArenaUrl,
@@ -479,6 +487,27 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
             throw ce
         } catch (_: Throwable) {
             null
+        }
+
+        if (fetched == null && preferredGsmArenaUrl.isNullOrBlank()) {
+            val aliasCand = SmartQueryEngine.getAliasGroupModels(query, limit = 4)
+                .firstOrNull { cand ->
+                    !cand.equals(query, ignoreCase = true) &&
+                        GsmArenaRepository.extractBrandFromModel(cand).isNotBlank()
+                }
+            if (!aliasCand.isNullOrBlank()) {
+                fetched = try {
+                    gsmArenaRepository.getDeviceSpec(
+                        query = aliasCand,
+                        preferredDetailUrl = null,
+                        forceRefresh = bypassCache
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    null
+                }
+            }
         }
 
         if (fetched != null) {
@@ -493,6 +522,9 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                 } else {
                     state
                 }
+            }
+            if (_uiState.value.meiboProducts.isNotEmpty() || _uiState.value.neMinuteItems.isNotEmpty()) {
+                onCatalogLoadedForQuery(query)
             }
         }
     }
@@ -555,12 +587,38 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                     }
                 }
             )
-            _uiState.update { state ->
-                val resolvedSpec = response.heroSpec?.takeIf {
+            val liveState = _uiState.value
+            val finalResponse = if (
+                liveState.activeQuery.equals(query, ignoreCase = true) &&
+                (liveState.meiboProducts.isNotEmpty() || liveState.neMinuteItems.isNotEmpty())
+            ) {
+                val bestSpec = response.heroSpec?.takeIf {
                     it.hasValidDimensions() || it.imageUrl.isNotBlank()
-                } ?: state.activeDeviceSpec ?: response.heroSpec
+                } ?: liveState.activeDeviceSpec
+                val catalogMerged = aiRepository.synthesizeFromCatalogs(
+                    phoneModel = query,
+                    preference = preference,
+                    meiboProducts = liveState.meiboProducts,
+                    neMinuteItems = liveState.neMinuteItems,
+                    existingHeroSpec = bestSpec
+                )
+                if (catalogMerged.matchedModels.size > response.matchedModels.size ||
+                    (response.isFuzzyFallback && catalogMerged.matchedModels.isNotEmpty())
+                ) {
+                    catalogMerged
+                } else {
+                    response
+                }
+            } else {
+                response
+            }
+
+            _uiState.update { state ->
+                val resolvedSpec = finalResponse.heroSpec?.takeIf {
+                    it.hasValidDimensions() || it.imageUrl.isNotBlank()
+                } ?: state.activeDeviceSpec ?: finalResponse.heroSpec
                 state.copy(
-                    aiState = AiResponseUiState.Success(response),
+                    aiState = AiResponseUiState.Success(finalResponse),
                     activeDeviceSpec = resolvedSpec
                 )
             }
@@ -633,6 +691,9 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                     meiboError = null
                 )
             }
+            if (q.isNotEmpty() && cached.items.isNotEmpty()) {
+                onCatalogLoadedForQuery(q)
+            }
         } else {
             _uiState.update {
                 it.copy(
@@ -667,6 +728,9 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                     isMeiboLoading = false,
                     meiboError = null
                 )
+            }
+            if (q.isNotEmpty() && resolution.items.isNotEmpty()) {
+                onCatalogLoadedForQuery(q)
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -728,6 +792,9 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                     neMinuteError = null
                 )
             }
+            if (q.isNotEmpty() && cached.items.isNotEmpty()) {
+                onCatalogLoadedForQuery(q)
+            }
         } else {
             _uiState.update {
                 it.copy(
@@ -760,6 +827,9 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                     neMinuteError = null
                 )
             }
+            if (q.isNotEmpty() && resolution.items.isNotEmpty()) {
+                onCatalogLoadedForQuery(q)
+            }
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
@@ -777,6 +847,133 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                 }
             } else {
                 _uiState.update { it.copy(isNEMinuteLoading = false) }
+            }
+        }
+    }
+
+    /**
+     * Triggered automatically whenever Meibo or NE-Minute finishes loading for the active query:
+     * 1. Re-synthesizes Glass Finder AI directly from all loaded factory mold cards so bare queries
+     *    like "Y04" immediately show every unique compatible model across matched molds.
+     * 2. Uses starred full Brand+Model hits (e.g. "Vivo Y04") to upgrade blank top GSMArena device cards.
+     */
+    private fun onCatalogLoadedForQuery(query: String) {
+        val snapshot = _uiState.value
+        if (!snapshot.activeQuery.equals(query, ignoreCase = true)) return
+        if (snapshot.meiboProducts.isEmpty() && snapshot.neMinuteItems.isEmpty()) return
+
+        catalogSynthesisJob?.cancel()
+        catalogSynthesisJob = viewModelScope.launch(Dispatchers.IO + safeHandler) {
+            val state = _uiState.value
+            if (!state.activeQuery.equals(query, ignoreCase = true)) return@launch
+
+            val synthesized = aiRepository.synthesizeFromCatalogs(
+                phoneModel = query,
+                preference = state.aiModelPreference,
+                meiboProducts = state.meiboProducts,
+                neMinuteItems = state.neMinuteItems,
+                existingHeroSpec = state.activeDeviceSpec
+            )
+
+            _uiState.update { current ->
+                if (!current.activeQuery.equals(query, ignoreCase = true)) return@update current
+                val currentSuccess = (current.aiState as? AiResponseUiState.Success)?.response
+                val shouldReplace = when {
+                    synthesized.matchedModels.isEmpty() -> false
+                    currentSuccess == null -> !synthesized.isFuzzyFallback
+                    currentSuccess.isFuzzyFallback -> true
+                    synthesized.matchedModels.size > currentSuccess.matchedModels.size -> true
+                    !synthesized.isFuzzyFallback &&
+                        synthesized.matchedModels.size >= currentSuccess.matchedModels.size &&
+                        synthesized.matchedModels != currentSuccess.matchedModels -> true
+                    else -> false
+                }
+                val resolvedSpec = synthesized.heroSpec?.takeIf {
+                    it.hasValidDimensions() || it.imageUrl.isNotBlank()
+                } ?: current.activeDeviceSpec
+                if (shouldReplace) {
+                    current.copy(
+                        aiState = AiResponseUiState.Success(synthesized),
+                        activeDeviceSpec = resolvedSpec
+                    )
+                } else {
+                    current
+                }
+            }
+        }
+
+        // Upgrade Top GSMArena Device Spec Card if still missing dimensions or real GSMArena photo
+        val currentSpec = snapshot.activeDeviceSpec
+        val needsSpecUpgrade = currentSpec == null ||
+            !currentSpec.hasValidDimensions() ||
+            currentSpec.gsmArenaUrl.isBlank() ||
+            currentSpec.imageUrl.isBlank()
+        if (needsSpecUpgrade) {
+            val starred = aiRepository.extractStarredCatalogModels(
+                query = query,
+                meiboProducts = snapshot.meiboProducts,
+                neMinuteItems = snapshot.neMinuteItems
+            )
+            val bestBrandModel = starred.firstOrNull { cand ->
+                GsmArenaRepository.extractBrandFromModel(cand).isNotBlank() && cand.contains(' ')
+            }
+            if (!bestBrandModel.isNullOrBlank()) {
+                val candKey = SmartQueryEngine.normalizeModelKeyForMatch(bestBrandModel)
+                if (candKey.isNotEmpty() && candKey != lastUpgradeCandidateKey) {
+                    lastUpgradeCandidateKey = candKey
+                    specUpgradeJob?.cancel()
+                    specUpgradeJob = viewModelScope.launch(Dispatchers.IO + safeHandler) {
+                        val upgradedSpec = try {
+                            gsmArenaRepository.getDeviceSpec(query = bestBrandModel)
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            null
+                        } ?: return@launch
+
+                        val finalSpec = if (upgradedSpec.imageUrl.isBlank()) {
+                            upgradedSpec.copy(imageUrl = GsmArenaRepository.buildFallbackPhotoUrl(upgradedSpec.model))
+                        } else {
+                            upgradedSpec
+                        }
+                        _uiState.update { current ->
+                            if (current.activeQuery.equals(query, ignoreCase = true)) {
+                                current.copy(activeDeviceSpec = finalSpec)
+                            } else {
+                                current
+                            }
+                        }
+
+                        // Re-attach upgraded spec (dimensions, photo, screen profile) to synthesized AI response
+                        val latest = _uiState.value
+                        if (latest.activeQuery.equals(query, ignoreCase = true) &&
+                            (latest.meiboProducts.isNotEmpty() || latest.neMinuteItems.isNotEmpty())
+                        ) {
+                            val resynth = aiRepository.synthesizeFromCatalogs(
+                                phoneModel = query,
+                                preference = latest.aiModelPreference,
+                                meiboProducts = latest.meiboProducts,
+                                neMinuteItems = latest.neMinuteItems,
+                                existingHeroSpec = finalSpec
+                            )
+                            _uiState.update { current ->
+                                if (!current.activeQuery.equals(query, ignoreCase = true)) return@update current
+                                val existing = (current.aiState as? AiResponseUiState.Success)?.response
+                                if (existing == null ||
+                                    existing.isFuzzyFallback ||
+                                    resynth.matchedModels.size >= existing.matchedModels.size
+                                ) {
+                                    current.copy(
+                                        aiState = AiResponseUiState.Success(resynth),
+                                        activeDeviceSpec = finalSpec
+                                    )
+                                } else {
+                                    current
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -863,7 +1060,10 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         aiJob?.cancel()
         meiboJob?.cancel()
         neMinuteJob?.cancel()
+        catalogSynthesisJob?.cancel()
+        specUpgradeJob?.cancel()
         autocompleteJob?.cancel()
+        lastUpgradeCandidateKey = ""
         val preservedCategories = _uiState.value.meiboCategories
         val preservedPref = _uiState.value.aiModelPreference
         val preservedFilter = _uiState.value.autocompleteDeviceFilter
