@@ -232,6 +232,7 @@ fun UnifiedSearchScreen(
         val encoded = Uri.encode(prompt)
         clipboardManager.setText(AnnotatedString(prompt))
         try {
+            showSnackbar("Prompt copied — opening $providerName")
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$baseUrl$encoded")))
         } catch (_: Throwable) {
             showSnackbar("Prompt copied — paste into $providerName")
@@ -504,6 +505,14 @@ fun UnifiedSearchScreen(
                                         onAskChatGpt = {
                                             performConfiguredHaptic(view, uiConfig.hapticStrength)
                                             launchExternalAi("ChatGPT", "https://chatgpt.com/?q=", resp.normalizedQuery)
+                                        },
+                                        onAskDeepSeek = {
+                                            performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                            launchExternalAi("DeepSeek", "https://chat.deepseek.com/?q=", resp.normalizedQuery)
+                                        },
+                                        onAskClaude = {
+                                            performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                            launchExternalAi("Claude", "https://claude.ai/new?q=", resp.normalizedQuery)
                                         },
                                         cardRadius = cardRadius
                                     )
@@ -1372,6 +1381,8 @@ private fun UnifiedAiOutputCard(
     onShare: () -> Unit,
     onAskGemini: () -> Unit,
     onAskChatGpt: () -> Unit,
+    onAskDeepSeek: () -> Unit,
+    onAskClaude: () -> Unit,
     cardRadius: androidx.compose.ui.unit.Dp
 ) {
     val colors = NeoTheme.colors
@@ -1618,33 +1629,72 @@ private fun UnifiedAiOutputCard(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // 1-tap Ask Gemini & Ask ChatGPT external verification buttons
-            Row(
+            // 1-tap External AI Launchers (uses your logged-in accounts with prompt pre-filled)
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("ai_external_fallback_card"),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                NeoSecondaryButton(
-                    text = "Ask Gemini",
-                    leadingIcon = Icons.AutoMirrored.Filled.OpenInNew,
-                    onClick = onAskGemini,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp)
-                        .testTag("ai_open_gemini_button"),
-                    contentPadding = PaddingValues(horizontal = 8.dp)
+                Text(
+                    text = "CHECK FREE WITH YOUR LOGGED-IN AI APP",
+                    style = NeoTextStyles.MonoSmall.copy(
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.5.sp
+                    ),
+                    color = colors.textSecondary
                 )
-                NeoSecondaryButton(
-                    text = "Ask ChatGPT",
-                    leadingIcon = Icons.AutoMirrored.Filled.OpenInNew,
-                    onClick = onAskChatGpt,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp)
-                        .testTag("ai_open_chatgpt_button"),
-                    contentPadding = PaddingValues(horizontal = 8.dp)
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    NeoSecondaryButton(
+                        text = "Gemini",
+                        leadingIcon = Icons.AutoMirrored.Filled.OpenInNew,
+                        onClick = onAskGemini,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .testTag("ai_open_gemini_button"),
+                        contentPadding = PaddingValues(horizontal = 8.dp)
+                    )
+                    NeoSecondaryButton(
+                        text = "ChatGPT",
+                        leadingIcon = Icons.AutoMirrored.Filled.OpenInNew,
+                        onClick = onAskChatGpt,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .testTag("ai_open_chatgpt_button"),
+                        contentPadding = PaddingValues(horizontal = 8.dp)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    NeoSecondaryButton(
+                        text = "DeepSeek",
+                        leadingIcon = Icons.AutoMirrored.Filled.OpenInNew,
+                        onClick = onAskDeepSeek,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .testTag("ai_open_deepseek_button"),
+                        contentPadding = PaddingValues(horizontal = 8.dp)
+                    )
+                    NeoSecondaryButton(
+                        text = "Claude",
+                        leadingIcon = Icons.AutoMirrored.Filled.OpenInNew,
+                        onClick = onAskClaude,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .testTag("ai_open_claude_button"),
+                        contentPadding = PaddingValues(horizontal = 8.dp)
+                    )
+                }
             }
         } else if (displayMode == AiOutputDisplayMode.CHIP_CLOUD) {
             FlowRow(

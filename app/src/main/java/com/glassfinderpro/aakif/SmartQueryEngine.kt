@@ -130,6 +130,9 @@ object SmartQueryEngine {
 
     private val CHINESE_GLASS_TERM_RULES: List<Pair<Regex, String>> = listOf(
         Regex("""[(（\[]?\s*0\.\d+\s*(?:mm)?\s*玻璃\s*[)）\]]?""", RegexOption.IGNORE_CASE) to " ",
+        Regex("""[(（\[]?\s*开槽通用款\s*[)）\]]?""") to " (Universal Notch) ",
+        Regex("""[(（\[]?\s*通用款\s*[)）\]]?""") to " (Universal) ",
+        Regex("""[(（\[]?\s*开槽\s*[)）\]]?""") to " (Notch) ",
         Regex("""[(（\[]?\s*曲屏\s*[)）\]]?""") to " (Curved) ",
         Regex("""[(（\[]?\s*直屏\s*[)）\]]?""") to " (Flat) ",
         Regex("""[(（\[]?\s*全胶\s*[)）\]]?""") to " (Full Glue) ",
@@ -152,6 +155,9 @@ object SmartQueryEngine {
     private val PAREN_SPEC_TAG_REGEX = Regex(
         """(?i)\s*\((?:curved|flat|full\s*glue|clear|privacy|glass|0\.\d+\s*mm?|uv|hd|matte|china|global|india|indian|intl|international|cn|in|eu|us|4g|5g|lte|nfc|dual\s*sim|display\s*size\s*match[^)]*)\)\s*"""
     )
+    private val PAREN_NOTCH_KEY_STRIP_REGEX = Regex(
+        """(?i)\s*\((?:universal\s+notch|universal|notch)\)\s*"""
+    )
     private val EMPTY_PARENS_REGEX = Regex("""\(\s*\)""")
     private val UPPERCASE_MODEL_CODE_TOKEN_REGEX = Regex("""(?i)^[a-z]\d+[a-z]{0,2}$|^\d+[a-z]{1,2}$""")
     private val MODEL_CODE_TRAILING_VARIANT_REGEX = Regex("""^([a-zA-Z]?\d+)([sxeicaSXEICA])$""")
@@ -162,6 +168,7 @@ object SmartQueryEngine {
         Regex("""(?i)\bnothing\s+cmf\b""") to "CMF",
         Regex("""(?i)\boppo\s+realme\b""") to "Realme",
         Regex("""(?i)\bhuawei\s+honor\b""") to "Honor",
+        Regex("""(?i)\brm\s+([a-z]?\d+[a-z]?)\b""") to "Redmi $1",
         Regex("""(?i)\b(?:vivo|oppo|realme|xiaomi|redmi|samsung|honor)\s+(iqoo|nothing|cmf|poco|redmi|realme|oppo|oneplus|samsung|honor|moto|motorola|tecno|infinix|itel|pixel|iphone|ipad)\b""") to "$1",
         Regex("""(?i)\b(?:vivo|oppo|realme|xiaomi|redmi|samsung|honor)\s+phone\s+(\d+[a-z]?(?:\s+(?:pro|plus|lite|mini))?)\b""") to "Nothing Phone $1",
         Regex("""(?i)\b(?:vivo|oppo|realme|xiaomi|redmi|samsung|honor)\s+mt\s+([a-z]?\d+[a-z]?)\b""") to "Motorola $1",
@@ -406,7 +413,8 @@ object SmartQueryEngine {
     fun normalizeModelKeyForMatch(raw: String): String {
         if (raw.isBlank()) return ""
         val canonical = normalizeCanonicalChipLabel(raw)
-        val noFillers = stripFillerWords(canonical).ifEmpty { canonical }
+        val noNotchTag = PAREN_NOTCH_KEY_STRIP_REGEX.replace(canonical, " ").trim().ifEmpty { canonical }
+        val noFillers = stripFillerWords(noNotchTag).ifEmpty { noNotchTag }
         val noSuffix = stripNetworkAndEditionSuffixes(noFillers).ifEmpty { noFillers }
         return normalizeAlphanumeric(noSuffix)
     }
@@ -616,6 +624,86 @@ object SmartQueryEngine {
             val brandPresent = Regex("""(?i)(?<![a-z0-9])${Regex.escape(firstWord)}(?![a-z0-9])""")
                 .containsMatchIn(cleanText)
             if (brandPresent && matchesExactPhrase(noBrand)) return true
+        }
+        return false
+    }
+
+    fun brandFamilyGroup(brandToken: String?): String? {
+        return when (brandToken?.trim()?.lowercase(Locale.ROOT)) {
+            "redmi", "xiaomi", "mi", "poco", "rm" -> "xiaomi_group"
+            "vivo", "iqoo" -> "vivo_group"
+            "oppo", "realme", "oneplus" -> "oppo_group"
+            "tecno", "infinix", "itel" -> "transsion_group"
+            "huawei", "honor" -> "huawei_group"
+            "samsung", "galaxy" -> "samsung_group"
+            "motorola", "moto", "mt" -> "motorola_group"
+            "nothing", "cmf" -> "nothing_group"
+            "apple", "iphone", "ipad" -> "apple_group"
+            "google", "pixel" -> "google_group"
+            null, "" -> null
+            else -> brandToken.trim().lowercase(Locale.ROOT)
+        }
+    }
+
+    fun extractBrandTokenOrNull(model: String): String? {
+        val canonical = normalizeCanonicalChipLabel(model)
+        if (canonical.isBlank()) return null
+        val first = canonical.substringBefore(' ').lowercase(Locale.ROOT)
+        return when (first) {
+            in BRAND_SINGLE_TOKENS, "rm", "mt" -> first
+            else -> null
+        }
+    }
+
+    /**
+     * Strict Factory-Mold Entry Match against BOTH full normalized query (e.g. "REDMI NOTE 5"),
+     * brand-stripped canonical query ("NOTE 5"), and GSMArena "Known as" aliases:
+     * - "NOTE 5" matches "NOTE 5" or "NOTE 5 AI DUAL CAMERA" (exact whole-model boundary).
+     * - Still blocks "NOTE 50", "NOTE 15", "NOTE 5 PRO", "M01s", "T5x" from falsely claiming ownership.
+     */
+    fun matchesWholeModelOrStrippedForMold(
+        entryText: String,
+        fullModel: String,
+        aliases: List<String> = emptyList(),
+        cardMentionsCompatibleBrand: Boolean = false
+    ): Boolean {
+        val cleanEntry = normalizeCanonicalChipLabel(entryText)
+        if (cleanEntry.isBlank()) return false
+
+        // 1. Exact full-model or GSMArena alias match
+        if (areExactSameModel(fullModel, cleanEntry)) return true
+        if (aliases.any { areExactSameModel(it, cleanEntry) }) return true
+
+        // 2. Check brand-stripped exact whole-model match (e.g. "Note 5" for "Redmi Note 5")
+        val fullClean = normalizeCanonicalChipLabel(fullModel)
+        val stripped = dropLeadingBrand(fullClean).trim()
+        if (stripped.length < 2 || !stripped.any(Char::isDigit)) return false
+
+        val fullFamily = brandFamilyGroup(extractBrandTokenOrNull(fullClean))
+        val entryBrand = extractBrandTokenOrNull(cleanEntry)
+        val entryFamily = brandFamilyGroup(entryBrand)
+
+        // Block conflicting explicit brands (e.g. Samsung Galaxy Note 5 must NOT match Redmi Note 5)
+        if (entryFamily != null && fullFamily != null && entryFamily != fullFamily) {
+            return false
+        }
+
+        // If entry itself carries a compatible brand prefix (or card context mentions compatible brand,
+        // or the entry is brandless like "NOTE 5" / "NOTE 5 AI DUAL CAMERA"), test whole stripped model!
+        val candidateWithoutBrand = dropLeadingBrand(cleanEntry).trim()
+        if (entryFamily == null || entryFamily == fullFamily || cardMentionsCompatibleBrand) {
+            if (areExactSameModel(stripped, candidateWithoutBrand)) return true
+
+            val strippedTokens = stripped.lowercase(Locale.ROOT)
+                .split(MULTI_SPACE_REGEX)
+                .filter { it.isNotBlank() }
+            if (strippedTokens.isNotEmpty()) {
+                val body = strippedTokens.joinToString("""[\s\-]*""") { Regex.escape(it) }
+                val trailingGuard =
+                    """(?![a-z0-9+])(?!\s*(?:pro\s*max|pro\+|pro\s*plus|pro\b|ultra\b|plus\b|lite\b|play\b|neo\b|mini\b|max\b|fe\b|se\b|core\b|active\b|turbo\b|edge\b|air\b|prime\b|smart\b|fold\b|flip\b|s\b|x\b|e\b|c\b|r\b|i\b))"""
+                val regex = Regex("""(?i)(?<![a-z0-9])$body$trailingGuard""")
+                if (regex.containsMatchIn(cleanEntry)) return true
+            }
         }
         return false
     }
@@ -966,27 +1054,39 @@ object SmartQueryEngine {
     fun getAliasSuggestions(rawQuery: String): List<String> = getAliasGroupModels(rawQuery, limit = 6)
 
     fun formatDisplayModel(raw: String): String {
-        return MULTI_SPACE_REGEX.replace(raw.trim(), " ").split(" ").joinToString(" ") { word ->
-            val variantMatch = MODEL_CODE_TRAILING_VARIANT_REGEX.matchEntire(word)
-            when {
-                word.equals("iqoo", ignoreCase = true) -> "iQOO"
-                word.equals("iphone", ignoreCase = true) -> "iPhone"
-                word.equals("ipad", ignoreCase = true) -> "iPad"
-                word.equals("oneplus", ignoreCase = true) -> "OnePlus"
-                word.equals("cmf", ignoreCase = true) -> "CMF"
-                word.equals("poco", ignoreCase = true) -> "POCO"
-                word.equals("oppo", ignoreCase = true) -> "OPPO"
-                word.equals("hmd", ignoreCase = true) -> "HMD"
-                word.equals("zte", ignoreCase = true) -> "ZTE"
-                word.lowercase(Locale.ROOT) in setOf("fe", "se", "gt", "ce", "xr", "xs", "xl", "nfc", "lte", "5g", "4g") ->
-                    word.uppercase(Locale.ROOT)
-                variantMatch != null -> {
-                    val prefix = variantMatch.groupValues[1].uppercase(Locale.ROOT)
-                    val trailing = variantMatch.groupValues[2].lowercase(Locale.ROOT)
-                    "$prefix$trailing"
+        return MULTI_SPACE_REGEX.replace(raw.trim(), " ").split(" ").joinToString(" ") { rawWord ->
+            val openMatch = Regex("""^([(\[]+)(.*)$""").matchEntire(rawWord)
+            val prefix = openMatch?.groupValues?.get(1).orEmpty()
+            val afterOpen = openMatch?.groupValues?.get(2) ?: rawWord
+            val closeMatch = Regex("""^(.*?)([)\]]+)$""").matchEntire(afterOpen)
+            val core = closeMatch?.groupValues?.get(1) ?: afterOpen
+            val suffix = closeMatch?.groupValues?.get(2).orEmpty()
+            if (core.isEmpty()) {
+                rawWord
+            } else {
+                val variantMatch = MODEL_CODE_TRAILING_VARIANT_REGEX.matchEntire(core)
+                val formattedCore = when {
+                    core.equals("iqoo", ignoreCase = true) -> "iQOO"
+                    core.equals("iphone", ignoreCase = true) -> "iPhone"
+                    core.equals("ipad", ignoreCase = true) -> "iPad"
+                    core.equals("oneplus", ignoreCase = true) -> "OnePlus"
+                    core.equals("cmf", ignoreCase = true) -> "CMF"
+                    core.equals("poco", ignoreCase = true) -> "POCO"
+                    core.equals("oppo", ignoreCase = true) -> "OPPO"
+                    core.equals("hmd", ignoreCase = true) -> "HMD"
+                    core.equals("zte", ignoreCase = true) -> "ZTE"
+                    core.equals("ai", ignoreCase = true) -> "AI"
+                    core.lowercase(Locale.ROOT) in setOf("fe", "se", "gt", "ce", "xr", "xs", "xl", "nfc", "lte", "5g", "4g") ->
+                        core.uppercase(Locale.ROOT)
+                    variantMatch != null -> {
+                        val p = variantMatch.groupValues[1].uppercase(Locale.ROOT)
+                        val t = variantMatch.groupValues[2].lowercase(Locale.ROOT)
+                        "$p$t"
+                    }
+                    UPPERCASE_MODEL_CODE_TOKEN_REGEX.matches(core) -> core.uppercase(Locale.ROOT)
+                    else -> core.lowercase(Locale.ROOT).replaceFirstChar { it.titlecase(Locale.ROOT) }
                 }
-                UPPERCASE_MODEL_CODE_TOKEN_REGEX.matches(word) -> word.uppercase(Locale.ROOT)
-                else -> word.lowercase(Locale.ROOT).replaceFirstChar { it.titlecase(Locale.ROOT) }
+                "$prefix$formattedCore$suffix"
             }
         }
     }

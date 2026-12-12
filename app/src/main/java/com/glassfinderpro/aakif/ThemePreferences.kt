@@ -952,6 +952,8 @@ class ThemePreferences(private val context: Context) {
             prefs[VOICE_SEARCH_ENABLED_KEY] = true
             prefs[AI_MODEL_PREF_KEY] = AiModelPreference.AUTO.key
             prefs[AI_AUTO_FETCH_KEY] = true
+            prefs[AI_CUSTOM_PROVIDER_KEY] = "none"
+            prefs[AI_CUSTOM_API_KEY] = ""
             prefs[AUTO_BACKGROUND_UPDATE_KEY] = false
             mirrorBootPrefs(prefs)
         }
@@ -978,7 +980,10 @@ class ThemePreferences(private val context: Context) {
     }
 
     val customAiProvider: Flow<String> = context.dataStore.data.map { prefs ->
-        prefs[AI_CUSTOM_PROVIDER_KEY] ?: "none"
+        when ((prefs[AI_CUSTOM_PROVIDER_KEY] ?: "none").trim().lowercase()) {
+            "gemini", "groq" -> (prefs[AI_CUSTOM_PROVIDER_KEY] ?: "none").trim().lowercase()
+            else -> "none"
+        }
     }
 
     val customAiApiKey: Flow<String> = context.dataStore.data.map { prefs ->
@@ -987,7 +992,8 @@ class ThemePreferences(private val context: Context) {
 
     suspend fun getCustomAiOverride(): Pair<String, String> {
         val prefs = context.dataStore.data.first()
-        val provider = (prefs[AI_CUSTOM_PROVIDER_KEY] ?: "none").trim().lowercase()
+        val rawProvider = (prefs[AI_CUSTOM_PROVIDER_KEY] ?: "none").trim().lowercase()
+        val provider = if (rawProvider == "gemini" || rawProvider == "groq") rawProvider else "none"
         val key = (prefs[AI_CUSTOM_API_KEY] ?: "").trim()
         return provider to key
     }
@@ -1005,9 +1011,13 @@ class ThemePreferences(private val context: Context) {
     }
 
     suspend fun setCustomAiOverride(provider: String, apiKey: String) {
+        val cleanProvider = when (provider.trim().lowercase()) {
+            "gemini", "groq" -> provider.trim().lowercase()
+            else -> "none"
+        }
         context.dataStore.edit { prefs ->
-            prefs[AI_CUSTOM_PROVIDER_KEY] = provider.trim().lowercase().ifBlank { "none" }
-            prefs[AI_CUSTOM_API_KEY] = apiKey.trim()
+            prefs[AI_CUSTOM_PROVIDER_KEY] = cleanProvider
+            prefs[AI_CUSTOM_API_KEY] = if (cleanProvider == "none") "" else apiKey.trim()
         }
     }
 }

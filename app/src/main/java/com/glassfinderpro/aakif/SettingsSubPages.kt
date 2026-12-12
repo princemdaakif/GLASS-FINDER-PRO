@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -34,6 +35,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -583,6 +585,224 @@ fun ScannerAndVoiceSettingsPage(
 }
 
 // =========================================================================
+// 3B. SMART SEARCH & CLOUD AI PAGE
+// =========================================================================
+@Composable
+fun SmartSearchSettingsPage(
+    themePreferences: ThemePreferences,
+    showSnackbar: (String) -> Unit,
+    onBackClick: () -> Unit
+) {
+    val coroutineScope = rememberCoroutineScope()
+    val colors = NeoTheme.colors
+
+    val aiModelPref by themePreferences.aiModelPreference.collectAsStateWithLifecycle(initialValue = AiModelPreference.AUTO)
+    val aiAutoFetchOnTab by themePreferences.aiAutoFetchOnTab.collectAsStateWithLifecycle(initialValue = true)
+
+    SettingsPageScaffold(
+        title = "Smart Search",
+        subtitle = "3-Tier Consensus & Optional Cloud AI",
+        onBackClick = onBackClick,
+        backButtonTestTag = "smart_search_back_button"
+    ) {
+        SettingsSectionCard(
+            title = "AI RESPONSE ENGINE",
+            icon = Icons.Default.AutoAwesome
+        ) {
+            Text(
+                text = "CONSENSUS PROFILE",
+                style = NeoTextStyles.MonoSmall,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(bottom = 10.dp)
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AiModelPreference.entries.forEach { pref ->
+                    SegmentButton(
+                        label = pref.shortLabel.uppercase(),
+                        isSelected = aiModelPref == pref,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        coroutineScope.launch {
+                            themePreferences.setAiModelPreference(pref)
+                            showSnackbar("AI profile: ${pref.primaryDisplayName}")
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "Active: ${aiModelPref.primaryDisplayName} (Free keyless 3-tier Meibo + NE-Minute + GSMArena engine)",
+                style = NeoTextStyles.Subtitle,
+                color = colors.textSecondary
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+            NeoDivider()
+
+            ModernSwitchRow(
+                title = "Auto-Load on AI Tab Switch",
+                subtitle = "Automatically compute AI Response for the current search when switching tabs",
+                icon = Icons.Default.AutoAwesome,
+                checked = aiAutoFetchOnTab,
+                onCheckedChange = { enabled ->
+                    coroutineScope.launch {
+                        themePreferences.setAiAutoFetchOnTab(enabled)
+                        showSnackbar(if (enabled) "Auto-load AI response enabled" else "Manual AI trigger mode")
+                    }
+                }
+            )
+        }
+
+        CloudAiKeySettingsCard(
+            themePreferences = themePreferences,
+            showSnackbar = showSnackbar
+        )
+    }
+}
+
+@Composable
+fun CloudAiKeySettingsCard(
+    themePreferences: ThemePreferences,
+    showSnackbar: (String) -> Unit
+) {
+    val coroutineScope = rememberCoroutineScope()
+    val colors = NeoTheme.colors
+
+    val savedProvider by themePreferences.customAiProvider.collectAsStateWithLifecycle(initialValue = "none")
+    val savedApiKey by themePreferences.customAiApiKey.collectAsStateWithLifecycle(initialValue = "")
+
+    var selectedProvider by remember(savedProvider) { mutableStateOf(savedProvider) }
+    var apiKeyInput by remember(savedApiKey) { mutableStateOf(savedApiKey) }
+    var showKey by remember { mutableStateOf(false) }
+
+    SettingsSectionCard(
+        title = "CLOUD AI KEY (OPTIONAL)",
+        icon = Icons.Default.Key
+    ) {
+        Text(
+            text = "PROVIDER (FALLBACK WHEN NO FACTORY MOLD EXISTS)",
+            style = NeoTextStyles.MonoSmall,
+            color = colors.textSecondary,
+            modifier = Modifier.padding(bottom = 10.dp)
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            SegmentButton(
+                label = "OFF (LOCAL)",
+                isSelected = selectedProvider == "none",
+                modifier = Modifier.weight(1f)
+            ) {
+                selectedProvider = "none"
+                apiKeyInput = ""
+                coroutineScope.launch {
+                    themePreferences.setCustomAiOverride("none", "")
+                    showSnackbar("Cloud AI key disabled — using 3-Tier Consensus")
+                }
+            }
+            SegmentButton(
+                label = "GEMINI 2.5",
+                isSelected = selectedProvider == "gemini",
+                modifier = Modifier.weight(1f)
+            ) {
+                selectedProvider = "gemini"
+            }
+            SegmentButton(
+                label = "GROQ LLAMA",
+                isSelected = selectedProvider == "groq",
+                modifier = Modifier.weight(1f)
+            ) {
+                selectedProvider = "groq"
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = when (selectedProvider) {
+                "gemini" -> "Google AI Studio Free API (gemini-2.5-flash) — free tier, no credit card required. Cloud answers are strictly verified against GSMArena dimensions."
+                "groq" -> "Groq Cloud Free API (llama-3.3-70b-versatile) — ultra-fast free tier, no credit card required. Cloud answers are strictly verified against GSMArena dimensions."
+                else -> "Keyless 3-Tier Consensus runs automatically (< 1.5s) via Meibo + NE-Minute molds, GSMArena rebrands/dimensions & 1-tap Gemini/ChatGPT/DeepSeek/Claude launchers."
+            },
+            style = NeoTextStyles.Subtitle,
+            color = colors.textSecondary
+        )
+
+        if (selectedProvider != "none") {
+            Spacer(modifier = Modifier.height(12.dp))
+            NeoTextField(
+                value = apiKeyInput,
+                onValueChange = { apiKeyInput = it },
+                label = if (selectedProvider == "gemini") "GEMINI API KEY (AIza...)" else "GROQ API KEY (gsk_...)",
+                placeholder = if (selectedProvider == "gemini") "Paste Google AI Studio key..." else "Paste Groq Console key...",
+                singleLine = true,
+                visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                modifier = Modifier.testTag("cloud_ai_api_key_input"),
+                trailingContent = {
+                    IconButton(
+                        onClick = { showKey = !showKey },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (showKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            contentDescription = if (showKey) "Hide API key" else "Show API key",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                NeoSecondaryButton(
+                    text = "Clear",
+                    leadingIcon = Icons.Default.Close,
+                    onClick = {
+                        selectedProvider = "none"
+                        apiKeyInput = ""
+                        coroutineScope.launch {
+                            themePreferences.setCustomAiOverride("none", "")
+                            showSnackbar("Cloud AI key cleared")
+                        }
+                    },
+                    backgroundColor = colors.secondaryCard,
+                    modifier = Modifier
+                        .weight(0.65f)
+                        .testTag("clear_cloud_ai_key_button")
+                )
+                NeoPrimaryButton(
+                    text = "Save Key",
+                    leadingIcon = Icons.Default.Check,
+                    onClick = {
+                        val trimmed = apiKeyInput.trim()
+                        if (trimmed.isEmpty()) {
+                            showSnackbar("Enter a valid ${if (selectedProvider == "gemini") "Gemini" else "Groq"} API key")
+                        } else {
+                            coroutineScope.launch {
+                                themePreferences.setCustomAiOverride(selectedProvider, trimmed)
+                                val label = if (selectedProvider == "gemini") "Gemini 2.5 Flash" else "Groq Llama 3.3 70B"
+                                showSnackbar("Saved $label key ✓")
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("save_cloud_ai_key_button")
+                )
+            }
+        }
+    }
+}
+
+// =========================================================================
 // 4. PERFORMANCE AND DATA PAGE
 // =========================================================================
 @Composable
@@ -606,10 +826,6 @@ fun PerformanceAndDataSettingsPage(
     val showOfflineIndicator by themePreferences.showOfflineIndicator.collectAsState(initial = true)
     val aiModelPref by themePreferences.aiModelPreference.collectAsStateWithLifecycle(initialValue = AiModelPreference.AUTO)
     val aiAutoFetchOnTab by themePreferences.aiAutoFetchOnTab.collectAsStateWithLifecycle(initialValue = true)
-    val customAiProvider by themePreferences.customAiProvider.collectAsStateWithLifecycle(initialValue = "none")
-    val customAiApiKey by themePreferences.customAiApiKey.collectAsStateWithLifecycle(initialValue = "")
-    var selectedOverrideProvider by remember(customAiProvider) { mutableStateOf(customAiProvider) }
-    var apiKeyDraft by remember(customAiApiKey) { mutableStateOf(customAiApiKey) }
 
     val settingsContext = LocalContext.current
     val gsmArenaRepo = remember(settingsContext) { GsmArenaRepository.getInstance(settingsContext) }
@@ -815,7 +1031,7 @@ fun PerformanceAndDataSettingsPage(
             }
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "Selected: ${aiModelPref.primaryDisplayName} (Free • Keyless • Unlimited)",
+                text = "Selected: ${aiModelPref.primaryDisplayName} (Works offline/local with zero key)",
                 style = NeoTextStyles.Subtitle,
                 color = colors.textSecondary
             )
@@ -835,109 +1051,12 @@ fun PerformanceAndDataSettingsPage(
                     }
                 }
             )
-
-            Spacer(modifier = Modifier.height(14.dp))
-            NeoDivider()
-            Spacer(modifier = Modifier.height(14.dp))
-
-            Text(
-                text = "ONLINE AI KEY OVERRIDE (OPTIONAL)",
-                style = NeoTextStyles.MonoSmall,
-                color = colors.textSecondary,
-                modifier = Modifier.padding(bottom = 6.dp)
-            )
-            Text(
-                text = "Works out of the box with free keyless Online AI (Pollinations GPT/DeepSeek + Kilo Free Router). Optionally paste your own key for priority routing:",
-                style = NeoTextStyles.Subtitle,
-                color = colors.textSecondary,
-                modifier = Modifier.padding(bottom = 10.dp)
-            )
-            val providerChoices = listOf(
-                "none" to "KEYLESS",
-                "gemini" to "GEMINI",
-                "groq" to "GROQ",
-                "openrouter" to "ROUTER"
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                providerChoices.forEach { (id, label) ->
-                    SegmentButton(
-                        label = label,
-                        isSelected = selectedOverrideProvider == id,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("ai_override_provider_$id")
-                    ) {
-                        selectedOverrideProvider = id
-                        if (id == "none") {
-                            apiKeyDraft = ""
-                            coroutineScope.launch {
-                                themePreferences.setCustomAiOverride("none", "")
-                                showSnackbar("Using free keyless Online AI cascade")
-                            }
-                        }
-                    }
-                }
-            }
-            if (selectedOverrideProvider != "none") {
-                Spacer(modifier = Modifier.height(10.dp))
-                NeoTextField(
-                    value = apiKeyDraft,
-                    onValueChange = { apiKeyDraft = it },
-                    label = when (selectedOverrideProvider) {
-                        "gemini" -> "Google Gemini AI Studio Key"
-                        "groq" -> "Groq API Key"
-                        else -> "OpenRouter API Key"
-                    },
-                    placeholder = "Paste your API key (optional)",
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    modifier = Modifier.testTag("ai_override_key_input")
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    NeoSecondaryButton(
-                        text = "Use Keyless",
-                        onClick = {
-                            selectedOverrideProvider = "none"
-                            apiKeyDraft = ""
-                            coroutineScope.launch {
-                                themePreferences.setCustomAiOverride("none", "")
-                                showSnackbar("Key cleared • Back to keyless Online AI")
-                            }
-                        },
-                        backgroundColor = colors.secondaryCard,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("ai_override_clear_button")
-                    )
-                    NeoPrimaryButton(
-                        text = "Save Key",
-                        onClick = {
-                            val trimmedKey = apiKeyDraft.trim()
-                            coroutineScope.launch {
-                                if (trimmedKey.isEmpty()) {
-                                    selectedOverrideProvider = "none"
-                                    themePreferences.setCustomAiOverride("none", "")
-                                    showSnackbar("Empty key • Using free keyless Online AI")
-                                } else {
-                                    themePreferences.setCustomAiOverride(selectedOverrideProvider, trimmedKey)
-                                    showSnackbar("Custom AI override saved (${selectedOverrideProvider.uppercase()}) ✓")
-                                }
-                            }
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("ai_override_save_button")
-                    )
-                }
-            }
         }
+
+        CloudAiKeySettingsCard(
+            themePreferences = themePreferences,
+            showSnackbar = showSnackbar
+        )
 
         SettingsSectionCard(
             title = "LIVE GSMArena DEVICE CACHE",
