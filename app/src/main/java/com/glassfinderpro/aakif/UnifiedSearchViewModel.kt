@@ -66,8 +66,8 @@ data class UnifiedSearchUiState(
     val showResultsLayout: Boolean
         get() = hasSearched || selectedMeiboCategoryId.isNotEmpty()
 
-    val selectedDeviceSpec: DeviceSpecEntity?
-        get() = activeDeviceSpec
+    val selectedDeviceSpec: DeviceSpec?
+        get() = activeDeviceSpec?.toBasicDeviceSpec()
 }
 
 /**
@@ -354,14 +354,20 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         val model = item.model.trim()
         if (model.isEmpty()) return
 
-        val resolvedItemImage = item.imageUrl.ifBlank { item.cachedSpec?.imageUrl.orEmpty() }
-            .ifBlank { GsmArenaRepository.buildFallbackPhotoUrl(model) }
+        val resolvedItemImage = listOf(item.imageUrl, item.cachedSpec?.imageUrl.orEmpty())
+            .firstOrNull { GsmArenaRepository.isTrustedDeviceImageUrl(it) }
+            .orEmpty()
 
         val immediateSpec = item.cachedSpec?.let { cached ->
-            if (cached.imageUrl.isBlank() && resolvedItemImage.isNotBlank()) {
-                cached.copy(imageUrl = resolvedItemImage)
-            } else {
+            val sanitizedCached = if (GsmArenaRepository.isTrustedDeviceImageUrl(cached.imageUrl)) {
                 cached
+            } else {
+                cached.copy(imageUrl = resolvedItemImage)
+            }
+            if (sanitizedCached.imageUrl.isBlank() && resolvedItemImage.isNotBlank()) {
+                sanitizedCached.copy(imageUrl = resolvedItemImage)
+            } else {
+                sanitizedCached
             }
         } ?: DeviceSpecEntity(
             modelKey = item.modelKey.ifBlank { SmartQueryEngine.normalizeModelKeyForMatch(model) },
@@ -371,8 +377,12 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
             heightMm = item.heightMm,
             widthMm = item.widthMm,
             displayInches = item.displayInches,
+            cutoutType = "",
             imageUrl = resolvedItemImage,
-            gsmArenaUrl = item.gsmArenaUrl
+            gsmArenaUrl = item.gsmArenaUrl,
+            verifiedInches = item.displayInches.takeIf { it > 4.0 }?.toFloat(),
+            verifiedHeightMm = item.heightMm.takeIf { it > 0.0 }?.toFloat(),
+            verifiedWidthMm = item.widthMm.takeIf { it > 0.0 }?.toFloat()
         )
 
         searchAll(
@@ -484,14 +494,11 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         // Instant 0ms Room upgrade if this device was previously viewed
         if (!bypassCache) {
             gsmArenaRepository.findBestLocalSpec(query)?.let { localSpec ->
-                val enrichedLocal = if (localSpec.imageUrl.isBlank()) {
-                    localSpec.copy(
-                        imageUrl = fallbackImageUrl?.takeIf { it.isNotBlank() }
-                            ?: GsmArenaRepository.buildFallbackPhotoUrl(localSpec.model)
-                    )
-                } else {
-                    localSpec
-                }
+                val trustedLocalImg = localSpec.imageUrl.takeIf { GsmArenaRepository.isTrustedDeviceImageUrl(it) }
+                val trustedFallbackImg = fallbackImageUrl?.takeIf { GsmArenaRepository.isTrustedDeviceImageUrl(it) }
+                val enrichedLocal = localSpec.copy(
+                    imageUrl = trustedLocalImg ?: trustedFallbackImg.orEmpty()
+                )
                 _uiState.update { state ->
                     if (state.activeQuery.equals(query, ignoreCase = true)) {
                         state.copy(activeDeviceSpec = enrichedLocal)
@@ -552,12 +559,11 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         if (fetched != null) {
             _uiState.update { state ->
                 if (!state.activeQuery.equals(query, ignoreCase = true)) return@update state
-                val existingImg = state.activeDeviceSpec?.imageUrl?.takeIf { it.isNotBlank() }
-                val finalImg = fetched.imageUrl.ifBlank {
-                    fallbackImageUrl?.takeIf { it.isNotBlank() }
-                        ?: existingImg
-                        ?: GsmArenaRepository.buildFallbackPhotoUrl(fetched.model)
-                }
+                val existing = state.activeDeviceSpec
+                val existingTrustedImg = existing?.imageUrl?.takeIf { GsmArenaRepository.isTrustedDeviceImageUrl(it) }
+                val fetchedTrustedImg = fetched.imageUrl.takeIf { GsmArenaRepository.isTrustedDeviceImageUrl(it) }
+                val fallbackTrustedImg = fallbackImageUrl?.takeIf { GsmArenaRepository.isTrustedDeviceImageUrl(it) }
+                val finalImg = fetchedTrustedImg ?: fallbackTrustedImg ?: existingTrustedImg.orEmpty()
                 val enrichedFetched = if (finalImg != fetched.imageUrl) {
                     fetched.copy(imageUrl = finalImg)
                 } else {
@@ -1023,11 +1029,10 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
             _uiState.update { current ->
                 if (!current.activeQuery.equals(query, ignoreCase = true)) return@update current
                 val existingSpec = current.activeDeviceSpec
-                val mergedImage = upgradedSpec.imageUrl.ifBlank {
+                val mergedImage = listOf(
+                    upgradedSpec.imageUrl,
                     existingSpec?.imageUrl.orEmpty()
-                }.ifBlank {
-                    GsmArenaRepository.buildFallbackPhotoUrl(upgradedSpec.model)
-                }
+                ).firstOrNull { GsmArenaRepository.isTrustedDeviceImageUrl(it) }.orEmpty()
                 val mergedHeight = if (upgradedSpec.hasValidDimensions()) {
                     upgradedSpec.heightMm
                 } else {
@@ -1043,12 +1048,27 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                 } else {
                     existingSpec?.displayInches ?: 0.0
                 }
+                val mergedVerifiedCurved = upgradedSpec.verifiedIsCurved ?: existingSpec?.verifiedIsCurved
+                val mergedVerifiedCutout = upgradedSpec.verifiedCutoutType?.takeIf { it.isNotBlank() }
+                    ?: existingSpec?.verifiedCutoutType?.takeIf { it.isNotBlank() }
+                val mergedPanel = upgradedSpec.displayPanel?.takeIf { it.isNotBlank() }
+                    ?: existingSpec?.displayPanel?.takeIf { it.isNotBlank() }
                 val finalSpec = upgradedSpec.copy(
                     heightMm = mergedHeight,
                     widthMm = mergedWidth,
                     displayInches = mergedInches,
-                    isCurved = upgradedSpec.isCurved || (existingSpec?.isCurved == true),
-                    imageUrl = mergedImage
+                    isCurved = mergedVerifiedCurved == true,
+                    cutoutType = mergedVerifiedCutout.orEmpty(),
+                    imageUrl = mergedImage,
+                    verifiedInches = upgradedSpec.verifiedInches ?: existingSpec?.verifiedInches
+                        ?: mergedInches.takeIf { it > 4.0 }?.toFloat(),
+                    verifiedIsCurved = mergedVerifiedCurved,
+                    displayPanel = mergedPanel,
+                    verifiedCutoutType = mergedVerifiedCutout,
+                    verifiedHeightMm = upgradedSpec.verifiedHeightMm ?: existingSpec?.verifiedHeightMm
+                        ?: mergedHeight.takeIf { it > 0.0 }?.toFloat(),
+                    verifiedWidthMm = upgradedSpec.verifiedWidthMm ?: existingSpec?.verifiedWidthMm
+                        ?: mergedWidth.takeIf { it > 0.0 }?.toFloat()
                 )
                 current.copy(activeDeviceSpec = finalSpec)
             }

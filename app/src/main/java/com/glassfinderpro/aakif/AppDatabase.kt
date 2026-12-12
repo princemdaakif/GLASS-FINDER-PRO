@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [RecentSearch::class, DeviceSpecEntity::class],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -31,6 +31,17 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE device_specs ADD COLUMN verifiedInches REAL")
+                db.execSQL("ALTER TABLE device_specs ADD COLUMN verifiedIsCurved INTEGER")
+                db.execSQL("ALTER TABLE device_specs ADD COLUMN displayPanel TEXT")
+                db.execSQL("ALTER TABLE device_specs ADD COLUMN verifiedCutoutType TEXT")
+                db.execSQL("ALTER TABLE device_specs ADD COLUMN verifiedHeightMm REAL")
+                db.execSQL("ALTER TABLE device_specs ADD COLUMN verifiedWidthMm REAL")
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -38,8 +49,9 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "a2z_finder_database"
                 )
-                    .addMigrations(MIGRATION_2_3)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration(dropAllTables = true)
+                    .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
                     .build()
                 INSTANCE = instance
                 instance

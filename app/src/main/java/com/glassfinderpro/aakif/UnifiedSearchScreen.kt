@@ -197,19 +197,15 @@ fun UnifiedSearchScreen(
     fun buildAiSharePayload(resp: AiCompatibilityResponse): String = buildString {
         appendLine("Tempered Glass Match for ${resp.normalizedQuery.uppercase(Locale.ROOT)}")
         appendLine("Engine: Glass Finder AI (${resp.respondingAiName})")
-        (uiState.activeDeviceSpec ?: resp.heroSpec)?.takeIf { it.hasValidDimensions() }?.let { spec ->
+        val basicSpec = uiState.selectedDeviceSpec ?: resp.heroSpec?.toBasicDeviceSpec()
+        val dimText = basicSpec?.formattedDimensionsPill()
+        if (basicSpec != null && dimText != null) {
             appendLine(
-                String.format(
-                    Locale.US,
-                    "Dimensions: %.1f×%.1fmm • %.2f\" (%s %s)",
-                    spec.heightMm,
-                    spec.widthMm,
-                    spec.displayInches,
-                    if (spec.isCurved) "Curved" else "Flat",
-                    spec.formattedDeviceTypeLabel()
-                )
+                "Dimensions: $dimText • ${basicSpec.formattedDisplayPill()} (${basicSpec.formattedDeviceTypeLabel()})"
             )
-        } ?: resp.specSummary?.let { appendLine("Display Spec: $it") }
+        } else {
+            resp.specSummary?.let { appendLine("Display Spec: $it") }
+        }
         appendLine()
         appendLine("★ ${resp.normalizedQuery.uppercase(Locale.ROOT)}")
         resp.matchedModels.forEach { appendLine("- $it") }
@@ -400,7 +396,7 @@ fun UnifiedSearchScreen(
                 val activeTab = if (uiState.hasSearched) uiState.selectedCatalogTab else CatalogApiTab.MEIBO
 
                 val activeAiSuccessResp = (uiState.aiState as? AiResponseUiState.Success)?.response
-                val topSpec = uiState.selectedDeviceSpec ?: uiState.activeDeviceSpec ?: activeAiSuccessResp?.heroSpec
+                val topSpec = uiState.selectedDeviceSpec ?: activeAiSuccessResp?.heroSpec?.toBasicDeviceSpec()
 
                 LazyColumn(
                     state = listState,
@@ -423,13 +419,13 @@ fun UnifiedSearchScreen(
                             val resolvedModelForPhoto = topSpec?.model?.ifBlank { activeAiSuccessResp?.normalizedQuery }
                                 ?: activeAiSuccessResp?.normalizedQuery
                                 ?: uiState.activeQuery
+                            val trustedMasterImg = activeAiSuccessResp?.masterImageUrl
+                                ?.takeIf { GsmArenaRepository.isTrustedDeviceImageUrl(it) }
+                                .orEmpty()
                             CompactDeviceSpecHeaderCard(
                                 spec = topSpec,
                                 fallbackTitle = resolvedModelForPhoto.ifBlank { uiState.activeQuery },
-                                fallbackPhotoUrl = activeAiSuccessResp?.masterImageUrl?.ifBlank {
-                                    GsmArenaRepository.buildFallbackPhotoUrl(resolvedModelForPhoto)
-                                } ?: GsmArenaRepository.buildFallbackPhotoUrl(resolvedModelForPhoto),
-                                fallbackSpecSummary = activeAiSuccessResp?.specSummary,
+                                fallbackPhotoUrl = trustedMasterImg,
                                 cardRadius = cardRadius,
                                 onPhotoClick = { url, title, subtitle ->
                                     onOpenImage(url, title, subtitle)
@@ -1194,21 +1190,21 @@ private fun AiResponseLoadingCard(
 
 /**
  * Clean Compact Top Basic Device Spec Card (shown immediately on BOTH Dropdown Select & Direct Submit):
- * - Left: 60.dp × 80.dp rounded product photo in crisp white frame with 1.dp border (zoomable on tap;
+ * - Left: 62.dp × 82.dp rounded product photo in crisp white frame with 1.dp border (zoomable on tap;
  *   clean phone/tablet vector icon fallback if photo unavailable).
  * - Right:
  *     - Model Name (16.sp, Bold) + Brand badge (`VIVO` / `SAMSUNG` / `APPLE` etc.)
- *     - 2 Clean Basic Spec Pills:
- *         1. Display size & profile (e.g., `6.78" Curved` or `6.67" Flat`)
- *         2. Dimensions (e.g., `162.4 × 76.0 mm`)
+ *     - Verified Basic Spec Pills (never guesses "Flat" or "Punch-Hole" when unverified):
+ *         1. Display size & verified profile/panel (e.g., `6.78" Curved` / `6.74" Flat` / `6.78" AMOLED`)
+ *         2. Dimensions (e.g., `164.2 × 74.4 mm`, omitted if unavailable)
+ *         3. Verified cutout pill (e.g., `Punch-Hole` / `Pill / Island`, omitted if null)
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CompactDeviceSpecHeaderCard(
-    spec: DeviceSpecEntity?,
+    spec: DeviceSpec?,
     fallbackTitle: String,
     fallbackPhotoUrl: String,
-    fallbackSpecSummary: String?,
     cardRadius: androidx.compose.ui.unit.Dp,
     onPhotoClick: (url: String, title: String, subtitle: String) -> Unit
 ) {
@@ -1217,31 +1213,18 @@ private fun CompactDeviceSpecHeaderCard(
     val displayTitle = spec?.model?.takeIf { it.isNotBlank() } ?: fallbackTitle
     val brandBadge = (spec?.brand?.takeIf { it.isNotBlank() }
         ?: GsmArenaRepository.extractBrandFromModel(displayTitle)).uppercase(Locale.ROOT)
-    val photoUrl = spec?.imageUrl?.takeIf { it.isNotBlank() } ?: fallbackPhotoUrl
-    val isCurved = spec?.isCurved == true ||
-        (fallbackSpecSummary?.contains("Curved", ignoreCase = true) == true)
+    val photoUrl = spec?.imageUrl?.takeIf { GsmArenaRepository.isTrustedDeviceImageUrl(it) }
+        ?: fallbackPhotoUrl.takeIf { GsmArenaRepository.isTrustedDeviceImageUrl(it) }
+        ?: ""
     val isTablet = spec?.isTablet() == true ||
         DeviceSpecEntity.inferDeviceType(displayTitle) == DeviceSpecEntity.DEVICE_TYPE_TABLET
     val placeholderIcon = if (isTablet) Icons.Default.TabletAndroid else Icons.Default.Smartphone
 
-    val displayProfilePill = remember(spec, isCurved, fallbackSpecSummary) {
-        when {
-            spec != null && spec.displayInches > 4.0 -> {
-                val inchStr = String.format(Locale.US, "%.2f\"", spec.displayInches).replace(".00\"", "\"")
-                val profileStr = if (spec.isCurved) "Curved" else "Flat"
-                "$inchStr $profileStr"
-            }
-            !fallbackSpecSummary.isNullOrBlank() -> fallbackSpecSummary
-            else -> if (isTablet) "Tablet" else "Smartphone"
-        }
+    val displayProfilePill = remember(spec, isTablet) {
+        spec?.formattedDisplayPill() ?: if (isTablet) "Tablet" else "Smartphone"
     }
-    val dimensionsPill = remember(spec) {
-        if (spec != null && spec.hasValidDimensions()) {
-            String.format(Locale.US, "%.1f × %.1f mm", spec.heightMm, spec.widthMm)
-        } else {
-            null
-        }
-    }
+    val dimensionsPill = remember(spec) { spec?.formattedDimensionsPill() }
+    val cutoutPill = remember(spec) { spec?.formattedCutoutLabel() }
 
     NeoCard(
         modifier = Modifier
@@ -1267,10 +1250,10 @@ private fun CompactDeviceSpecHeaderCard(
                         onPhotoClick(
                             photoUrl,
                             displayTitle,
-                            listOfNotNull(displayProfilePill, dimensionsPill).joinToString(" • ")
+                            listOfNotNull(displayProfilePill, dimensionsPill, cutoutPill).joinToString(" • ")
                         )
                     }
-                    .padding(3.dp)
+                    .padding(4.dp)
                     .testTag("spec_header_photo"),
                 contentAlignment = Alignment.Center
             ) {
@@ -1316,7 +1299,7 @@ private fun CompactDeviceSpecHeaderCard(
                 }
             }
 
-            // Right: Model Name + Brand Badge + 2 Clean Basic Spec Pills
+            // Right: Model Name + Brand Badge + Verified Spec Pills
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1360,12 +1343,16 @@ private fun CompactDeviceSpecHeaderCard(
                     }
                 }
 
-                // 2 Clean Basic Spec Pills: Display Size & Profile + Body Dimensions
+                // Verified Spec Pills: Display Size/Profile + Dimensions + Cutout (only when verified)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    val profileColor = if (isCurved) AccentAmber else AccentEmerald
+                    val profileColor = when (spec?.isCurved) {
+                        true -> AccentAmber
+                        false -> AccentEmerald
+                        null -> colors.accent
+                    }
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = profileColor.copy(alpha = 0.13f),
@@ -1399,6 +1386,27 @@ private fun CompactDeviceSpecHeaderCard(
                                     fontWeight = FontWeight.SemiBold
                                 ),
                                 color = colors.textPrimary,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    if (!cutoutPill.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = colors.secondaryCard,
+                            border = BorderStroke(0.8.dp, colors.border),
+                            modifier = Modifier.testTag("spec_pill_cutout")
+                        ) {
+                            Text(
+                                text = cutoutPill,
+                                style = NeoTextStyles.MonoSmall.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = colors.textSecondary,
                                 maxLines = 1,
                                 softWrap = false,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
