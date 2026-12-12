@@ -142,7 +142,8 @@ class CatalogMoldSynthesisTest {
         val v80FeOutcome = index.search("V80 FE")
         assertEquals(1, v80FeOutcome.fromMeiboCount)
         assertTrue(v80FeOutcome.matchedModels.any { it.equals("Vivo V80 FE", ignoreCase = true) })
-        assertTrue(v80FeOutcome.matchedModels.any { it.equals("Vivo V80 Lite", ignoreCase = true) })
+        // Sibling variant of the searched model (V80 Lite vs V80 FE) is hidden from results
+        assertFalse(v80FeOutcome.matchedModels.any { it.equals("Vivo V80 Lite", ignoreCase = true) })
 
         // Compound brand prefix Nothing CMF Phone 2 Pro == CMF Phone 2 Pro collapses to 1 item
         val cmfOutcome = index.search("CMF Phone 2 Pro")

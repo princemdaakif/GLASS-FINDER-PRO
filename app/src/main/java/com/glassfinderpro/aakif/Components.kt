@@ -2009,7 +2009,8 @@ fun DeviceChips(
         ExactModelMatcher.parseEntryModels(devices)
     }
 
-    // Partition exact matched (starred) models at top and remaining compatible models below
+    // Partition exact matched (starred) models at top and remaining compatible models below,
+    // hiding any sibling variants of the searched model
     val partitioned = remember(parsedDevices, searchHighlight) {
         val qKey = ExactModelMatcher.parseKey(searchHighlight)
         if (!qKey.isValid) {
@@ -2018,6 +2019,7 @@ fun DeviceChips(
             val matched = ArrayList<String>()
             val others = ArrayList<String>()
             for (entry in parsedDevices) {
+                if (ExactModelMatcher.isSiblingVariantOfQuery(entry.key, qKey)) continue
                 if (ExactModelMatcher.isExactMatch(entry.key, qKey)) {
                     matched.add(entry.displayName)
                 } else {

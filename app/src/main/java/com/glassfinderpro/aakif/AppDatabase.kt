@@ -21,6 +21,45 @@ abstract class AppDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `device_specs` (
+                        `modelKey` TEXT NOT NULL,
+                        `model` TEXT NOT NULL,
+                        `brand` TEXT NOT NULL,
+                        `heightMm` REAL NOT NULL,
+                        `widthMm` REAL NOT NULL,
+                        `screenAreaCm2` REAL NOT NULL,
+                        `bodyToScreenPct` REAL NOT NULL,
+                        `displayInches` REAL NOT NULL,
+                        `isCurved` INTEGER NOT NULL,
+                        `cutoutType` TEXT NOT NULL,
+                        `knownAsJson` TEXT NOT NULL,
+                        `imageUrl` TEXT NOT NULL,
+                        `gsmArenaUrl` TEXT NOT NULL,
+                        `lastUpdated` INTEGER NOT NULL,
+                        `fitYesCount` INTEGER NOT NULL,
+                        `fitNoCount` INTEGER NOT NULL,
+                        `excludedModelsJson` TEXT NOT NULL,
+                        `isOfflineSeed` INTEGER NOT NULL,
+                        PRIMARY KEY(`modelKey`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_device_specs_brand` ON `device_specs` (`brand`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_device_specs_model` ON `device_specs` (`model`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_device_specs_heightMm_widthMm` ON `device_specs` (`heightMm`, `widthMm`)"
+                )
+            }
+        }
+
         private val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
@@ -102,9 +141,18 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "a2z_finder_database"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_6, MIGRATION_5_6, MIGRATION_6_7)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_6,
+                        MIGRATION_5_6,
+                        MIGRATION_6_7
+                    )
+                    // Note: in Room 2.7.0, fallbackToDestructiveMigration(dropAllTables = true)
+                    // covers BOTH upgrades and downgrades; calling fallbackToDestructiveMigrationOnDowngrade
+                    // afterwards would reset requireMigration = true and break upgrade fallback.
                     .fallbackToDestructiveMigration(dropAllTables = true)
-                    .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
                     .build()
                 INSTANCE = instance
                 instance

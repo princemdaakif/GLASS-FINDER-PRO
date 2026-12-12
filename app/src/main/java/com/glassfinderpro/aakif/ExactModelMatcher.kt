@@ -169,6 +169,18 @@ object ExactModelMatcher {
         """^[A-Za-z]{1,4}(?:-[A-Za-z0-9]{1,8}){2,3}$"""
     )
 
+    private val VARIANT_MULTI_WORD_SUFFIXES: Set<String> = setOf(
+        "pro", "plus", "max", "lite", "fe", "ultra", "neo", "turbo", "+"
+    )
+
+    private val VARIANT_SINGLE_LETTER_SUFFIXES: Set<Char> = setOf(
+        'x', 's', 't', 'i', 'e'
+    )
+
+    private val VARIANT_ATTACHED_WORD_SUFFIXES: List<String> = listOf(
+        "ultra", "turbo", "plus", "lite", "pro", "max", "neo", "fe"
+    )
+
     private fun isOpenBracket(c: Char): Boolean =
         c == '(' || c == '[' || c == '{' || c == '（' || c == '【'
 
@@ -331,6 +343,135 @@ object ExactModelMatcher {
 
         val finalBrand = detectedBrand ?: inheritedBrand?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }
         return ModelKey(brand = finalBrand, model = model)
+    }
+
+    /**
+     * Extracts the base model name by stripping trailing variant suffixes:
+     * `x`, `s`, `T`, `i`, `e`, `Pro`, `Plus`, `Max`, `Lite`, `FE`, `Ultra`, `Neo`, `Turbo` (and `+`).
+     * Single-letter attached or spaced suffixes (`x`, `s`, `t`, `i`, `e`) are stripped only when
+     * immediately preceded by a digit so plain words like `"edge"`, `"mate"`, `"hot"`, or `"iphone x"`
+     * are never corrupted.
+     */
+    fun extractBaseModel(normalizedModel: String): String {
+        val tokens = normalizedModel.trim()
+            .lowercase(Locale.ROOT)
+            .split(' ')
+            .filter { it.isNotEmpty() }
+            .toMutableList()
+        if (tokens.isEmpty()) return ""
+
+        var changed = true
+        while (changed && tokens.isNotEmpty()) {
+            changed = false
+
+            if (tokens.size >= 2) {
+                val lastRaw = tokens.last()
+                val lastNoPlus = lastRaw.trimEnd('+')
+                if (lastRaw in VARIANT_MULTI_WORD_SUFFIXES ||
+                    (lastNoPlus.isNotEmpty() && lastNoPlus in VARIANT_MULTI_WORD_SUFFIXES)
+                ) {
+                    tokens.removeAt(tokens.lastIndex)
+                    changed = true
+                    continue
+                }
+                if (lastRaw.length == 1 &&
+                    lastRaw[0] in VARIANT_SINGLE_LETTER_SUFFIXES &&
+                    tokens[tokens.lastIndex - 1].any { it.isDigit() }
+                ) {
+                    tokens.removeAt(tokens.lastIndex)
+                    changed = true
+                    continue
+                }
+            }
+
+            val last = tokens.last()
+            if (last.length >= 2 && last.endsWith('+') && last[last.length - 2].isDigit()) {
+                tokens[tokens.lastIndex] = last.dropLast(1)
+                changed = true
+                continue
+            }
+
+            var strippedWord = false
+            for (suffix in VARIANT_ATTACHED_WORD_SUFFIXES) {
+                if (last.length > suffix.length + 1 &&
+                    last.endsWith(suffix) &&
+                    last[last.length - suffix.length - 1].isDigit()
+                ) {
+                    tokens[tokens.lastIndex] = last.substring(0, last.length - suffix.length)
+                    strippedWord = true
+                    break
+                }
+            }
+            if (strippedWord) {
+                changed = true
+                continue
+            }
+
+            if (last.length >= 2 &&
+                last.last() in VARIANT_SINGLE_LETTER_SUFFIXES &&
+                last[last.length - 2].isDigit()
+            ) {
+                tokens[tokens.lastIndex] = last.dropLast(1)
+                changed = true
+            }
+        }
+
+        return tokens.joinToString(" ").trim()
+    }
+
+    /**
+     * Returns true when [candidate] is a DIFFERENT variant of the same brand and base model
+     * as [query] (e.g. searching Vivo T5 hides Vivo T5x / T5 Pro / T5 Lite; searching Vivo T5x
+     * hides Vivo T5; searching Vivo T5 never hides OPPO A6 / A6s / A6x).
+     * Never returns true for the exact searched model itself.
+     */
+    fun isSiblingVariantOfQuery(candidate: ModelKey, query: ModelKey): Boolean {
+        if (!candidate.isValid || !query.isValid) return false
+        if (isExactMatch(candidate, query)) return false
+        if (candidate.brand != null && query.brand != null && candidate.brand != query.brand) {
+            return false
+        }
+        val candBase = extractBaseModel(candidate.model)
+        val queryBase = extractBaseModel(query.model)
+        if (candBase.isEmpty() || queryBase.isEmpty()) return false
+        return candBase == queryBase
+    }
+
+    /**
+     * Returns true when [candidateRaw] is a sibling variant of [queryRaw] that should be hidden
+     * from search results.
+     */
+    fun isSiblingVariantOfQuery(
+        candidateRaw: String,
+        queryRaw: String,
+        candidateInheritedBrand: String? = null
+    ): Boolean {
+        val qKey = parseKey(queryRaw)
+        if (!qKey.isValid) return false
+        val cKey = parseKey(candidateRaw, inheritedBrand = candidateInheritedBrand)
+        return isSiblingVariantOfQuery(cKey, qKey)
+    }
+
+    /**
+     * Returns a view-only copy of [product] with clean display names and sibling variants of
+     * [queryKey] hidden. Never mutates saved server data.
+     */
+    fun toFilteredMeiboProductView(product: ProductItem, queryKey: ModelKey): ProductItem {
+        val visibleModels = extractMeiboGroupModels(product)
+            .filterNot { isSiblingVariantOfQuery(it.key, queryKey) }
+            .map { it.displayName }
+        return product.copy(mobiles = visibleModels)
+    }
+
+    /**
+     * Returns a view-only copy of [group] with clean display names and sibling variants of
+     * [queryKey] hidden. Never mutates saved server data.
+     */
+    fun toFilteredNeMinuteGroupView(group: DeviceGroup, queryKey: ModelKey): DeviceGroup {
+        val visibleModels = extractNeMinuteGroupModels(group)
+            .filterNot { isSiblingVariantOfQuery(it.key, queryKey) }
+            .map { it.displayName }
+        return group.copy(devices = visibleModels)
     }
 
     /**
@@ -548,19 +689,29 @@ object ExactModelMatcher {
 
     /**
      * Shared Meibo catalog filter: shows a Meibo glass group ONLY if at least one of its
-     * normalized model keys is an exact match for [query].
+     * normalized model keys is an exact match for [query], and hides sibling variants of
+     * [query] in the returned view copy without touching saved server data.
      */
     fun filterMeiboProducts(products: List<ProductItem>, query: String): List<ProductItem> {
         val qKey = parseKey(query)
         if (!qKey.isValid) return emptyList()
-        return products.filter { product ->
-            extractMeiboGroupModels(product).any { isExactMatch(it.key, qKey) }
+        return products.mapNotNull { product ->
+            val entries = extractMeiboGroupModels(product)
+            if (entries.any { isExactMatch(it.key, qKey) }) {
+                val visibleModels = entries
+                    .filterNot { isSiblingVariantOfQuery(it.key, qKey) }
+                    .map { it.displayName }
+                product.copy(mobiles = visibleModels)
+            } else {
+                null
+            }
         }
     }
 
     /**
      * Shared NE-Minute catalog filter: keeps ONLY glass groups ([DeviceGroup]) where at least
-     * one model key is an exact match for [query], and returns ONLY items with >= 1 matched group.
+     * one model key is an exact match for [query], hides sibling variants of [query] in the
+     * returned view copy without touching saved server data, and returns ONLY items with >= 1 matched group.
      */
     fun filterNeMinuteItems(items: List<NEMinuteItem>, query: String): List<NEMinuteItem> {
         val qKey = parseKey(query)
@@ -576,8 +727,16 @@ object ExactModelMatcher {
                 emptyList()
             }
 
-            val matchedGroups = groups.filter { group ->
-                extractNeMinuteGroupModels(group).any { isExactMatch(it.key, qKey) }
+            val matchedGroups = groups.mapNotNull { group ->
+                val entries = extractNeMinuteGroupModels(group)
+                if (entries.any { isExactMatch(it.key, qKey) }) {
+                    val visibleModels = entries
+                        .filterNot { isSiblingVariantOfQuery(it.key, qKey) }
+                        .map { it.displayName }
+                    group.copy(devices = visibleModels)
+                } else {
+                    null
+                }
             }
             if (matchedGroups.isNotEmpty()) {
                 matchedItems.add(

@@ -156,13 +156,16 @@ internal class CatalogSearchIndex private constructor(
             )
         }
 
-        val meiboTabProducts = if (meiboCategoryId.isNotBlank()) {
-            matchedMeiboMolds.map { it.product }.filter { it.categoryId == meiboCategoryId }
-        } else {
-            matchedMeiboMolds.map { it.product }
-        }
+        val meiboTabProducts = matchedMeiboMolds
+            .filter { meiboCategoryId.isBlank() || it.product.categoryId == meiboCategoryId }
+            .map { mold ->
+                val visibleModels = mold.entries
+                    .filterNot { ExactModelMatcher.isSiblingVariantOfQuery(it.key, queryKey) }
+                    .map { it.displayName }
+                mold.product.copy(mobiles = visibleModels)
+            }
 
-        val neMinuteTabItems = buildMatchedNeMinuteItems(matchedNeMinuteMolds)
+        val neMinuteTabItems = buildMatchedNeMinuteItems(matchedNeMinuteMolds, queryKey)
         val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
 
         return CatalogSearchOutcome(
@@ -178,15 +181,24 @@ internal class CatalogSearchIndex private constructor(
         )
     }
 
-    private fun buildMatchedNeMinuteItems(molds: List<IndexedNeMinuteMold>): List<NEMinuteItem> {
+    private fun buildMatchedNeMinuteItems(
+        molds: List<IndexedNeMinuteMold>,
+        queryKey: ExactModelMatcher.ModelKey
+    ): List<NEMinuteItem> {
         if (molds.isEmpty()) return emptyList()
         val groupedByItem = LinkedHashMap<Int, Pair<NEMinuteItem, MutableList<DeviceGroup>>>()
+        val seenRawGroups = HashMap<Int, MutableList<DeviceGroup>>()
         for (mold in molds) {
             val pair = groupedByItem.getOrPut(mold.itemIndex) {
                 mold.item to ArrayList()
             }
-            if (pair.second.none { it === mold.group }) {
-                pair.second.add(mold.group)
+            val rawSeen = seenRawGroups.getOrPut(mold.itemIndex) { ArrayList() }
+            if (rawSeen.none { it === mold.group }) {
+                rawSeen.add(mold.group)
+                val visibleModels = mold.entries
+                    .filterNot { ExactModelMatcher.isSiblingVariantOfQuery(it.key, queryKey) }
+                    .map { it.displayName }
+                pair.second.add(mold.group.copy(devices = visibleModels))
             }
         }
         return groupedByItem.values.map { (item, matchedGroups) ->
@@ -306,6 +318,7 @@ internal class CatalogSearchIndex private constructor(
             ) {
                 val key = entry.key
                 if (!key.isValid) return
+                if (ExactModelMatcher.isSiblingVariantOfQuery(key, queryKey)) return
                 val brandMap = byModel.getOrPut(key.model) { LinkedHashMap() }
                 val existing = brandMap[key.brand]
                 if (existing == null) {
@@ -390,6 +403,7 @@ internal class CatalogSearchIndex private constructor(
             }
 
             return mergedSlots
+                .filterNot { ExactModelMatcher.isSiblingVariantOfQuery(it.key, queryKey) }
                 .sortedWith(
                     compareByDescending<CandidateSlot> { if (ExactModelMatcher.isExactMatch(it.key, queryKey)) 1 else 0 }
                         .thenByDescending { if (it.sourcesMask == 3) 1 else 0 }
