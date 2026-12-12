@@ -196,7 +196,9 @@ class MainActivity : ComponentActivity() {
                 val activityLifecycleOwner = LocalLifecycleOwner.current
 
                 fun handleDiscoveredRelease(release: AppReleaseInfo) {
-                    if (AppUpdateManager.isUpdateWorkActive()) return
+                    if (AppUpdateManager.isUpdateWorkActive() || AppUpdateManager.isAwaitingInstallConfirmation()) {
+                        return
+                    }
                     if (autoBackgroundUpdate && AppUpdateManager.canInstallUnknownApps(applicationContext)) {
                         AppUpdateManager.startBackgroundDownloadAndInstall(
                             context = applicationContext,
@@ -259,21 +261,25 @@ class MainActivity : ComponentActivity() {
                     val observer = LifecycleEventObserver { _, event ->
                         if (event == Lifecycle.Event.ON_RESUME) {
                             if (hasResumedOnce) {
-                                scope.launch(Dispatchers.IO + resumeHandler) {
-                                    try {
-                                        when (val res = AppUpdateManager.checkForUpdate(
-                                            context = applicationContext,
-                                            themePreferences = themePreferences,
-                                            force = false
-                                        )) {
-                                            is UpdateCheckResult.UpdateAvailable -> {
-                                                withContext(Dispatchers.Main) {
-                                                    handleDiscoveredRelease(res.release)
+                                if (!AppUpdateManager.isUpdateWorkActive() &&
+                                    !AppUpdateManager.isAwaitingInstallConfirmation()
+                                ) {
+                                    scope.launch(Dispatchers.IO + resumeHandler) {
+                                        try {
+                                            when (val res = AppUpdateManager.checkForUpdate(
+                                                context = applicationContext,
+                                                themePreferences = themePreferences,
+                                                force = false
+                                            )) {
+                                                is UpdateCheckResult.UpdateAvailable -> {
+                                                    withContext(Dispatchers.Main) {
+                                                        handleDiscoveredRelease(res.release)
+                                                    }
                                                 }
+                                                else -> Unit
                                             }
-                                            else -> Unit
-                                        }
-                                    } catch (_: Throwable) {}
+                                        } catch (_: Throwable) {}
+                                    }
                                 }
                             } else {
                                 hasResumedOnce = true

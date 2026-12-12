@@ -133,12 +133,12 @@ object SmartQueryEngine {
         Regex("""[(（\[]?\s*开槽通用款\s*[)）\]]?""") to " (Universal Notch) ",
         Regex("""[(（\[]?\s*通用款\s*[)）\]]?""") to " (Universal) ",
         Regex("""[(（\[]?\s*开槽\s*[)）\]]?""") to " (Notch) ",
-        Regex("""[(（\[]?\s*曲屏\s*[)）\]]?""") to " (Curved) ",
+        Regex("""[(（\[]?\s*(?:曲面|曲屏)\s*[)）\]]?""") to " (Curved) ",
         Regex("""[(（\[]?\s*直屏\s*[)）\]]?""") to " (Flat) ",
         Regex("""[(（\[]?\s*全胶\s*[)）\]]?""") to " (Full Glue) ",
         Regex("""[(（\[]?\s*高清\s*[)）\]]?""") to " (Clear) ",
         Regex("""[(（\[]?\s*防窥\s*[)）\]]?""") to " (Privacy) ",
-        Regex("""[(（\[]?\s*玻璃\s*[)）\]]?""") to " ",
+        Regex("""[(（\[]?\s*(?:钢化膜|保护膜|贴膜|防爆膜|玻璃)\s*[)）\]]?""") to " ",
         Regex("""[（【]""") to " (",
         Regex("""[）】]""") to ") ",
         Regex("""[、，。；：]""") to " "
@@ -607,7 +607,7 @@ object SmartQueryEngine {
                 .filter { it.isNotBlank() }
             if (tokens.isEmpty()) return false
             val body = tokens.joinToString("""[\s\-]*""") { Regex.escape(it) }
-            val trailingGuard = """(?![a-z0-9+])(?!\s*(?:pro\s*max|pro\+|pro\s*plus|pro\b|ultra\b|plus\b|lite\b|play\b|neo\b|mini\b|max\b|fe\b|se\b|core\b|active\b|turbo\b|edge\b|air\b|prime\b|smart\b|fold\b|flip\b|s\b|x\b|e\b|c\b))"""
+            val trailingGuard = """(?![a-z0-9+])(?!\s*(?:pro\s*max|pro\+|pro\s*plus|pro\b|ultra\b|plus\b|lite\b|play\b|neo\b|mini\b|max\b|fe\b|se\b|gt\b|ce\b|core\b|active\b|turbo\b|edge\b|air\b|prime\b|power\b|smart\b|fusion\b|fold\b|flip\b|s\b|x\b|e\b|c\b|r\b|i\b))"""
             val regex = Regex("""(?i)(?<![a-z0-9])$body$trailingGuard""")
             return regex.containsMatchIn(cleanText)
         }
@@ -705,7 +705,7 @@ object SmartQueryEngine {
             if (strippedTokens.isNotEmpty()) {
                 val body = strippedTokens.joinToString("""[\s\-]*""") { Regex.escape(it) }
                 val trailingGuard =
-                    """(?![a-z0-9+])(?!\s*(?:pro\s*max|pro\+|pro\s*plus|pro\b|ultra\b|plus\b|lite\b|play\b|neo\b|mini\b|max\b|fe\b|se\b|core\b|active\b|turbo\b|edge\b|air\b|prime\b|smart\b|fold\b|flip\b|s\b|x\b|e\b|c\b|r\b|i\b))"""
+                    """(?![a-z0-9+])(?!\s*(?:pro\s*max|pro\+|pro\s*plus|pro\b|ultra\b|plus\b|lite\b|play\b|neo\b|mini\b|max\b|fe\b|se\b|gt\b|ce\b|core\b|active\b|turbo\b|edge\b|air\b|prime\b|power\b|smart\b|fusion\b|fold\b|flip\b|s\b|x\b|e\b|c\b|r\b|i\b))"""
                 val regex = Regex("""(?i)(?<![a-z0-9])$body$trailingGuard""")
                 if (regex.containsMatchIn(cleanEntry)) return true
             }

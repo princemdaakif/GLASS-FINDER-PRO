@@ -132,6 +132,7 @@ object AppUpdateManager {
     private val updaterScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val isCheckInFlight = AtomicBoolean(false)
     private val isDownloadInFlight = AtomicBoolean(false)
+    private val isAwaitingInstallConfirmation = AtomicBoolean(false)
 
     @Volatile
     private var activeUpdateJob: Job? = null
@@ -163,8 +164,14 @@ object AppUpdateManager {
         - **Uninterrupted Background Downloads**: Dual-endpoint GitHub asset streaming with binary APK verification, live notification progress, and automatic silent-capable installation on Android 12+.
     """.trimIndent()
 
+    fun isAwaitingInstallConfirmation(): Boolean {
+        return isAwaitingInstallConfirmation.get() ||
+            _installState.value is InstallState.PendingUserConfirmation
+    }
+
     fun isUpdateWorkActive(): Boolean {
         return isDownloadInFlight.get() ||
+            isAwaitingInstallConfirmation() ||
             _downloadState.value is UpdateDownloadState.Downloading ||
             _installState.value is InstallState.Installing
     }
@@ -201,6 +208,10 @@ object AppUpdateManager {
         minimized: Boolean = false
     ) {
         val appCtx = context.applicationContext
+        if (isAwaitingInstallConfirmation()) {
+            if (minimized) _isMinimizedToBackground.value = true
+            return
+        }
         if (isDownloadInFlight.get() && activeUpdateJob?.isActive == true) {
             // Already running for a release — keep it alive without interrupting
             if (minimized) _isMinimizedToBackground.value = true
@@ -266,8 +277,16 @@ object AppUpdateManager {
      * Retries automatic installation if a validated APK is already on disk,
      * otherwise triggers a fresh background download + install.
      */
-    fun retryInstallOrDownload(context: Context, release: AppReleaseInfo) {
+    fun retryInstallOrDownload(
+        context: Context,
+        release: AppReleaseInfo,
+        forceRetry: Boolean = false
+    ) {
         val appCtx = context.applicationContext
+        if (isAwaitingInstallConfirmation()) {
+            if (!forceRetry) return
+            isAwaitingInstallConfirmation.set(false)
+        }
         val cachedApk = File(getUpdatesDirectory(appCtx), "Glass-Finder-v${release.versionName}.apk")
         if (isValidApkFile(cachedApk, release.apkSizeBytes)) {
             if (isDownloadInFlight.get() && activeUpdateJob?.isActive == true) return
@@ -293,6 +312,7 @@ object AppUpdateManager {
         activeUpdateJob?.cancel()
         activeUpdateJob = null
         isDownloadInFlight.set(false)
+        isAwaitingInstallConfirmation.set(false)
         _downloadState.value = UpdateDownloadState.Idle
         _installState.value = InstallState.Idle
         _isMinimizedToBackground.value = false
@@ -306,11 +326,13 @@ object AppUpdateManager {
     }
 
     internal fun reportPendingUserAction(context: Context, versionName: String) {
+        isAwaitingInstallConfirmation.set(true)
         cancelProgressNotification(context.applicationContext)
         _installState.value = InstallState.PendingUserConfirmation(versionName)
     }
 
     internal fun reportInstallSuccess(context: Context, versionName: String) {
+        isAwaitingInstallConfirmation.set(false)
         val appCtx = context.applicationContext
         val resolvedVersion = versionName.ifBlank { getPendingInstallVersion(appCtx) }
             .ifBlank { BuildConfig.VERSION_NAME }
@@ -326,12 +348,14 @@ object AppUpdateManager {
     }
 
     internal fun reportSignatureConflict(context: Context, rawMessage: String) {
+        isAwaitingInstallConfirmation.set(false)
         cancelProgressNotification(context.applicationContext)
         _isMinimizedToBackground.value = false
         _installState.value = InstallState.SignatureConflict(rawMessage)
     }
 
     internal fun reportInstallFailure(context: Context, message: String) {
+        isAwaitingInstallConfirmation.set(false)
         cancelProgressNotification(context.applicationContext)
         _isMinimizedToBackground.value = false
         _installState.value = InstallState.Failed(message)
@@ -1018,6 +1042,9 @@ object AppUpdateManager {
         versionName: String
     ): Boolean = withContext(Dispatchers.IO) {
         val appCtx = context.applicationContext
+        if (isAwaitingInstallConfirmation()) {
+            return@withContext false
+        }
         if (!isValidApkFile(apkFile)) {
             reportInstallFailure(appCtx, "Downloaded APK file failed integrity verification. Tap Retry.")
             return@withContext false

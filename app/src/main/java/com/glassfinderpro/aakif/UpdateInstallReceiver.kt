@@ -29,15 +29,20 @@ class UpdateInstallReceiver : BroadcastReceiver() {
 
         when (status) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
-                AppUpdateManager.reportPendingUserAction(context, versionName)
+                if (AppUpdateManager.isAwaitingInstallConfirmation()) {
+                    return
+                }
                 val confirmIntent = IntentCompat.getParcelableExtra(
                     intent,
                     Intent.EXTRA_INTENT,
                     Intent::class.java
                 )
                 if (confirmIntent != null) {
+                    AppUpdateManager.reportPendingUserAction(context, versionName)
                     try {
-                        confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        confirmIntent.addFlags(
+                            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                        )
                         context.startActivity(confirmIntent)
                     } catch (e: Exception) {
                         AppUpdateManager.reportInstallFailure(

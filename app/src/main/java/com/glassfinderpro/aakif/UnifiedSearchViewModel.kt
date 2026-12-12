@@ -119,7 +119,10 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
     private var aiJob: Job? = null
     private var meiboJob: Job? = null
     private var neMinuteJob: Job? = null
+    private var catalogSynthesisJob: Job? = null
     private var autocompleteJob: Job? = null
+    @Volatile
+    private var searchStartedAtMs: Long = 0L
 
     init {
         observeAiPreferences()
@@ -215,6 +218,11 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                     aiState = AiResponseUiState.Success(cached),
                     activeDeviceSpec = curr.activeDeviceSpec ?: cached.heroSpec
                 )
+            }
+            if (mode == AiTabMode.SERVER_MERGE &&
+                (state.meiboProducts.isNotEmpty() || state.neMinuteItems.isNotEmpty())
+            ) {
+                triggerServerMergeCatalogSynthesis(q)
             }
             return
         }
@@ -508,11 +516,13 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
             )
         }
 
+        searchStartedAtMs = System.currentTimeMillis()
         searchMasterJob?.cancel()
         specJob?.cancel()
         aiJob?.cancel()
         meiboJob?.cancel()
         neMinuteJob?.cancel()
+        catalogSynthesisJob?.cancel()
 
         searchMasterJob = viewModelScope.launch(Dispatchers.IO + safeHandler) {
             coroutineScope {
@@ -597,6 +607,57 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                     state
                 }
             }
+            triggerServerMergeCatalogSynthesis(query)
+        }
+    }
+
+    private fun triggerServerMergeCatalogSynthesis(query: String) {
+        val q = query.trim()
+        if (q.isEmpty()) return
+        val snapshot = _uiState.value
+        if (snapshot.aiTabMode != AiTabMode.SERVER_MERGE) return
+        if (!snapshot.activeQuery.equals(q, ignoreCase = true)) return
+        if (snapshot.meiboProducts.isEmpty() && snapshot.neMinuteItems.isEmpty()) return
+
+        catalogSynthesisJob?.cancel()
+        catalogSynthesisJob = viewModelScope.launch(Dispatchers.IO + safeHandler) {
+            val latest = _uiState.value
+            if (latest.aiTabMode != AiTabMode.SERVER_MERGE ||
+                !latest.activeQuery.equals(q, ignoreCase = true) ||
+                (latest.meiboProducts.isEmpty() && latest.neMinuteItems.isEmpty())
+            ) {
+                return@launch
+            }
+            val existingResp = (latest.aiState as? AiResponseUiState.Success)?.response
+            val elapsed = if (searchStartedAtMs > 0L) {
+                (System.currentTimeMillis() - searchStartedAtMs).coerceAtLeast(1L)
+            } else {
+                0L
+            }
+            val synthesized = aiRepository.synthesizeFromCatalogs(
+                phoneModel = q,
+                meiboResults = latest.meiboProducts,
+                neMinuteResults = latest.neMinuteItems,
+                preference = latest.aiModelPreference,
+                knownHeroSpec = latest.activeDeviceSpec,
+                existingResponse = existingResp,
+                elapsedMs = elapsed
+            ) ?: return@launch
+
+            _uiState.update { curr ->
+                if (curr.aiTabMode != AiTabMode.SERVER_MERGE ||
+                    !curr.activeQuery.equals(q, ignoreCase = true)
+                ) {
+                    return@update curr
+                }
+                val resolvedSpec = synthesized.heroSpec?.takeIf {
+                    it.hasValidDimensions() || it.imageUrl.isNotBlank()
+                } ?: curr.activeDeviceSpec ?: synthesized.heroSpec
+                curr.copy(
+                    aiState = AiResponseUiState.Success(synthesized),
+                    activeDeviceSpec = resolvedSpec
+                )
+            }
         }
     }
 
@@ -632,6 +693,11 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                         state
                     }
                 }
+                if (tabMode == AiTabMode.SERVER_MERGE &&
+                    (_uiState.value.meiboProducts.isNotEmpty() || _uiState.value.neMinuteItems.isNotEmpty())
+                ) {
+                    triggerServerMergeCatalogSynthesis(query)
+                }
                 return
             }
         }
@@ -649,6 +715,11 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
 
         _uiState.update { state ->
             if (state.aiTabMode != tabMode) return@update state
+            if (state.aiState is AiResponseUiState.Success &&
+                !(state.aiState as AiResponseUiState.Success).response.isExactFitOnly
+            ) {
+                return@update state
+            }
             state.copy(
                 aiState = AiResponseUiState.Loading(
                     query = query,
@@ -668,7 +739,10 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                 knownHeroSpec = _uiState.value.activeDeviceSpec,
                 onStageChanged = { stageAiName, stageSubtitle ->
                     _uiState.update { state ->
-                        if (state.aiTabMode == tabMode && state.activeQuery.equals(query, ignoreCase = true)) {
+                        if (state.aiTabMode == tabMode &&
+                            state.activeQuery.equals(query, ignoreCase = true) &&
+                            state.aiState is AiResponseUiState.Loading
+                        ) {
                             state.copy(
                                 aiState = AiResponseUiState.Loading(
                                     query = query,
@@ -682,15 +756,38 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                     }
                 }
             )
+
+            val snapNow = _uiState.value
+            val finalResponse = if (tabMode == AiTabMode.SERVER_MERGE &&
+                snapNow.activeQuery.equals(query, ignoreCase = true) &&
+                (snapNow.meiboProducts.isNotEmpty() || snapNow.neMinuteItems.isNotEmpty())
+            ) {
+                aiRepository.synthesizeFromCatalogs(
+                    phoneModel = query,
+                    meiboResults = snapNow.meiboProducts,
+                    neMinuteResults = snapNow.neMinuteItems,
+                    preference = preference,
+                    knownHeroSpec = response.heroSpec ?: snapNow.activeDeviceSpec,
+                    existingResponse = response,
+                    elapsedMs = response.latencyMs
+                ) ?: response
+            } else {
+                response
+            }
+
             _uiState.update { state ->
                 if (state.aiTabMode != tabMode || !state.activeQuery.equals(query, ignoreCase = true)) {
                     return@update state
                 }
-                val resolvedSpec = response.heroSpec?.takeIf {
+                val existingSuccess = (state.aiState as? AiResponseUiState.Success)?.response
+                if (existingSuccess != null && !existingSuccess.isExactFitOnly && finalResponse.isExactFitOnly) {
+                    return@update state
+                }
+                val resolvedSpec = finalResponse.heroSpec?.takeIf {
                     it.hasValidDimensions() || it.imageUrl.isNotBlank()
-                } ?: state.activeDeviceSpec ?: response.heroSpec
+                } ?: state.activeDeviceSpec ?: finalResponse.heroSpec
                 state.copy(
-                    aiState = AiResponseUiState.Success(response),
+                    aiState = AiResponseUiState.Success(finalResponse),
                     activeDeviceSpec = resolvedSpec
                 )
             }
@@ -774,6 +871,9 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                     meiboError = null
                 )
             }
+            if (q.isNotEmpty() && cached.items.isNotEmpty()) {
+                triggerServerMergeCatalogSynthesis(q)
+            }
         } else {
             _uiState.update {
                 it.copy(
@@ -808,6 +908,9 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                     isMeiboLoading = false,
                     meiboError = null
                 )
+            }
+            if (q.isNotEmpty() && resolution.items.isNotEmpty()) {
+                triggerServerMergeCatalogSynthesis(q)
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -869,6 +972,9 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                     neMinuteError = null
                 )
             }
+            if (cached.items.isNotEmpty()) {
+                triggerServerMergeCatalogSynthesis(q)
+            }
         } else {
             _uiState.update {
                 it.copy(
@@ -900,6 +1006,9 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                     isNEMinuteLoading = false,
                     neMinuteError = null
                 )
+            }
+            if (resolution.items.isNotEmpty()) {
+                triggerServerMergeCatalogSynthesis(q)
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -1006,6 +1115,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         aiJob?.cancel()
         meiboJob?.cancel()
         neMinuteJob?.cancel()
+        catalogSynthesisJob?.cancel()
         autocompleteJob?.cancel()
         val preservedCategories = _uiState.value.meiboCategories
         val preservedPref = _uiState.value.aiModelPreference
