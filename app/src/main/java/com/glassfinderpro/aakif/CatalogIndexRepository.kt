@@ -20,9 +20,24 @@ import java.io.File
 import java.util.Locale
 
 private const val CATALOG_INDEX_TAG = "CatalogIndexRepo"
+private const val MODEL_PROVENANCE_LOG_TAG = "GlassFinderMatch"
+
+internal data class ModelSourceProvenance(
+    val server: String,
+    val glassCode: String
+) {
+    override fun toString(): String = "$server:$glassCode"
+}
+
+internal data class MatchedModelProvenance(
+    val modelName: String,
+    val key: ExactModelMatcher.ModelKey,
+    val sources: List<ModelSourceProvenance>
+)
 
 internal data class IndexedMeiboMold(
     val product: ProductItem,
+    val glassCode: String,
     val entries: List<ExactModelMatcher.ParsedModel>
 )
 
@@ -30,6 +45,7 @@ internal data class IndexedNeMinuteMold(
     val itemIndex: Int,
     val item: NEMinuteItem,
     val group: DeviceGroup,
+    val glassCode: String,
     val entries: List<ExactModelMatcher.ParsedModel>
 )
 
@@ -41,8 +57,17 @@ internal data class CatalogSearchOutcome(
     val fromMeiboCount: Int,
     val fromNeMinuteCount: Int,
     val latencyMs: Long,
-    val hasCatalogData: Boolean
+    val hasCatalogData: Boolean,
+    val matchedModelProvenance: List<MatchedModelProvenance> = emptyList()
 )
+
+private fun safeLogProvenance(message: String) {
+    try {
+        Log.i(MODEL_PROVENANCE_LOG_TAG, message)
+    } catch (_: Throwable) {
+        // Plain JVM unit test environment where android.util.Log is unmocked
+    }
+}
 
 /**
  * Immutable pre-normalized index of BOTH full catalogs (Meibo + NE-Minute) backed
@@ -68,6 +93,7 @@ internal class CatalogSearchIndex private constructor(
      * Exact-only catalog search using [ExactModelMatcher].
      * A glass group is returned ONLY if at least one of its parsed keys is an exact match
      * for the searched model key (model == model, and brand == brand when both are known).
+     * Logs the exact server (`Meibo` / `NE-Minute`) and glass code for every compatible model.
      */
     fun search(rawQuery: String, meiboCategoryId: String = ""): CatalogSearchOutcome {
         val startNs = System.nanoTime()
@@ -111,11 +137,24 @@ internal class CatalogSearchIndex private constructor(
             mold.entries.any { ExactModelMatcher.isExactMatch(it.key, queryKey) }
         }
 
-        val mergedModels = mergeAndDeduplicateModels(
+        val mergedProvenance = mergeAndDeduplicateModelsWithProvenance(
             queryKey = queryKey,
             meiboMolds = matchedMeiboMolds,
             neMinuteMolds = matchedNeMinuteMolds
         )
+        val mergedModels = mergedProvenance.map { it.modelName }
+
+        // Log every compatible model with its exact server(s) and glass code(s)
+        safeLogProvenance(
+            "[query=$trimmed] matched_models=${mergedProvenance.size} | " +
+                "Meibo=${matchedMeiboMolds.map { it.glassCode }} | " +
+                "NE-Minute=${matchedNeMinuteMolds.map { it.glassCode }}"
+        )
+        for (entry in mergedProvenance) {
+            safeLogProvenance(
+                "[query=$trimmed] model=\"${entry.modelName}\" <- ${entry.sources.joinToString(", ")}"
+            )
+        }
 
         val meiboTabProducts = if (meiboCategoryId.isNotBlank()) {
             matchedMeiboMolds.map { it.product }.filter { it.categoryId == meiboCategoryId }
@@ -134,7 +173,8 @@ internal class CatalogSearchIndex private constructor(
             fromMeiboCount = matchedMeiboMolds.size,
             fromNeMinuteCount = matchedNeMinuteMolds.size,
             latencyMs = elapsedMs,
-            hasCatalogData = !isEmpty
+            hasCatalogData = !isEmpty,
+            matchedModelProvenance = mergedProvenance
         )
     }
 
@@ -180,7 +220,11 @@ internal class CatalogSearchIndex private constructor(
             for (product in meiboProducts) {
                 val entries = ExactModelMatcher.extractMeiboGroupModels(product)
                 if (entries.isEmpty()) continue
-                val mold = IndexedMeiboMold(product = product, entries = entries)
+                val mold = IndexedMeiboMold(
+                    product = product,
+                    glassCode = ExactModelMatcher.extractMeiboGlassCode(product),
+                    entries = entries
+                )
                 val addedModels = HashSet<String>()
                 for (entry in entries) {
                     if (entry.displayName.isNotEmpty()) {
@@ -207,6 +251,7 @@ internal class CatalogSearchIndex private constructor(
                         itemIndex = itemIndex,
                         item = item,
                         group = group,
+                        glassCode = ExactModelMatcher.extractNeMinuteGlassCode(group),
                         entries = entries
                     )
                     val addedModels = HashSet<String>()
@@ -231,14 +276,15 @@ internal class CatalogSearchIndex private constructor(
         }
 
         /**
-         * Merges compatible models strictly from matched Meibo + NE-Minute glass groups and
-         * deduplicates by exact [ExactModelMatcher.ModelKey].
+         * Merges compatible models strictly from matched Meibo + NE-Minute glass groups,
+         * deduplicates by exact [ExactModelMatcher.ModelKey], and preserves every
+         * `(server, glassCode)` provenance record for logging.
          */
-        internal fun mergeAndDeduplicateModels(
+        internal fun mergeAndDeduplicateModelsWithProvenance(
             queryKey: ExactModelMatcher.ModelKey,
             meiboMolds: List<IndexedMeiboMold>,
             neMinuteMolds: List<IndexedNeMinuteMold>
-        ): List<String> {
+        ): List<MatchedModelProvenance> {
             if (meiboMolds.isEmpty() && neMinuteMolds.isEmpty()) return emptyList()
 
             data class CandidateSlot(
@@ -246,42 +292,55 @@ internal class CatalogSearchIndex private constructor(
                 val key: ExactModelMatcher.ModelKey,
                 val sourcesMask: Int,
                 val count: Int,
-                val order: Int
+                val order: Int,
+                val provenance: LinkedHashSet<ModelSourceProvenance>
             )
 
             var seq = 0
             val byModel = LinkedHashMap<String, MutableMap<String?, CandidateSlot>>()
 
-            fun record(entry: ExactModelMatcher.ParsedModel, sourceBit: Int) {
+            fun record(
+                entry: ExactModelMatcher.ParsedModel,
+                sourceBit: Int,
+                origin: ModelSourceProvenance
+            ) {
                 val key = entry.key
                 if (!key.isValid) return
                 val brandMap = byModel.getOrPut(key.model) { LinkedHashMap() }
                 val existing = brandMap[key.brand]
                 if (existing == null) {
+                    val origins = LinkedHashSet<ModelSourceProvenance>()
+                    origins.add(origin)
                     brandMap[key.brand] = CandidateSlot(
                         label = entry.displayName,
                         key = key,
                         sourcesMask = sourceBit,
                         count = 1,
-                        order = seq++
+                        order = seq++,
+                        provenance = origins
                     )
                 } else {
+                    val origins = LinkedHashSet(existing.provenance)
+                    origins.add(origin)
                     brandMap[key.brand] = existing.copy(
                         label = choosePreferredLabel(existing.label, entry.displayName),
                         sourcesMask = existing.sourcesMask or sourceBit,
-                        count = existing.count + 1
+                        count = existing.count + 1,
+                        provenance = origins
                     )
                 }
             }
 
             for (mold in meiboMolds) {
+                val origin = ModelSourceProvenance(server = "Meibo", glassCode = mold.glassCode)
                 for (entry in mold.entries) {
-                    record(entry, sourceBit = 1)
+                    record(entry, sourceBit = 1, origin = origin)
                 }
             }
             for (mold in neMinuteMolds) {
+                val origin = ModelSourceProvenance(server = "NE-Minute", glassCode = mold.glassCode)
                 for (entry in mold.entries) {
-                    record(entry, sourceBit = 2)
+                    record(entry, sourceBit = 2, origin = origin)
                 }
             }
 
@@ -291,11 +350,15 @@ internal class CatalogSearchIndex private constructor(
                 val brandedEntries = brandMap.entries.filter { it.key != null }
                 if (unbranded != null && brandedEntries.size == 1) {
                     val onlyBranded = brandedEntries.first().value
+                    val combinedProvenance = LinkedHashSet(onlyBranded.provenance).apply {
+                        addAll(unbranded.provenance)
+                    }
                     mergedSlots.add(
                         onlyBranded.copy(
                             sourcesMask = onlyBranded.sourcesMask or unbranded.sourcesMask,
                             count = onlyBranded.count + unbranded.count,
-                            order = minOf(onlyBranded.order, unbranded.order)
+                            order = minOf(onlyBranded.order, unbranded.order),
+                            provenance = combinedProvenance
                         )
                     )
                 } else if (unbranded != null && brandedEntries.size > 1 && queryKey.brand != null) {
@@ -304,10 +367,14 @@ internal class CatalogSearchIndex private constructor(
                         for ((bKey, slot) in brandMap) {
                             if (bKey == null) continue
                             if (bKey == queryKey.brand) {
+                                val combinedProvenance = LinkedHashSet(slot.provenance).apply {
+                                    addAll(unbranded.provenance)
+                                }
                                 mergedSlots.add(
                                     slot.copy(
                                         sourcesMask = slot.sourcesMask or unbranded.sourcesMask,
-                                        count = slot.count + unbranded.count
+                                        count = slot.count + unbranded.count,
+                                        provenance = combinedProvenance
                                     )
                                 )
                             } else {
@@ -324,11 +391,18 @@ internal class CatalogSearchIndex private constructor(
 
             return mergedSlots
                 .sortedWith(
-                    compareByDescending<CandidateSlot> { if (it.sourcesMask == 3) 1 else 0 }
+                    compareByDescending<CandidateSlot> { if (ExactModelMatcher.isExactMatch(it.key, queryKey)) 1 else 0 }
+                        .thenByDescending { if (it.sourcesMask == 3) 1 else 0 }
                         .thenByDescending { it.count }
                         .thenBy { it.order }
                 )
-                .map { it.label }
+                .map { slot ->
+                    MatchedModelProvenance(
+                        modelName = slot.label,
+                        key = slot.key,
+                        sources = slot.provenance.toList()
+                    )
+                }
         }
 
         private fun choosePreferredLabel(existing: String, candidate: String): String {

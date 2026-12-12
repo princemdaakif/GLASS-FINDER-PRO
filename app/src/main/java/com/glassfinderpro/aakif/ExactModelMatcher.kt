@@ -9,20 +9,24 @@ import java.util.Locale
  * - NE-Minute catalog
  * - Result chip highlighting
  *
- * Rules:
- * 1. Split each catalog entry into individual models using commas, "/", or "+" ONLY outside brackets.
- *    Never split "4G/5G" (or "5G/4G") or bracketed regions like "(in/pk)".
- * 2. Build a normalized [ModelKey] for each model:
- *    - lowercase
- *    - remove bracket text
- *    - remove 4G/5G tokens
- *    - collapse spaces
- *    - separate brand from model name
- *    - inherit brand for short brandless names (e.g. "A6x" in "Oppo A6 / A6x") ONLY when
- *      that catalog entry clearly specifies an unambiguous brand.
- * 3. Build the exact same [ModelKey] from the user's searched model.
- * 4. Match strictly by exact equality: candidate.model == query.model, and brands must be equal
- *    whenever both are known. ZERO contains, startsWith, regex partial matching, or similarity score.
+ * Built directly from the real Meibo (`define_getGoods`) and NE-Minute (`princeshop.cn`) formats:
+ * 1. Never split on "+" or "/" ("1+" = OnePlus so "1+ N6" is ONE model; "4G/5G" and "(in/pk)"
+ *    stay intact). Split only on commas, semicolons, and newlines outside brackets.
+ * 2. Re-join adjacent Meibo `mobiles` elements that Meibo's own backend broke across brackets
+ *    (e.g. "vivo v80 lite(in" + "pk)" -> "vivo v80 lite(in/pk)"), and drop standalone fragments
+ *    ("5G", "4G", "1", "pk", "pk)") and glass codes ("P-OP21", "AG-OP21", "F-Vi11", "V-Vi06").
+ * 3. Never treat Meibo `product.title` (always a glass code like `P-OP21`, `AG-OP21`, `F-Vi11`)
+ *    as a phone model; use it strictly as the glass code for provenance logging.
+ * 4. Normalize each model into a [ModelKey]: lowercase, remove bracket text, remove 4G/5G,
+ *    collapse spaces, separate brand from model name (including server shorthands:
+ *    `1+` / `ONE PLUS` -> `oneplus`, `OP` -> `oppo`, `VI` -> `vivo`, `SAM` -> `samsung`,
+ *    `MT` -> `motorola`, `NARZO` -> `realme` keeping `narzo`, `VIVO IQOO` -> `iqoo`).
+ * 5. Preserve brand when a server writes an unbranded model under a brand list (e.g.
+ *    `OP A6X(INDIA)`, `A6 PRO(INDIA)`, `A6T PRO 4G`, `A6T 4G`, `A6 4G`, `A6S 4G` -> all `OPPO`),
+ *    without mis-branding unrelated series (e.g. `T5X` after `REALME C85` stays unbranded so it
+ *    merges cleanly with `VIVO T5X 5G`).
+ * 6. Exact match strictly by `candidate.model == query.model`, and equal brands when both are known.
+ *    ZERO contains, startsWith, regex partial match, or similarity score.
  */
 object ExactModelMatcher {
 
@@ -66,16 +70,19 @@ object ExactModelMatcher {
         "lava", "asus", "sony", "lenovo", "zte", "nubia", "meizu",
         "htc", "tcl", "lg", "sharp", "alcatel", "micromax", "karbonn",
         "intex", "gionee", "blackberry", "microsoft", "apple", "google",
-        "galaxy", "moto", "mt", "mi", "iphone", "ipad", "pixel"
+        "galaxy", "moto", "mt", "mi", "iphone", "ipad", "pixel",
+        "op", "vi", "sam", "1+", "narzo"
     )
 
     private val COMPOUND_BRAND_PAIRS: Map<Pair<String, String>, Pair<String, Boolean>> = mapOf(
         // (first, second) -> (canonicalBrand, keepSecondTokenInModel)
+        ("one" to "plus") to ("oneplus" to false),
         ("nothing" to "cmf") to ("cmf" to false),
         ("xiaomi" to "redmi") to ("redmi" to false),
         ("xiaomi" to "poco") to ("poco" to false),
         ("vivo" to "iqoo") to ("iqoo" to false),
         ("oppo" to "realme") to ("realme" to false),
+        ("realme" to "narzo") to ("realme" to true),
         ("huawei" to "honor") to ("honor" to false),
         ("samsung" to "galaxy") to ("samsung" to false),
         ("motorola" to "moto") to ("motorola" to false),
@@ -86,18 +93,80 @@ object ExactModelMatcher {
         ("google" to "pixel") to ("google" to true)
     )
 
-    private val GLASS_TITLE_NOISE_WORDS: Set<String> = setOf(
-        "tempered", "glass", "screen", "protector", "guard", "film",
-        "hydrogel", "privacy", "matte", "clear", "hd", "uv", "esd",
-        "og", "super", "superd", "borderless", "ceramic", "nano",
-        "glue", "full", "curved", "flat", "original", "premium",
-        "2.5d", "3d", "5d", "6d", "9d", "11d", "21d", "for", "fits",
-        "compatible", "with", "prince", "bdl", "300c"
-    )
-
     private val NON_MODEL_LABELS: Set<String> = setOf(
         "general", "universal", "notch", "universal notch",
-        "glass", "tempered glass", "special glue", "model code", "for"
+        "glass", "tempered glass", "special glue", "model code", "for",
+        "pk", "in", "india", "global", "china", "cn", "eu", "us", "uk", "ru",
+        "pro", "lite", "plus", "max", "ultra", "mini", "fe", "se", "gt", "neo",
+        "turbo", "play", "prime", "power", "active", "youth", "edition",
+        "4g", "5g", "4g/5g", "5g/4g", "lte", "nfc", "wifi", "wi-fi"
+    )
+
+    private val UPPERCASE_MODEL_WORDS: Set<String> = setOf(
+        "se", "fe", "gt", "xl", "xr", "xs", "ce", "ai", "hd", "tv", "uv", "og", "esd"
+    )
+
+    private val TITLE_CASE_MODEL_WORDS: Map<String, String> = mapOf(
+        "pro" to "Pro",
+        "lite" to "Lite",
+        "plus" to "Plus",
+        "max" to "Max",
+        "ultra" to "Ultra",
+        "mini" to "Mini",
+        "note" to "Note",
+        "phone" to "Phone",
+        "narzo" to "Narzo",
+        "hot" to "Hot",
+        "smart" to "Smart",
+        "spark" to "Spark",
+        "camon" to "Camon",
+        "pova" to "Pova",
+        "phantom" to "Phantom",
+        "edge" to "Edge",
+        "razr" to "Razr",
+        "power" to "Power",
+        "play" to "Play",
+        "prime" to "Prime",
+        "turbo" to "Turbo",
+        "neo" to "Neo",
+        "ace" to "Ace",
+        "nord" to "Nord",
+        "find" to "Find",
+        "reno" to "Reno",
+        "magic" to "Magic",
+        "nova" to "Nova",
+        "mate" to "Mate",
+        "pura" to "Pura",
+        "fold" to "Fold",
+        "flip" to "Flip",
+        "tab" to "Tab",
+        "pad" to "Pad",
+        "iphone" to "iPhone",
+        "ipad" to "iPad",
+        "pixel" to "Pixel",
+        "zero" to "Zero",
+        "core" to "Core",
+        "zoom" to "Zoom",
+        "youth" to "Youth",
+        "active" to "Active",
+        "style" to "Style",
+        "pure" to "Pure",
+        "fusion" to "Fusion",
+        "stylus" to "Stylus",
+        "vision" to "Vision",
+        "pop" to "Pop"
+    )
+
+    private val MODEL_CODE_HEADER_REGEX = Regex(
+        """(?i)(?:\s*[(\[（【]\s*model\s*code\s*[)\]）】]|\bmodel\s*code\s*[:：]?\s*)"""
+    )
+
+    private val GLASS_MOLD_CODE_REGEX = Regex(
+        """^[A-Za-z]{1,4}-[A-Za-z]{1,4}\d{1,4}[A-Za-z]?$"""
+    )
+
+    private val MULTI_SEGMENT_SKU_REGEX = Regex(
+        """^[A-Za-z]{1,4}(?:-[A-Za-z0-9]{1,8}){2,3}$"""
     )
 
     private fun isOpenBracket(c: Char): Boolean =
@@ -107,8 +176,71 @@ object ExactModelMatcher {
         c == ')' || c == ']' || c == '}' || c == '）' || c == '】'
 
     /**
-     * Step 1: Splits a raw catalog entry into individual model strings using commas, "/", or "+"
-     * ONLY outside brackets. Never splits "4G/5G" (or "5G/4G") or bracketed regions like "(in/pk)".
+     * Re-joins adjacent raw lines when a server (notably Meibo's `mobiles` array) broke a
+     * parenthetical tag across two list items (e.g. `["vivo v80 lite(in", "pk)"]` ->
+     * `["vivo v80 lite(in/pk)"]`).
+     */
+    fun repairBrokenBracketLines(rawLines: List<String>): List<String> {
+        if (rawLines.isEmpty()) return emptyList()
+        val out = ArrayList<String>(rawLines.size)
+        var i = 0
+        while (i < rawLines.size) {
+            val current = rawLines[i].trim()
+            if (current.isEmpty()) {
+                i++
+                continue
+            }
+            var depth = bracketBalance(current)
+            if (depth > 0 && i + 1 < rawLines.size) {
+                val merged = StringBuilder(current)
+                var j = i + 1
+                var joinedCount = 0
+                while (depth > 0 && j < rawLines.size && joinedCount < 3) {
+                    val next = rawLines[j].trim()
+                    if (next.isNotEmpty()) {
+                        merged.append('/').append(next)
+                        depth += bracketBalance(next)
+                    }
+                    j++
+                    joinedCount++
+                }
+                out.add(merged.toString())
+                i = j
+            } else {
+                out.add(current)
+                i++
+            }
+        }
+        return out
+    }
+
+    private fun bracketBalance(text: String): Int {
+        var balance = 0
+        for (ch in text) {
+            if (isOpenBracket(ch)) balance++
+            else if (isCloseBracket(ch)) balance--
+        }
+        return balance
+    }
+
+    private fun hasUnmatchedClosingBracket(text: String): Boolean {
+        var depth = 0
+        for (ch in text) {
+            if (isOpenBracket(ch)) depth++
+            else if (isCloseBracket(ch)) {
+                if (depth == 0) return true
+                depth--
+            }
+        }
+        return false
+    }
+
+    /**
+     * Splits a raw catalog line into individual model strings ONLY on commas, semicolons,
+     * and newlines outside brackets.
+     *
+     * NEVER splits on "+" (so "1+ N6", "S24+", "Note 13 Pro+" remain intact) and
+     * NEVER splits on "/" (so "4G/5G" and "(in/pk)" remain intact).
      */
     fun splitEntry(raw: String): List<String> {
         if (raw.isBlank()) return emptyList()
@@ -136,23 +268,7 @@ object ExactModelMatcher {
             }
 
             when (ch) {
-                ',', '、', '，', ';', '\n', '\r' -> {
-                    flushPart(current, out)
-                }
-                '/', '／' -> {
-                    if (isNetworkBandSlash(input, i)) {
-                        current.append(ch)
-                    } else {
-                        flushPart(current, out)
-                    }
-                }
-                '+' -> {
-                    if (isModelNamePlusSuffix(input, i)) {
-                        current.append(ch)
-                    } else {
-                        flushPart(current, out)
-                    }
-                }
+                ',', '、', '，', ';', '\n', '\r' -> flushPart(current, out)
                 else -> current.append(ch)
             }
         }
@@ -169,74 +285,16 @@ object ExactModelMatcher {
     }
 
     /**
-     * Returns true when '/' at [index] joins 4G and 5G (e.g. "4G/5G", "5G/4G", "4G / 5G").
-     */
-    private fun isNetworkBandSlash(text: String, index: Int): Boolean {
-        var leftEnd = index - 1
-        while (leftEnd >= 0 && text[leftEnd].isWhitespace()) leftEnd--
-        var leftStart = leftEnd
-        while (leftStart >= 0 && text[leftStart].isLetterOrDigit()) leftStart--
-        val leftWord = if (leftEnd > leftStart) {
-            text.substring(leftStart + 1, leftEnd + 1).lowercase(Locale.ROOT)
-        } else {
-            ""
-        }
-
-        var rightStart = index + 1
-        while (rightStart < text.length && text[rightStart].isWhitespace()) rightStart++
-        var rightEnd = rightStart
-        while (rightEnd < text.length && text[rightEnd].isLetterOrDigit()) rightEnd++
-        val rightWord = if (rightEnd > rightStart) {
-            text.substring(rightStart, rightEnd).lowercase(Locale.ROOT)
-        } else {
-            ""
-        }
-
-        return (leftWord == "4g" && rightWord == "5g") ||
-            (leftWord == "5g" && rightWord == "4g")
-    }
-
-    /**
-     * Returns true when '+' at [index] is part of a model name (e.g. "S24+", "Note 13 Pro+",
-     * "S24+ 5G", "S24+ (Global)", "S24+, S23+", "S24+ + S23+"), rather than a separator between
-     * two models (e.g. "Vivo T5 + T5x", "Oppo A6+A6x").
-     */
-    private fun isModelNamePlusSuffix(text: String, index: Int): Boolean {
-        val hasSpaceBefore = index == 0 || text[index - 1].isWhitespace()
-
-        var nextIdx = index + 1
-        while (nextIdx < text.length && text[nextIdx].isWhitespace()) nextIdx++
-
-        // '+' at the very end is always a model suffix (e.g. "Galaxy S24+")
-        if (nextIdx >= text.length) return true
-
-        val nextNonSpace = text[nextIdx]
-        // Followed by another delimiter or bracket -> model suffix (e.g. "S24+, S25+", "S24+ / S25", "S24+ + S23+", "S24+ (5G)")
-        if (nextNonSpace == ',' || nextNonSpace == '、' || nextNonSpace == '，' ||
-            nextNonSpace == ';' || nextNonSpace == '/' || nextNonSpace == '／' ||
-            nextNonSpace == '+' || isOpenBracket(nextNonSpace) || isCloseBracket(nextNonSpace)
-        ) {
-            return true
-        }
-
-        // If preceded by space ("A6 + A6x"), it's a separator between two models
-        if (hasSpaceBefore) return false
-
-        // No space before '+': check if next token is a network suffix like "5G" or "4G/5G" (e.g. "S24+ 5G")
-        var wordEnd = nextIdx
-        while (wordEnd < text.length && (text[wordEnd].isLetterOrDigit() || text[wordEnd] == '/')) {
-            wordEnd++
-        }
-        val nextWord = text.substring(nextIdx, wordEnd).lowercase(Locale.ROOT)
-        return nextWord == "4g" || nextWord == "5g" || nextWord == "4g/5g" || nextWord == "5g/4g"
-    }
-
-    /**
-     * Step 2 & 3: Builds a normalized [ModelKey] from any single model name or search query:
+     * Builds a normalized [ModelKey] from any single model name or search query:
      * lowercase, remove bracket text, remove 4G/5G, collapse spaces, separate brand from model name.
      */
     fun parseKey(raw: String, inheritedBrand: String? = null): ModelKey {
-        val noBrackets = stripBracketText(translateChineseBrands(raw))
+        val trimmedRaw = raw.trim()
+        if (trimmedRaw.isEmpty()) return ModelKey(brand = null, model = "")
+        if (hasUnmatchedClosingBracket(trimmedRaw)) return ModelKey(brand = null, model = "")
+        if (isGlassCodeOrNonModel(trimmedRaw)) return ModelKey(brand = null, model = "")
+
+        val noBrackets = stripBracketText(translateChineseBrands(trimmedRaw))
         val cleaned = normalizeLowerCollapseAndRemoveNetwork(noBrackets)
         if (cleaned.isEmpty()) return ModelKey(brand = null, model = "")
 
@@ -247,21 +305,27 @@ object ExactModelMatcher {
         }
         if (tokens.isEmpty()) return ModelKey(brand = null, model = "")
 
-        // Handle hyphen-joined leading brand (e.g. "vivo-t5" -> ["vivo", "t5"])
+        // Split compact "1+n6" -> ["1+", "n6"]
         val firstToken = tokens[0]
-        val hyphenIdx = firstToken.indexOf('-')
-        if (hyphenIdx > 0 && hyphenIdx < firstToken.length - 1) {
-            val leftPart = firstToken.substring(0, hyphenIdx)
-            val rightPart = firstToken.substring(hyphenIdx + 1)
-            if (leftPart in KNOWN_SINGLE_BRANDS && rightPart.isNotEmpty()) {
-                tokens[0] = leftPart
-                tokens.add(1, rightPart)
+        if (firstToken.startsWith("1+") && firstToken.length > 2) {
+            tokens[0] = "1+"
+            tokens.add(1, firstToken.substring(2))
+        } else {
+            // Handle hyphen-joined leading brand (e.g. "vivo-t5" -> ["vivo", "t5"])
+            val hyphenIdx = firstToken.indexOf('-')
+            if (hyphenIdx > 0 && hyphenIdx < firstToken.length - 1) {
+                val leftPart = firstToken.substring(0, hyphenIdx)
+                val rightPart = firstToken.substring(hyphenIdx + 1)
+                if (leftPart in KNOWN_SINGLE_BRANDS && rightPart.isNotEmpty() && !isGlassCodeOrNonModel(firstToken)) {
+                    tokens[0] = leftPart
+                    tokens.add(1, rightPart)
+                }
             }
         }
 
         val (detectedBrand, modelTokens) = separateBrandAndModel(tokens)
         val model = modelTokens.joinToString(" ").trim()
-        if (model.isEmpty() || model in NON_MODEL_LABELS) {
+        if (!isValidModelName(model, detectedBrand ?: inheritedBrand)) {
             return ModelKey(brand = null, model = "")
         }
 
@@ -270,7 +334,7 @@ object ExactModelMatcher {
     }
 
     /**
-     * Step 4: Exact match check.
+     * Exact match check:
      * Model keys MUST be strictly equal, and brands MUST be equal when both are known.
      */
     fun isExactMatch(candidate: ModelKey, query: ModelKey): Boolean {
@@ -297,8 +361,7 @@ object ExactModelMatcher {
     }
 
     /**
-     * Checks whether a single raw catalog line (which may contain multiple models separated by
-     * commas, "/", or "+" outside brackets) contains at least one exact match for [queryRaw].
+     * Checks whether a single raw catalog line contains at least one exact match for [queryRaw].
      */
     fun doesEntryLineMatchQuery(
         entryLine: String,
@@ -315,15 +378,19 @@ object ExactModelMatcher {
     }
 
     /**
-     * Parses a list of raw catalog lines belonging to ONE glass group / card into individual
+     * Parses a list of raw catalog lines belonging to ONE glass group into individual
      * [ParsedModel] items.
      *
-     * Brand inheritance rule:
-     * - Within a slash/comma/plus-separated entry (e.g. "Oppo A6 / A6x"), a short brandless name
-     *   takes the brand of the preceding model in that same entry ("oppo").
-     * - Across lines of the same glass group (e.g. ["Oppo A6", "A6x"]), a brandless name inherits
-     *   the brand ONLY when all branded entries in that group (plus [explicitClearBrand] if given)
-     *   agree on ONE single unambiguous brand.
+     * Brand inheritance rules (strictly grounded in real Meibo & NE-Minute catalog lists):
+     * 1. Within a comma-separated line (e.g. `"OPPO A6, A6 Pro"`), a short unbranded model
+     *    inherits the preceding brand on that line.
+     * 2. Across adjacent lines in the same glass group (e.g. Meibo's `"OP A6X(INDIA)"`,
+     *    `"A6 PRO(INDIA)"`, `"A6T PRO 4G"`, `"A6T 4G"`, `"A6 4G"`, `"A6S 4G"`), an unbranded
+     *    model inherits the immediately preceding branded series' brand when it shares the
+     *    same model family stem (e.g. `a6` for `A6X` / `A6 Pro` / `A6T` / `A6` / `A6S`).
+     *    Unrelated series (e.g. `"T5X"` after `"REALME C85"`) do NOT inherit the wrong brand.
+     * 3. If all explicitly branded models in the glass group share ONE unambiguous brand,
+     *    short unbranded models in that group inherit that single brand.
      */
     fun parseEntryModels(
         rawLines: List<String>,
@@ -331,50 +398,55 @@ object ExactModelMatcher {
     ): List<ParsedModel> {
         if (rawLines.isEmpty()) return emptyList()
 
+        val repairedLines = repairBrokenBracketLines(rawLines)
+
         data class Draft(
-            val displayName: String,
             val key: ModelKey,
-            val hadExplicitOrLineBrand: Boolean
+            val hadInheritedOrExplicitBrand: Boolean
         )
 
-        val drafts = ArrayList<Draft>(rawLines.size + 4)
+        val drafts = ArrayList<Draft>(repairedLines.size + 4)
         val distinctEntryBrands = HashSet<String>()
 
-        for (rawLine in rawLines) {
+        var lastSeriesBrand: String? = null
+        var lastSeriesFamily: String? = null
+
+        for (rawLine in repairedLines) {
             val segments = splitEntry(rawLine)
             var activeLineBrand: String? = null
+
             for (seg in segments) {
-                if (isInternalMoldSkuCode(seg)) continue
+                if (hasUnmatchedClosingBracket(seg) || isGlassCodeOrNonModel(seg)) continue
                 val directKey = parseKey(seg)
                 if (!directKey.isValid) continue
+
+                val familyStem = extractModelFamilyStem(directKey.model)
 
                 if (directKey.brand != null) {
                     activeLineBrand = directKey.brand
                     distinctEntryBrands.add(directKey.brand)
-                    drafts.add(
-                        Draft(
-                            displayName = cleanDisplayLabel(seg, brandPrefix = null),
-                            key = directKey,
-                            hadExplicitOrLineBrand = true
-                        )
-                    )
+                    lastSeriesBrand = directKey.brand
+                    lastSeriesFamily = familyStem
+                    drafts.add(Draft(key = directKey, hadInheritedOrExplicitBrand = true))
                 } else if (activeLineBrand != null && isShortUnbrandedModel(directKey.model)) {
                     val inheritedKey = directKey.copy(brand = activeLineBrand)
-                    drafts.add(
-                        Draft(
-                            displayName = cleanDisplayLabel(seg, brandPrefix = activeLineBrand),
-                            key = inheritedKey,
-                            hadExplicitOrLineBrand = true
-                        )
-                    )
+                    lastSeriesBrand = activeLineBrand
+                    if (familyStem != null) lastSeriesFamily = familyStem
+                    drafts.add(Draft(key = inheritedKey, hadInheritedOrExplicitBrand = true))
+                } else if (
+                    lastSeriesBrand != null &&
+                    lastSeriesFamily != null &&
+                    familyStem != null &&
+                    familyStem == lastSeriesFamily &&
+                    isShortUnbrandedModel(directKey.model)
+                ) {
+                    val inheritedKey = directKey.copy(brand = lastSeriesBrand)
+                    drafts.add(Draft(key = inheritedKey, hadInheritedOrExplicitBrand = true))
                 } else {
-                    drafts.add(
-                        Draft(
-                            displayName = cleanDisplayLabel(seg, brandPrefix = null),
-                            key = directKey,
-                            hadExplicitOrLineBrand = false
-                        )
-                    )
+                    // Break series carry-over when an unrelated unbranded model appears
+                    lastSeriesBrand = null
+                    lastSeriesFamily = null
+                    drafts.add(Draft(key = directKey, hadInheritedOrExplicitBrand = false))
                 }
             }
         }
@@ -392,7 +464,8 @@ object ExactModelMatcher {
         val result = ArrayList<ParsedModel>(drafts.size)
         val seenKeys = HashSet<ModelKey>()
         for (draft in drafts) {
-            val finalKey = if (!draft.hadExplicitOrLineBrand &&
+            val finalKey = if (
+                !draft.hadInheritedOrExplicitBrand &&
                 singleClearBrand != null &&
                 isShortUnbrandedModel(draft.key.model)
             ) {
@@ -401,17 +474,13 @@ object ExactModelMatcher {
                 draft.key
             }
 
-            val finalDisplay = if (!draft.hadExplicitOrLineBrand &&
-                finalKey.brand != null &&
-                draft.key.brand == null
-            ) {
-                cleanDisplayLabel(draft.displayName, brandPrefix = finalKey.brand)
-            } else {
-                draft.displayName
-            }
-
             if (finalKey.isValid && seenKeys.add(finalKey)) {
-                result.add(ParsedModel(displayName = finalDisplay, key = finalKey))
+                result.add(
+                    ParsedModel(
+                        displayName = formatModelDisplay(finalKey),
+                        key = finalKey
+                    )
+                )
             }
         }
         return result
@@ -423,7 +492,7 @@ object ExactModelMatcher {
      */
     fun inferClearSingleBrand(rawLines: List<String>, fallbackTitle: String? = null): String? {
         val brands = HashSet<String>()
-        for (line in rawLines) {
+        for (line in repairBrokenBracketLines(rawLines)) {
             for (seg in splitEntry(line)) {
                 val k = parseKey(seg)
                 if (k.brand != null) brands.add(k.brand)
@@ -435,32 +504,43 @@ object ExactModelMatcher {
     }
 
     /**
+     * Extracts the Meibo glass code (e.g. `AG-OP21`, `P-OP21`, `F-Vi11`, `V-Vi06`)
+     * for provenance logging.
+     */
+    fun extractMeiboGlassCode(product: ProductItem): String {
+        val titleCode = product.title.trim()
+        if (titleCode.isNotEmpty()) return titleCode
+        val goodsCode = product.goodsNo.trim()
+        if (goodsCode.isNotEmpty()) return goodsCode
+        return product.id.ifBlank { "UNKNOWN" }
+    }
+
+    /**
+     * Extracts the NE-Minute glass code (e.g. `F467`, `K746`, `F501`) from a [DeviceGroup]
+     * header such as `"F467 （MODEL CODE）"` or `"Model code: V-T5"`.
+     */
+    fun extractNeMinuteGlassCode(group: DeviceGroup): String {
+        val cleaned = MODEL_CODE_HEADER_REGEX.replace(group.groupName, "")
+            .trim()
+            .trim(':', '：', '-', '(', ')', '（', '）')
+            .trim()
+        return cleaned.ifEmpty { group.groupName.trim().ifEmpty { "UNKNOWN" } }
+    }
+
+    /**
      * Extracts all normalized models belonging to one Meibo glass group ([ProductItem]).
+     *
+     * CRITICAL: Meibo `product.title` is ALWAYS a glass code (`AG-OP21`, `P-OP21`, `F-Vi11`,
+     * `V-Vi06`), NEVER a phone model — so we parse ONLY `product.mobiles`.
      */
     fun extractMeiboGroupModels(product: ProductItem): List<ParsedModel> {
+        if (product.mobiles.isEmpty()) return emptyList()
         val categoryBrand = extractStandaloneBrand(product.categoryTitle)
-        val cleanedTitle = stripLeadingSkuAndGlassNoise(product.title)
-        val titleBrand = if (cleanedTitle.isNotEmpty()) {
-            inferClearSingleBrand(listOf(cleanedTitle))
-        } else {
-            null
-        }
-        val clearBrand = when {
-            titleBrand != null && categoryBrand != null && titleBrand != categoryBrand -> null
-            else -> titleBrand ?: categoryBrand
-        }
-
-        val lines = ArrayList<String>(product.mobiles.size + 1)
-        lines.addAll(product.mobiles)
-        if (cleanedTitle.isNotEmpty()) {
-            lines.add(cleanedTitle)
-        }
-        return parseEntryModels(rawLines = lines, explicitClearBrand = clearBrand)
+        return parseEntryModels(rawLines = product.mobiles, explicitClearBrand = categoryBrand)
     }
 
     /**
      * Extracts all normalized models belonging to one NE-Minute glass group ([DeviceGroup]).
-     * Never pulls in unrelated titles from sibling groups.
      */
     fun extractNeMinuteGroupModels(group: DeviceGroup): List<ParsedModel> {
         return parseEntryModels(rawLines = group.devices, explicitClearBrand = null)
@@ -512,9 +592,7 @@ object ExactModelMatcher {
     }
 
     /**
-     * Builds the clean search keyword to send to remote Meibo / NE-Minute API endpoints
-     * (removes brackets and 4G/5G so the server returns candidates, which are then strictly
-     * filtered locally using [isExactMatch]).
+     * Builds the clean search keyword to send to remote Meibo / NE-Minute API endpoints.
      */
     fun buildApiKeyword(rawQuery: String): String {
         val key = parseKey(rawQuery)
@@ -535,6 +613,48 @@ object ExactModelMatcher {
         "lg" -> "LG"
         "oneplus" -> "OnePlus"
         else -> brand.replaceFirstChar { it.uppercase(Locale.ROOT) }
+    }
+
+    /**
+     * Produces a clean, consistent human-readable model label from a normalized [ModelKey],
+     * e.g. `ModelKey("oppo", "a6 pro")` -> `"OPPO A6 Pro"`,
+     * `ModelKey("oneplus", "n6")` -> `"OnePlus N6"`,
+     * `ModelKey("iqoo", "z11x")` -> `"iQOO Z11X"`.
+     */
+    fun formatModelDisplay(key: ModelKey): String {
+        if (!key.isValid) return ""
+        val formattedTokens = key.model.split(' ').filter { it.isNotEmpty() }.map { token ->
+            formatModelToken(token)
+        }
+        val modelPart = formattedTokens.joinToString(" ")
+        val brand = key.brand
+        if (brand.isNullOrBlank()) return modelPart
+
+        val brandDisplay = formatBrandDisplay(brand)
+        val firstLower = key.model.substringBefore(' ').lowercase(Locale.ROOT)
+        // Avoid duplicating "Apple iPhone" -> "iPhone" or "Google Pixel" -> "Pixel" only if desired;
+        // keep "Realme Narzo 90X", "iPhone 15", "Google Pixel 9" natural and clean.
+        return when {
+            brand == "apple" && (firstLower == "iphone" || firstLower == "ipad") -> modelPart
+            else -> "$brandDisplay $modelPart"
+        }
+    }
+
+    private fun formatModelToken(token: String): String {
+        val lower = token.lowercase(Locale.ROOT)
+        TITLE_CASE_MODEL_WORDS[lower]?.let { return it }
+        if (lower in UPPERCASE_MODEL_WORDS) return lower.uppercase(Locale.ROOT)
+        // Alphanumeric model codes like "t5", "t5x", "a6x", "y500s", "y500i", "z11xa", "p4r", "n6"
+        if (lower.any { it.isDigit() }) {
+            // Preserve lowercase trailing 'i' in names like "Y500i" if digit precedes a single 'i'?
+            // Standard uppercase model code (e.g. T5, T5X, A6X, Y500I, Z11X, N6) is crisp and uniform.
+            return lower.uppercase(Locale.ROOT)
+        }
+        return if (lower.length <= 2) {
+            lower.uppercase(Locale.ROOT)
+        } else {
+            lower.replaceFirstChar { it.uppercase(Locale.ROOT) }
+        }
     }
 
     private fun translateChineseBrands(raw: String): String {
@@ -646,9 +766,13 @@ object ExactModelMatcher {
         if (tokens.size >= 2) {
             val first = tokens[0]
             when (first) {
-                "galaxy" -> return "samsung" to tokens.drop(1)
+                "1+" -> return "oneplus" to tokens.drop(1)
+                "op" -> return "oppo" to tokens.drop(1)
+                "vi" -> return "vivo" to tokens.drop(1)
+                "sam", "galaxy" -> return "samsung" to tokens.drop(1)
                 "moto", "mt" -> return "motorola" to tokens.drop(1)
                 "mi" -> return "xiaomi" to tokens.drop(1)
+                "narzo" -> return "realme" to tokens
                 "iphone", "ipad" -> return "apple" to tokens
                 "pixel" -> return "google" to tokens
             }
@@ -670,14 +794,39 @@ object ExactModelMatcher {
         }
         val first = tokens[0]
         return when (first) {
-            "galaxy" -> "samsung"
+            "1+" -> "oneplus"
+            "op" -> "oppo"
+            "vi" -> "vivo"
+            "sam", "galaxy" -> "samsung"
             "moto", "mt" -> "motorola"
             "mi" -> "xiaomi"
+            "narzo" -> "realme"
             "iphone", "ipad" -> "apple"
             "pixel" -> "google"
             in KNOWN_SINGLE_BRANDS -> first
             else -> null
         }
+    }
+
+    /**
+     * Extracts the leading series family stem from a normalized model name so related entries
+     * listed directly beneath a branded model inherit its brand:
+     * - `"a6x"` -> `"a6"`, `"a6 pro"` -> `"a6"`, `"a6t pro"` -> `"a6"`, `"a6s"` -> `"a6"`
+     * - `"k14"` -> `"k14"`, `"k14x"` -> `"k14"`
+     * - `"c85"` -> `"c85"`, `"t5x"` -> `"t5"` (different stems -> never mis-branded!)
+     */
+    private fun extractModelFamilyStem(normalizedModel: String): String? {
+        val first = normalizedModel.substringBefore(' ').trim()
+        if (first.isEmpty()) return null
+        var idx = 0
+        while (idx < first.length && first[idx].isLetter()) idx++
+        val letterCount = idx
+        while (idx < first.length && first[idx].isDigit()) idx++
+        val digitCount = idx - letterCount
+        if (letterCount in 1..4 && digitCount in 1..3) {
+            return first.substring(0, idx)
+        }
+        return null
     }
 
     private fun isShortUnbrandedModel(model: String): Boolean {
@@ -687,56 +836,42 @@ object ExactModelMatcher {
         return model.any { it.isDigit() }
     }
 
-    private val KNOWN_SKU_PREFIXES: Set<String> = setOf(
-        "ym", "ne", "bdl", "cla", "sku", "hd", "uv", "ag", "esd", "og", "fg", "mb"
-    )
+    private fun isValidModelName(model: String, resolvedBrand: String?): Boolean {
+        if (model.isEmpty()) return false
+        if (model in NON_MODEL_LABELS) return false
+        // Reject pure single-character fragments ("1", "a", "+")
+        if (model.length == 1 && resolvedBrand == null) return false
+        // Reject bare numbers without a brand ("1", "15", "5")
+        if (resolvedBrand == null && model.all { it.isDigit() }) return false
+        // Reject standalone short alphabetic fragments without brand & without any digit ("pk", "in", "ag")
+        if (resolvedBrand == null && model.length <= 3 && model.none { it.isDigit() }) return false
+        return true
+    }
 
-    private fun isInternalMoldSkuCode(raw: String): Boolean {
+    /**
+     * Rejects glass mold codes (`P-OP21`, `AG-OP21`, `F-Vi11`, `V-Vi06`, `W-Vi13`, `H-OP04`),
+     * NE-Minute group headers (`F467 (MODEL CODE)`, `Special Glue`), and standalone network/region
+     * fragments (`5G`, `4G`, `1`, `pk`).
+     */
+    fun isGlassCodeOrNonModel(raw: String): Boolean {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return true
-        val parts = trimmed.split('-')
-        if (parts.size in 2..4) {
-            val prefix = parts[0]
-            val prefixLower = prefix.lowercase(Locale.ROOT)
-            val isKnownSkuPrefix = prefixLower in KNOWN_SKU_PREFIXES
-            val isMultiSegmentSku = parts.size >= 3 && prefix.length in 2..4
-            if ((isKnownSkuPrefix || isMultiSegmentSku) &&
-                prefix.all { it.isLetter() } &&
-                prefixLower !in KNOWN_SINGLE_BRANDS &&
-                parts.drop(1).all { seg -> seg.length in 1..8 && seg.all { it.isLetterOrDigit() } } &&
-                parts.drop(1).any { seg -> seg.any { it.isDigit() } }
-            ) {
+        val lower = trimmed.lowercase(Locale.ROOT)
+        if (lower.contains("model code") || lower.contains("special glue")) return true
+
+        val compact = trimmed.replace(" ", "")
+        if (GLASS_MOLD_CODE_REGEX.matches(compact)) {
+            val prefixLower = compact.substringBefore('-').lowercase(Locale.ROOT)
+            if (prefixLower !in KNOWN_SINGLE_BRANDS) {
+                return true
+            }
+        }
+        if (MULTI_SEGMENT_SKU_REGEX.matches(compact)) {
+            val prefixLower = compact.substringBefore('-').lowercase(Locale.ROOT)
+            if (prefixLower !in KNOWN_SINGLE_BRANDS) {
                 return true
             }
         }
         return false
-    }
-
-    private fun stripLeadingSkuAndGlassNoise(title: String): String {
-        val trimmed = translateChineseBrands(title).trim()
-        if (trimmed.isEmpty()) return ""
-        val parts = trimmed.split(' ').filter { it.isNotEmpty() }.toMutableList()
-        while (parts.isNotEmpty() && isInternalMoldSkuCode(parts[0])) {
-            parts.removeAt(0)
-        }
-        val filtered = parts.filterNot { word ->
-            word.lowercase(Locale.ROOT).trim('(', ')', '[', ']', ',', '.', ':') in GLASS_TITLE_NOISE_WORDS
-        }
-        val joined = filtered.joinToString(" ").trim()
-        return if (joined.any { it.isDigit() }) joined else ""
-    }
-
-    private fun cleanDisplayLabel(rawSegment: String, brandPrefix: String?): String {
-        val noBrackets = stripBracketText(translateChineseBrands(rawSegment))
-        val collapsed = noBrackets.trim().split(' ', '\t', '\n', '\r')
-            .filter { it.isNotEmpty() }
-            .joinToString(" ")
-        if (collapsed.isEmpty()) return ""
-        val prefixed = if (!brandPrefix.isNullOrBlank()) {
-            "${formatBrandDisplay(brandPrefix)} $collapsed"
-        } else {
-            collapsed
-        }
-        return prefixed.trim()
     }
 }

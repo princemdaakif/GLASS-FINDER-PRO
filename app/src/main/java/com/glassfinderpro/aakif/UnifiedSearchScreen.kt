@@ -1,9 +1,9 @@
 package com.glassfinderpro.aakif
 
+import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
 import android.net.Uri
-import android.util.Log
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -15,11 +15,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -37,24 +39,21 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.ImageSearch
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.TabletAndroid
 import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -69,27 +68,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
-import coil.request.CachePolicy
-import coil.request.ImageRequest
-import coil.size.Precision
 import com.glassfinderpro.aakif.ui.NeoCard
 import com.glassfinderpro.aakif.ui.NeoDivider
 import com.glassfinderpro.aakif.ui.NeoHomeReadyCard
@@ -126,6 +116,30 @@ private fun shouldShowFallbackBanner(resolution: SearchResolutionInfo?): Boolean
     val origNorm = SmartQueryEngine.normalizeAlphanumeric(resolution.originalQuery)
     val matchedNorm = SmartQueryEngine.normalizeAlphanumeric(resolution.matchedQuery)
     return matchedNorm.isNotEmpty() && matchedNorm != origNorm
+}
+
+private fun buildGoogleImagesSearchUrl(modelName: String): String {
+    val encoded = Uri.encode(modelName.trim())
+    return "https://www.google.com/search?tbm=isch&q=$encoded"
+}
+
+private fun openInAppBrowserTab(context: Context, url: String): Boolean {
+    val uri = Uri.parse(url)
+    return try {
+        val customTabsIntent = CustomTabsIntent.Builder()
+            .setShowTitle(true)
+            .setUrlBarHidingEnabled(true)
+            .build()
+        customTabsIntent.launchUrl(context, uri)
+        true
+    } catch (_: Throwable) {
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
 }
 
 /**
@@ -405,12 +419,12 @@ fun UnifiedSearchScreen(
                         start = NeoDimens.ScreenPadding,
                         end = NeoDimens.ScreenPadding,
                         top = 4.dp,
-                        bottom = navBarBottomPadding + 24.dp
+                        bottom = navBarBottomPadding + 84.dp
                     ),
                     verticalArrangement = Arrangement.spacedBy(0.dp)
                 ) {
                     // ==============================================================
-                    // TOP SECTION: DIRECT GSMARENA MODEL CARD + COMPATIBLE MODELS
+                    // TOP SECTION: MODEL CARD (VIEW PHOTO IN-APP TAB) + COMPATIBLE MODELS
                     // ==============================================================
                     if (uiState.hasSearched) {
                         item(key = "top_device_spec_header", contentType = "device_spec_header") {
@@ -418,17 +432,11 @@ fun UnifiedSearchScreen(
                                 cardState = uiState.gsmArenaCardState,
                                 fallbackTitle = uiState.activeQuery,
                                 cardRadius = cardRadius,
-                                onPhotoClick = { url, title, subtitle ->
-                                    onOpenImage(url, title, subtitle)
-                                },
-                                onViewOnGsmArena = { searchUrl ->
+                                onViewPhotoClick = { modelName ->
                                     performConfiguredHaptic(view, uiConfig.hapticStrength)
-                                    try {
-                                        context.startActivity(
-                                            Intent(Intent.ACTION_VIEW, Uri.parse(searchUrl))
-                                        )
-                                    } catch (_: Throwable) {
-                                        showSnackbar("Could not open browser for GSMArena")
+                                    val url = buildGoogleImagesSearchUrl(modelName)
+                                    if (!openInAppBrowserTab(context, url)) {
+                                        showSnackbar("Could not open browser")
                                     }
                                 },
                                 modifier = Modifier.padding(bottom = 12.dp)
@@ -518,7 +526,7 @@ fun UnifiedSearchScreen(
                                 } else if (aiDisplayMode == AiOutputDisplayMode.CHIP_CLOUD) {
                                     itemsIndexed(
                                         items = chipRows,
-                                        key = { rowIdx, pair -> "compat_chip_row_${rowIdx}_${pair.firstOrNull().orEmpty()}" },
+                                        key = { rowIdx, pair -> "compat_chip_row_${rowIdx}_${pair.joinToString("|")}" },
                                         contentType = { _, _ -> "compat_chip_row" }
                                     ) { rowIdx, pair ->
                                         CompatibleModelLazyChipRow(
@@ -529,7 +537,7 @@ fun UnifiedSearchScreen(
                                                 performConfiguredHaptic(view, uiConfig.hapticStrength)
                                                 onSearchQuery(model)
                                             },
-                                            modifier = Modifier.padding(bottom = 7.dp)
+                                            modifier = Modifier.padding(bottom = 8.dp)
                                         )
                                     }
                                 } else {
@@ -1236,10 +1244,9 @@ private fun AiResponseLoadingCard(
 }
 
 /**
- * Top Model Card reading GSMArena web pages directly (no API keys or paid services):
- * - Left: 72.dp × 98.dp fitted photo frame loaded via Coil with User-Agent & Referer headers.
- * - Right: Model Name + Brand Badge + Smartphone/Tablet label, Screen Size & Dimensions first.
- * - Bottom: Resolution, Display Type, Launch Date, Chipset, Memory, Battery (omits missing fields).
+ * Top Model Card:
+ * - Left: Tappable "View photo" box opening Google Images (`tbm=isch`) in an in-app browser tab.
+ * - Right: Model Name + Brand Badge + Smartphone/Tablet label.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -1247,81 +1254,14 @@ private fun CompactDeviceSpecHeaderCard(
     cardState: GsmArenaModelCardState,
     fallbackTitle: String,
     cardRadius: androidx.compose.ui.unit.Dp,
-    onPhotoClick: (url: String, title: String, subtitle: String) -> Unit,
-    onViewOnGsmArena: (searchUrl: String) -> Unit,
+    onViewPhotoClick: (modelName: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = NeoTheme.colors
-    val uiConfig = NeoTheme.uiConfig
-    val context = LocalContext.current
 
-    val specs = cardState.specs
-    val displayTitle = cardState.displayModelName.ifBlank { fallbackTitle }
+    val displayTitle = cardState.displayModelName.ifBlank { fallbackTitle }.trim()
     val displayBrand = cardState.displayBrand.trim().uppercase(Locale.ROOT)
     val deviceTypeLabel = cardState.deviceTypeLabel.ifBlank { "Smartphone" }
-    val isTablet = deviceTypeLabel.equals("Tablet", ignoreCase = true)
-    val placeholderIcon = if (isTablet) Icons.Default.TabletAndroid else Icons.Default.Smartphone
-
-    val photoUri = cardState.photoUri?.takeIf { it.isNotBlank() }
-    var isPhotoError by remember(photoUri) { mutableStateOf(false) }
-
-    val isLoadingSkeleton = cardState.isLoading
-    val shimmerProgress = if (isLoadingSkeleton) rememberNeoShimmerProgress() else 0f
-    val shimmerModifier = if (!isLoadingSkeleton) {
-        Modifier
-    } else if (uiConfig.animationsDisabled) {
-        Modifier.background(colors.secondaryCard)
-    } else {
-        val baseColor = colors.secondaryCard
-        val highlightColor = colors.surfaceContainerHigh
-        Modifier.drawWithCache {
-            val w = size.width.coerceAtLeast(1f)
-            val brush = Brush.linearGradient(
-                colors = listOf(baseColor, highlightColor, baseColor),
-                start = Offset(0f, 0f),
-                end = Offset(w * 0.65f, size.height)
-            )
-            onDrawBehind {
-                drawRect(color = baseColor)
-                val shiftX = (shimmerProgress * 2f - 0.5f) * w
-                translate(left = shiftX) {
-                    drawRect(brush = brush)
-                }
-            }
-        }
-    }
-
-    val priorityGlassSpecs = remember(specs) {
-        buildList {
-            specs?.screenSize?.takeIf { it.isNotBlank() }?.let { add("Screen Size" to it) }
-            specs?.dimensions?.takeIf { it.isNotBlank() }?.let { add("Dimensions" to it) }
-        }
-    }
-
-    val secondarySpecs = remember(specs) {
-        buildList {
-            specs?.resolution?.takeIf { it.isNotBlank() }?.let { add("Resolution" to it) }
-            specs?.displayType?.takeIf { it.isNotBlank() }?.let { add("Display Type" to it) }
-            specs?.launchDate?.takeIf { it.isNotBlank() }?.let { add("Launch Date" to it) }
-            specs?.chipset?.takeIf { it.isNotBlank() }?.let { add("Chipset" to it) }
-            specs?.memory?.takeIf { it.isNotBlank() }?.let { add("Memory" to it) }
-            specs?.battery?.takeIf { it.isNotBlank() }?.let { add("Battery" to it) }
-        }
-    }
-
-    val lightboxSubtitle = remember(specs, deviceTypeLabel) {
-        listOfNotNull(
-            specs?.screenSize?.takeIf { it.isNotBlank() },
-            specs?.dimensions?.takeIf { it.isNotBlank() },
-            deviceTypeLabel
-        ).joinToString(" • ")
-    }
-
-    val showFallbackButton = !cardState.isLoading &&
-        (cardState.showViewOnGsmArenaButton || specs == null || !specs.hasAnySpecs())
-    val gsmArenaUrlToOpen = cardState.gsmArenaSearchUrl.ifBlank {
-        GsmArenaModelCardRepository.buildSearchPageUrl(displayTitle)
-    }
 
     NeoCard(
         modifier = modifier
@@ -1333,83 +1273,48 @@ private fun CompactDeviceSpecHeaderCard(
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Top,
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Left: Fitted phone photo (no cropping, tap for full-screen with zoom)
-            Box(
+            // Left: Tappable "View photo" box -> Google Images in an in-app browser tab
+            Surface(
+                onClick = { onViewPhotoClick(displayTitle) },
+                shape = RoundedCornerShape(10.dp),
+                color = colors.secondaryCard,
+                border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.38f)),
                 modifier = Modifier
-                    .size(width = 72.dp, height = 98.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color.White)
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
-                    .clickable(enabled = photoUri != null && !isPhotoError) {
-                        photoUri?.let { uri ->
-                            onPhotoClick(uri, displayTitle, lightboxSubtitle)
-                        }
-                    }
-                    .padding(4.dp)
-                    .testTag("spec_header_photo"),
-                contentAlignment = Alignment.Center
+                    .size(width = 76.dp, height = 84.dp)
+                    .testTag("spec_header_photo")
             ) {
-                when {
-                    cardState.isLoading -> {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clip(RoundedCornerShape(7.dp))
-                                .then(shimmerModifier)
-                                .testTag("spec_photo_skeleton")
-                        )
-                    }
-
-                    photoUri != null && !isPhotoError -> {
-                        val headerImageRequest = remember(photoUri, context) {
-                            ImageRequest.Builder(context)
-                                .data(photoUri)
-                                .apply {
-                                    if (photoUri.startsWith("http", ignoreCase = true)) {
-                                        addHeader("User-Agent", GSM_CARD_USER_AGENT)
-                                        addHeader("Referer", "https://www.gsmarena.com/")
-                                    }
-                                }
-                                .bitmapConfig(Bitmap.Config.ARGB_8888)
-                                .allowHardware(true)
-                                .precision(Precision.INEXACT)
-                                .size(640, 860)
-                                .diskCachePolicy(CachePolicy.ENABLED)
-                                .memoryCachePolicy(CachePolicy.ENABLED)
-                                .crossfade(true)
-                                .build()
-                        }
-                        AsyncImage(
-                            model = headerImageRequest,
-                            contentDescription = displayTitle,
-                            contentScale = ContentScale.Fit,
-                            filterQuality = FilterQuality.High,
-                            onError = { err ->
-                                Log.w(
-                                    "CompactDeviceSpecCard",
-                                    "Coil image load failed for url=$photoUri: ${err.result.throwable.message}"
-                                )
-                                isPhotoError = true
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-
-                    else -> {
-                        Icon(
-                            imageVector = placeholderIcon,
-                            contentDescription = displayTitle,
-                            tint = Color(0xFF94A3B8),
-                            modifier = Modifier.size(28.dp)
-                        )
-                    }
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 6.dp, vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ImageSearch,
+                        contentDescription = "View photo of $displayTitle",
+                        tint = colors.accent,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(modifier = Modifier.height(5.dp))
+                    Text(
+                        text = "View photo",
+                        style = NeoTextStyles.MonoSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            lineHeight = 12.sp
+                        ),
+                        color = colors.accent,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2
+                    )
                 }
             }
 
-            // Right: Model Name, Brand + Smartphone/Tablet badges, Screen Size & Dimensions first
+            // Right: Model Name, Brand + Smartphone/Tablet badges
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -1466,150 +1371,6 @@ private fun CompactDeviceSpecHeaderCard(
                             softWrap = false,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
                         )
-                    }
-                }
-
-                when {
-                    cardState.isLoading -> {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 2.dp)
-                                .testTag("spec_details_skeleton"),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(0.88f)
-                                    .height(22.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .then(shimmerModifier)
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(0.68f)
-                                    .height(18.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .then(shimmerModifier)
-                            )
-                        }
-                    }
-
-                    priorityGlassSpecs.isNotEmpty() -> {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            priorityGlassSpecs.forEach { (label, value) ->
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = colors.accentContainer.copy(alpha = 0.55f),
-                                    border = BorderStroke(0.8.dp, colors.accent.copy(alpha = 0.28f)),
-                                    modifier = Modifier.testTag(
-                                        if (label == "Screen Size") "spec_pill_display" else "spec_pill_dimensions"
-                                    )
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                        verticalArrangement = Arrangement.spacedBy(1.dp)
-                                    ) {
-                                        Text(
-                                            text = label.uppercase(Locale.ROOT),
-                                            style = NeoTextStyles.MonoSmall.copy(
-                                                fontSize = 8.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                letterSpacing = 0.3.sp
-                                            ),
-                                            color = colors.accent
-                                        )
-                                        Text(
-                                            text = value,
-                                            style = NeoTextStyles.MonoSmall.copy(
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold
-                                            ),
-                                            color = colors.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    showFallbackButton -> {
-                        NeoSecondaryButton(
-                            text = "View on GSMArena",
-                            leadingIcon = Icons.AutoMirrored.Filled.OpenInNew,
-                            onClick = { onViewOnGsmArena(gsmArenaUrlToOpen) },
-                            modifier = Modifier
-                                .padding(top = 2.dp)
-                                .heightIn(min = 48.dp)
-                                .testTag("view_on_gsmarena_button"),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                        )
-                    }
-                }
-            }
-        }
-
-        // Remaining basic specs below (strictly omits missing fields)
-        if (!cardState.isLoading && secondarySpecs.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(10.dp))
-            NeoDivider()
-            Spacer(modifier = Modifier.height(9.dp))
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("spec_secondary_grid"),
-                verticalArrangement = Arrangement.spacedBy(7.dp)
-            ) {
-                secondarySpecs.chunked(2).forEach { pair ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        pair.forEach { (label, value) ->
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = colors.secondaryCard,
-                                border = BorderStroke(0.8.dp, colors.border),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    Text(
-                                        text = label.uppercase(Locale.ROOT),
-                                        style = NeoTextStyles.MonoSmall.copy(
-                                            fontSize = 8.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            letterSpacing = 0.35.sp
-                                        ),
-                                        color = colors.textSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = value,
-                                        style = NeoTextStyles.Body.copy(
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            lineHeight = 15.sp
-                                        ),
-                                        color = colors.textPrimary,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                        if (pair.size == 1) {
-                            Spacer(modifier = Modifier.weight(1f))
-                        }
                     }
                 }
             }
@@ -1825,6 +1586,7 @@ private fun CompatibleModelLazyChipRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .height(IntrinsicSize.Min)
             .testTag("ai_compatible_chip_cloud"),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -1844,11 +1606,14 @@ private fun CompatibleModelLazyChipRow(
                 ),
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 44.dp)
+                    .fillMaxHeight()
+                    .heightIn(min = 48.dp)
                     .testTag("ai_model_chip_$idx")
             ) {
                 Box(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                     contentAlignment = Alignment.CenterStart
                 ) {
                     Text(
@@ -1856,10 +1621,12 @@ private fun CompatibleModelLazyChipRow(
                         style = NeoTextStyles.Body.copy(
                             fontFamily = SpaceGroteskFontFamily,
                             fontSize = 13.5.sp,
+                            lineHeight = 17.sp,
                             fontWeight = FontWeight.SemiBold
                         ),
                         color = if (isSearched) colors.onAccentContainer else colors.textPrimary,
-                        maxLines = 1,
+                        softWrap = true,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -1886,13 +1653,13 @@ private fun CompatibleModelLazyBulletRow(
         border = BorderStroke(0.8.dp, colors.border),
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 42.dp)
+            .heightIn(min = 48.dp)
             .testTag("ai_compatible_bullet_row_$index")
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -1909,10 +1676,12 @@ private fun CompatibleModelLazyBulletRow(
                 style = NeoTextStyles.Body.copy(
                     fontFamily = SpaceGroteskFontFamily,
                     fontSize = 14.sp,
+                    lineHeight = 18.sp,
                     fontWeight = FontWeight.SemiBold
                 ),
                 color = colors.textPrimary,
-                maxLines = 1,
+                softWrap = true,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )

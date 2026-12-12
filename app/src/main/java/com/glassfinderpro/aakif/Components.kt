@@ -2003,20 +2003,25 @@ fun DeviceChips(
     val colors = NeoTheme.colors
     val uiConfig = NeoTheme.uiConfig
 
+    // Normalize & clean raw server lines via ExactModelMatcher (repairs broken brackets, drops
+    // standalone "5G"/"pk)" fragments and glass codes, keeps OPPO brand on A6 lists)
+    val parsedDevices = remember(devices) {
+        ExactModelMatcher.parseEntryModels(devices)
+    }
+
     // Partition exact matched (starred) models at top and remaining compatible models below
-    val partitioned = remember(devices, searchHighlight) {
+    val partitioned = remember(parsedDevices, searchHighlight) {
         val qKey = ExactModelMatcher.parseKey(searchHighlight)
         if (!qKey.isValid) {
-            emptyList<String>() to devices
+            emptyList<String>() to parsedDevices.map { it.displayName }
         } else {
-            val clearGroupBrand = ExactModelMatcher.inferClearSingleBrand(devices)
             val matched = ArrayList<String>()
             val others = ArrayList<String>()
-            for (dev in devices) {
-                if (ExactModelMatcher.doesEntryLineMatchQuery(dev, searchHighlight, clearGroupBrand)) {
-                    matched.add(dev)
+            for (entry in parsedDevices) {
+                if (ExactModelMatcher.isExactMatch(entry.key, qKey)) {
+                    matched.add(entry.displayName)
                 } else {
-                    others.add(dev)
+                    others.add(entry.displayName)
                 }
             }
             matched to others
@@ -2025,6 +2030,7 @@ fun DeviceChips(
 
     val matchedDevices = partitioned.first
     val compatibleDevices = partitioned.second
+    val totalCleanCount = matchedDevices.size + compatibleDevices.size
 
     val compatibleLimit = when {
         gridPreview -> 3
@@ -2106,7 +2112,7 @@ fun DeviceChips(
         if (hasMoreCompatible) {
             Spacer(modifier = Modifier.height(10.dp))
             NeoSecondaryButton(
-                text = if (isExpanded) "Show Less" else "Show All (${devices.size})",
+                text = if (isExpanded) "Show Less" else "Show All ($totalCleanCount)",
                 leadingIcon = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
                 onClick = { isExpanded = !isExpanded },
                 backgroundColor = colors.secondaryCard,

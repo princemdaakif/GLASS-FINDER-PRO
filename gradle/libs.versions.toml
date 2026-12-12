@@ -41,8 +41,10 @@ jsoup = "1.16.1"
 onnxruntimeAndroid = "1.20.0"
 profileinstaller = "1.4.1"
 coreSplashscreen = "1.0.1"
+browser = "1.8.0"
 
 [libraries]
+androidx-browser = { group = "androidx.browser", name = "browser", version.ref = "browser" }
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 androidx-junit = { group = "androidx.test.ext", name = "junit", version.ref = "junitVersion" }

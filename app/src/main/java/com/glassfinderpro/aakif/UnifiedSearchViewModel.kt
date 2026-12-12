@@ -85,7 +85,6 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
     private val meiboRepository by lazy { WeilitelRepository() }
     private val neMinuteScraper by lazy { NEMinuteScraper(appContext) }
     private val gsmArenaRepository by lazy { GsmArenaRepository.getInstance(appContext) }
-    private val gsmArenaCardRepository by lazy { GsmArenaModelCardRepository.getInstance(appContext) }
     private val searchDao by lazy { AppDatabase.getDatabase(appContext).searchDao() }
 
     /** Combined in-memory model catalog for Voice Search hypothesis resolution. */
@@ -111,7 +110,6 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
     private var searchMasterJob: Job? = null
     private var meiboJob: Job? = null
     private var neMinuteJob: Job? = null
-    private var gsmArenaCardJob: Job? = null
     private var autocompleteJob: Job? = null
     private var catalogRefreshJob: Job? = null
 
@@ -430,25 +428,25 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         val pref = preferenceOverride ?: snapshotBefore.aiModelPreference
         val currentCategoryId = snapshotBefore.selectedMeiboCategoryId
 
+        val parsedQueryKey = ExactModelMatcher.parseKey(q)
         val immediateModelCard = GsmArenaModelCardState(
             query = q,
             displayModelName = initialDeviceSpec?.model?.takeIf { it.isNotBlank() } ?: q,
             displayBrand = initialDeviceSpec?.brand?.takeIf { it.isNotBlank() }
-                ?: GsmArenaModelCardRepository.extractLeadingBrandDisplay(q),
+                ?: ExactModelMatcher.formatBrandDisplay(parsedQueryKey.brand),
             deviceTypeLabel = if (initialDeviceSpec?.deviceType == DeviceSpecEntity.DEVICE_TYPE_TABLET) {
                 "Tablet"
             } else {
                 "Smartphone"
             },
-            isLoading = true,
-            gsmArenaSearchUrl = GsmArenaModelCardRepository.buildSearchPageUrl(q),
+            isLoading = false,
+            gsmArenaSearchUrl = "",
             showViewOnGsmArenaButton = false
         )
 
         searchMasterJob?.cancel()
         meiboJob?.cancel()
         neMinuteJob?.cancel()
-        gsmArenaCardJob?.cancel()
 
         // Fast-path: if pre-normalized local index is already in memory and not bypassing cache,
         // compute O(1) match list immediately on Dispatchers.Default and defer GSMArena until after!
@@ -527,28 +525,10 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                 )
             }
 
-            // Launch phone photo & specs ONLY AFTER match list has been emitted
-            launchDeferredGsmArenaCard(q)
-
             // Trigger quiet stale-while-revalidate parallel refresh in background if index was warm
             if (!bypassCache && outcome.hasCatalogData) {
                 viewModelScope.launch(Dispatchers.IO + safeHandler) {
                     catalogIndexRepository.refreshBothCatalogsInParallel(force = false)
-                }
-            }
-        }
-    }
-
-    private fun launchDeferredGsmArenaCard(query: String) {
-        gsmArenaCardJob?.cancel()
-        gsmArenaCardJob = viewModelScope.launch(Dispatchers.IO + safeHandler) {
-            gsmArenaCardRepository.loadModelCard(rawQuery = query) { cardState ->
-                _uiState.update { current ->
-                    if (current.activeQuery.equals(query, ignoreCase = true)) {
-                        current.copy(gsmArenaCardState = cardState)
-                    } else {
-                        current
-                    }
                 }
             }
         }
@@ -677,7 +657,6 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         searchMasterJob?.cancel()
         meiboJob?.cancel()
         neMinuteJob?.cancel()
-        gsmArenaCardJob?.cancel()
         autocompleteJob?.cancel()
         val current = _uiState.value
         _uiState.value = UnifiedSearchUiState(
