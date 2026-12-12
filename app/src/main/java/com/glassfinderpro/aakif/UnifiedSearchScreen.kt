@@ -439,6 +439,7 @@ fun UnifiedSearchScreen(
                         item(key = "top_device_spec_header", contentType = "device_spec_header") {
                             CompactDeviceSpecHeaderCard(
                                 cardState = uiState.gsmArenaCardState,
+                                deviceSpec = uiState.selectedDeviceSpec,
                                 fallbackTitle = uiState.activeQuery,
                                 cardRadius = cardRadius,
                                 onPhotoClick = { photoUrl, title, subtitle ->
@@ -527,7 +528,7 @@ fun UnifiedSearchScreen(
                                             contentPadding = PaddingValues(14.dp)
                                         ) {
                                             Text(
-                                                text = "No exact match found",
+                                                text = resp.exactFitHint ?: "No exact match found",
                                                 style = NeoTextStyles.Body.copy(
                                                     fontSize = 14.sp,
                                                     fontWeight = FontWeight.Medium
@@ -1268,6 +1269,7 @@ private fun AiResponseLoadingCard(
 @Composable
 private fun CompactDeviceSpecHeaderCard(
     cardState: GsmArenaModelCardState,
+    deviceSpec: DeviceSpec?,
     fallbackTitle: String,
     cardRadius: androidx.compose.ui.unit.Dp,
     onPhotoClick: (photoUrl: String, title: String, subtitle: String) -> Unit,
@@ -1277,11 +1279,36 @@ private fun CompactDeviceSpecHeaderCard(
     val colors = NeoTheme.colors
     val context = LocalContext.current
 
-    val displayTitle = cardState.displayModelName.ifBlank { fallbackTitle }.trim()
-    val displayBrand = cardState.displayBrand.trim().uppercase(Locale.ROOT)
-    val deviceTypeLabel = cardState.deviceTypeLabel.ifBlank { "Smartphone" }
-    val photoUri = cardState.photoUri?.takeIf { it.isNotBlank() }
+    val specModel = deviceSpec?.model?.trim().orEmpty()
+    val displayTitle = when {
+        specModel.isNotBlank() && !specModel.equals(fallbackTitle.trim(), ignoreCase = true) -> specModel
+        cardState.displayModelName.isNotBlank() -> cardState.displayModelName.trim()
+        specModel.isNotBlank() -> specModel
+        else -> fallbackTitle.trim()
+    }
+    val displayBrand = (deviceSpec?.brand?.takeIf { it.isNotBlank() } ?: cardState.displayBrand)
+        .trim()
+        .uppercase(Locale.ROOT)
+    val deviceTypeLabel = deviceSpec?.formattedDeviceTypeLabel()?.takeIf { it.isNotBlank() }
+        ?: cardState.deviceTypeLabel.ifBlank { "Smartphone" }
+    val photoUri = deviceSpec?.imageUrl?.takeIf { it.isNotBlank() }
+        ?: cardState.photoUri?.takeIf { it.isNotBlank() }
     val specs = cardState.specs
+
+    val verifiedDisplayPill = remember(deviceSpec) {
+        if (deviceSpec != null &&
+            (deviceSpec.displayInches != null || deviceSpec.displayPanel != null || deviceSpec.isCurved != null)
+        ) {
+            deviceSpec.formattedDisplayPill().takeIf {
+                it.isNotBlank() && !it.equals("Smartphone", ignoreCase = true) && !it.equals("Tablet", ignoreCase = true)
+            }
+        } else {
+            null
+        }
+    }
+    val verifiedDimensionsPill = remember(deviceSpec) {
+        deviceSpec?.formattedDimensionsPill()
+    }
 
     var fullSpecsExpanded by rememberSaveable(cardState.query, specs?.deviceUrl) {
         mutableStateOf(false)
@@ -1309,7 +1336,7 @@ private fun CompactDeviceSpecHeaderCard(
         } else {
             ImageRequest.Builder(context)
                 .data(photoUri)
-                .addHeader("User-Agent", GSM_CARD_USER_AGENT)
+                .addHeader("User-Agent", "Mozilla/5.0")
                 .addHeader("Referer", "https://www.gsmarena.com/")
                 .crossfade(true)
                 .memoryCachePolicy(CachePolicy.ENABLED)
@@ -1335,11 +1362,12 @@ private fun CompactDeviceSpecHeaderCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Left: GSMArena photo (tap to zoom) OR fallback "View photo" button
+                // Left: 62x82dp white rounded GSMArena photo frame (tap to zoom) OR fallback "View photo" button
                 if (coilImageRequest != null && photoUri != null) {
                     val lightboxSubtitle = listOfNotNull(
                         displayBrand.takeIf { it.isNotBlank() },
-                        specs?.screenSize?.takeIf { it.isNotBlank() }
+                        verifiedDisplayPill ?: specs?.screenSize?.takeIf { it.isNotBlank() },
+                        verifiedDimensionsPill
                     ).joinToString(" • ")
 
                     Surface(
@@ -1348,7 +1376,7 @@ private fun CompactDeviceSpecHeaderCard(
                         color = Color.White,
                         border = BorderStroke(1.dp, colors.border),
                         modifier = Modifier
-                            .size(width = 76.dp, height = 88.dp)
+                            .size(width = 62.dp, height = 82.dp)
                             .testTag("spec_header_photo")
                     ) {
                         SubcomposeAsyncImage(
@@ -1364,7 +1392,7 @@ private fun CompactDeviceSpecHeaderCard(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     CircularProgressIndicator(
-                                        modifier = Modifier.size(20.dp),
+                                        modifier = Modifier.size(18.dp),
                                         strokeWidth = 2.dp,
                                         color = colors.accent
                                     )
@@ -1388,7 +1416,7 @@ private fun CompactDeviceSpecHeaderCard(
                         color = colors.secondaryCard,
                         border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.38f)),
                         modifier = Modifier
-                            .size(width = 76.dp, height = 84.dp)
+                            .size(width = 62.dp, height = 82.dp)
                             .testTag("spec_header_photo")
                     ) {
                         if (cardState.isLoading) {
@@ -1397,7 +1425,7 @@ private fun CompactDeviceSpecHeaderCard(
                                 contentAlignment = Alignment.Center
                             ) {
                                 CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
+                                    modifier = Modifier.size(18.dp),
                                     strokeWidth = 2.dp,
                                     color = colors.accent
                                 )
@@ -1411,7 +1439,7 @@ private fun CompactDeviceSpecHeaderCard(
                     }
                 }
 
-                // Right: Model Name, Brand + Smartphone/Tablet badges
+                // Right: Official Model Name, Brand + Verified Spec Pills (Display + Dimensions)
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -1452,22 +1480,64 @@ private fun CompactDeviceSpecHeaderCard(
                             }
                         }
 
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = colors.secondaryCard,
-                            border = BorderStroke(0.8.dp, colors.border)
-                        ) {
-                            Text(
-                                text = deviceTypeLabel,
-                                style = NeoTextStyles.MonoSmall.copy(
-                                    fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = colors.textSecondary,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                            )
+                        if (!verifiedDisplayPill.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = colors.secondaryCard,
+                                border = BorderStroke(0.8.dp, colors.accent.copy(alpha = 0.35f)),
+                                modifier = Modifier.testTag("spec_header_display_pill")
+                            ) {
+                                Text(
+                                    text = verifiedDisplayPill,
+                                    style = NeoTextStyles.MonoSmall.copy(
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                )
+                            }
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = colors.secondaryCard,
+                                border = BorderStroke(0.8.dp, colors.border)
+                            ) {
+                                Text(
+                                    text = deviceTypeLabel,
+                                    style = NeoTextStyles.MonoSmall.copy(
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+
+                        if (!verifiedDimensionsPill.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = colors.secondaryCard,
+                                border = BorderStroke(0.8.dp, colors.border),
+                                modifier = Modifier.testTag("spec_header_dimensions_pill")
+                            ) {
+                                Text(
+                                    text = verifiedDimensionsPill,
+                                    style = NeoTextStyles.MonoSmall.copy(
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                )
+                            }
                         }
                     }
                 }

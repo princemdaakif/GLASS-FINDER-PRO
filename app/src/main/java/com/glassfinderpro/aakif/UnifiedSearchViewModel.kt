@@ -114,6 +114,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
     private var autocompleteJob: Job? = null
     private var catalogRefreshJob: Job? = null
     private var gsmArenaCardJob: Job? = null
+    private var deviceSpecJob: Job? = null
 
     init {
         initializeCatalogIndexAndBackgroundSync()
@@ -450,6 +451,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         meiboJob?.cancel()
         neMinuteJob?.cancel()
         gsmArenaCardJob?.cancel()
+        deviceSpecJob?.cancel()
 
         // Fast-path: if pre-normalized local index is already in memory and not bypassing cache,
         // compute O(1) match list immediately on Dispatchers.Default and defer GSMArena until after!
@@ -529,7 +531,22 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
             }
 
             // Launch GSMArena photo & specs lookup strictly AFTER compatible models appear
-            launchGsmArenaCardLookup(q)
+            val resolvedBrandHint = inferResolvedBrandHint(q, outcome)
+            launchDeviceSpecLookup(
+                query = q,
+                preferredDetailUrl = preferredGsmArenaUrl,
+                bypassCache = bypassCache,
+                resolvedBrandHint = resolvedBrandHint,
+                currentCategoryId = currentCategoryId
+            )
+            launchGsmArenaCardLookup(
+                activeQuery = q,
+                fetchQuery = if (resolvedBrandHint != null && GsmArenaRepository.extractBrandFromModel(q).isBlank()) {
+                    "$resolvedBrandHint $q"
+                } else {
+                    q
+                }
+            )
 
             // Trigger quiet stale-while-revalidate parallel refresh in background if index was warm
             if (!bypassCache && outcome.hasCatalogData) {
@@ -540,13 +557,125 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    private fun launchGsmArenaCardLookup(query: String) {
+    /**
+     * Infers the device brand from exact Meibo / NE-Minute catalog hits when the user searched a
+     * bare model code like `"T5"` or `"Y04"` so the GSMArena `res.php3` scraper can retry with
+     * `"Vivo T5"` or `"Vivo Y04"` automatically.
+     */
+    private fun inferResolvedBrandHint(query: String, outcome: CatalogSearchOutcome): String? {
+        if (GsmArenaRepository.extractBrandFromModel(query).isNotBlank()) return null
+
+        val allMatchedCandidates = buildList {
+            outcome.meiboProducts.forEach { addAll(it.mobiles) }
+            outcome.neMinuteItems.forEach { item ->
+                addAll(item.compatibleDevices)
+                item.deviceGroups.forEach { g -> addAll(g.devices) }
+            }
+            addAll(outcome.matchedModels)
+        }
+        for (cand in allMatchedCandidates) {
+            if (!SmartQueryEngine.matchesExactModelVariant(cand, query)) continue
+            val brand = GsmArenaRepository.extractBrandFromModel(cand)
+            if (brand.isNotBlank()) return brand
+        }
+        return null
+    }
+
+    private fun launchDeviceSpecLookup(
+        query: String,
+        preferredDetailUrl: String?,
+        bypassCache: Boolean,
+        resolvedBrandHint: String?,
+        currentCategoryId: String
+    ) {
+        deviceSpecJob?.cancel()
+        deviceSpecJob = viewModelScope.launch(Dispatchers.IO + safeHandler) {
+            val resolvedSpec = gsmArenaRepository.getOrFetchDeviceSpec(
+                query = query,
+                preferredDetailUrl = preferredDetailUrl,
+                forceRefresh = bypassCache,
+                resolvedBrandHint = resolvedBrandHint
+            ) ?: return@launch
+
+            val knownAliases = resolvedSpec.knownAsList()
+            val refreshedCompat = if (knownAliases.isNotEmpty()) {
+                val index = catalogIndexRepository.getCurrentIndex()
+                if (!index.isEmpty) {
+                    val primaryOutcome = index.search(rawQuery = query, meiboCategoryId = currentCategoryId)
+                    val extraMeibo = LinkedHashMap<String, ProductItem>().apply {
+                        primaryOutcome.meiboProducts.forEach { put(it.id, it) }
+                    }
+                    val extraNe = LinkedHashMap<String, NEMinuteItem>().apply {
+                        primaryOutcome.neMinuteItems.forEach { put("${it.title}|${it.type}", it) }
+                    }
+                    for (alias in knownAliases) {
+                        val aliasOutcome = index.search(rawQuery = alias, meiboCategoryId = currentCategoryId)
+                        aliasOutcome.meiboProducts.forEach { extraMeibo.putIfAbsent(it.id, it) }
+                        aliasOutcome.neMinuteItems.forEach { extraNe.putIfAbsent("${it.title}|${it.type}", it) }
+                    }
+                    val mergedOutcome = primaryOutcome.copy(
+                        meiboProducts = extraMeibo.values.toList(),
+                        neMinuteItems = extraNe.values.toList()
+                    )
+                    aiRepository.buildResponseFromOutcome(
+                        rawInput = query,
+                        outcome = mergedOutcome,
+                        existingHeroSpec = resolvedSpec
+                    )
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
+
+            _uiState.update { state ->
+                if (!state.activeQuery.equals(query, ignoreCase = true)) return@update state
+                val currentCard = state.gsmArenaCardState
+                val updatedCard = currentCard.copy(
+                    displayModelName = resolvedSpec.model.takeIf { it.isNotBlank() }
+                        ?: currentCard.displayModelName,
+                    displayBrand = resolvedSpec.brand.takeIf { it.isNotBlank() }
+                        ?: currentCard.displayBrand,
+                    deviceTypeLabel = resolvedSpec.formattedDeviceTypeLabel(),
+                    photoUri = currentCard.photoUri?.takeIf { it.isNotBlank() }
+                        ?: resolvedSpec.imageUrl.takeIf { GsmArenaRepository.isTrustedDeviceImageUrl(it) }
+                )
+                val updatedAi = when {
+                    refreshedCompat != null && refreshedCompat.matchedModels.isNotEmpty() ->
+                        AiResponseUiState.Success(refreshedCompat)
+                    state.aiState is AiResponseUiState.Success ->
+                        AiResponseUiState.Success(
+                            state.aiState.response.copy(
+                                heroSpec = resolvedSpec,
+                                masterModelName = resolvedSpec.model.ifBlank { state.aiState.response.masterModelName },
+                                masterImageUrl = resolvedSpec.imageUrl.ifBlank { state.aiState.response.masterImageUrl }
+                            )
+                        )
+                    else -> state.aiState
+                }
+                state.copy(
+                    activeDeviceSpec = resolvedSpec,
+                    gsmArenaCardState = updatedCard,
+                    aiState = updatedAi
+                )
+            }
+        }
+    }
+
+    private fun launchGsmArenaCardLookup(activeQuery: String, fetchQuery: String = activeQuery) {
         gsmArenaCardJob?.cancel()
         gsmArenaCardJob = viewModelScope.launch(Dispatchers.IO + safeHandler) {
-            gsmArenaModelCardRepository.loadModelCard(query) { cardState ->
+            gsmArenaModelCardRepository.loadModelCard(fetchQuery) { cardState ->
                 _uiState.update { state ->
-                    if (!state.activeQuery.equals(query, ignoreCase = true)) return@update state
-                    state.copy(gsmArenaCardState = cardState)
+                    if (!state.activeQuery.equals(activeQuery, ignoreCase = true)) return@update state
+                    val fallbackPhoto = state.activeDeviceSpec?.imageUrl
+                        ?.takeIf { GsmArenaRepository.isTrustedDeviceImageUrl(it) }
+                    val mergedCard = cardState.copy(
+                        query = activeQuery,
+                        photoUri = cardState.photoUri?.takeIf { it.isNotBlank() } ?: fallbackPhoto
+                    )
+                    state.copy(gsmArenaCardState = mergedCard)
                 }
             }
         }
@@ -677,6 +806,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         neMinuteJob?.cancel()
         autocompleteJob?.cancel()
         gsmArenaCardJob?.cancel()
+        deviceSpecJob?.cancel()
         val current = _uiState.value
         _uiState.value = UnifiedSearchUiState(
             meiboCategories = current.meiboCategories,

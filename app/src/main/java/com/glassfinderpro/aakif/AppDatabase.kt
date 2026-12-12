@@ -60,11 +60,37 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private fun hasColumn(
+            db: SupportSQLiteDatabase,
+            tableName: String,
+            columnName: String
+        ): Boolean {
+            db.query("PRAGMA table_info(`$tableName`)").use { cursor ->
+                val nameIndex = cursor.getColumnIndex("name")
+                if (nameIndex < 0) return false
+                while (cursor.moveToNext()) {
+                    if (cursor.getString(nameIndex).equals(columnName, ignoreCase = true)) {
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+
+        private fun addColumnIfMissing(
+            db: SupportSQLiteDatabase,
+            tableName: String,
+            columnName: String,
+            columnDef: String
+        ) {
+            if (!hasColumn(db, tableName, columnName)) {
+                db.execSQL("ALTER TABLE `$tableName` ADD COLUMN `$columnName` $columnDef")
+            }
+        }
+
         private val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL(
-                    "ALTER TABLE device_specs ADD COLUMN deviceType TEXT NOT NULL DEFAULT 'PHONE'"
-                )
+                addColumnIfMissing(db, "device_specs", "deviceType", "TEXT NOT NULL DEFAULT 'PHONE'")
                 db.execSQL(
                     "CREATE INDEX IF NOT EXISTS index_device_specs_deviceType ON device_specs(deviceType)"
                 )
@@ -73,12 +99,12 @@ abstract class AppDatabase : RoomDatabase() {
 
         private val MIGRATION_3_4 = object : Migration(3, 4) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL("ALTER TABLE device_specs ADD COLUMN verifiedInches REAL")
-                db.execSQL("ALTER TABLE device_specs ADD COLUMN verifiedIsCurved INTEGER")
-                db.execSQL("ALTER TABLE device_specs ADD COLUMN displayPanel TEXT")
-                db.execSQL("ALTER TABLE device_specs ADD COLUMN verifiedCutoutType TEXT")
-                db.execSQL("ALTER TABLE device_specs ADD COLUMN verifiedHeightMm REAL")
-                db.execSQL("ALTER TABLE device_specs ADD COLUMN verifiedWidthMm REAL")
+                addColumnIfMissing(db, "device_specs", "verifiedInches", "REAL")
+                addColumnIfMissing(db, "device_specs", "verifiedIsCurved", "INTEGER")
+                addColumnIfMissing(db, "device_specs", "displayPanel", "TEXT")
+                addColumnIfMissing(db, "device_specs", "verifiedCutoutType", "TEXT")
+                addColumnIfMissing(db, "device_specs", "verifiedHeightMm", "REAL")
+                addColumnIfMissing(db, "device_specs", "verifiedWidthMm", "REAL")
             }
         }
 
@@ -130,13 +156,16 @@ abstract class AppDatabase : RoomDatabase() {
 
         private val MIGRATION_6_7 = object : Migration(6, 7) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL("ALTER TABLE `gsmarena_model_cards` ADD COLUMN `photoUrl` TEXT")
+                createGsmArenaModelCardsTable(db)
+                addColumnIfMissing(db, "gsmarena_model_cards", "photoUrl", "TEXT")
             }
         }
 
         private val MIGRATION_7_8 = object : Migration(7, 8) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL("ALTER TABLE `gsmarena_model_cards` ADD COLUMN `fullSpecsJson` TEXT")
+                createGsmArenaModelCardsTable(db)
+                addColumnIfMissing(db, "gsmarena_model_cards", "photoUrl", "TEXT")
+                addColumnIfMissing(db, "gsmarena_model_cards", "fullSpecsJson", "TEXT")
             }
         }
 

@@ -187,6 +187,19 @@ object SmartQueryEngine {
     )
     private val SERIES_TOKEN_WITH_LETTER_VARIANT_REGEX = Regex("""^([a-z]*\d+)([xseciar])$""")
 
+    // Pre-compiled strict canonical variant & catalog noise regexes
+    private val CANONICAL_PAREN_NOTES_REGEX = Regex("""\([^)]*\)|\[[^\]]*]|（[^）]*）|【[^】]*】""")
+    private val CANONICAL_TRAILING_NETWORK_REGEX = Regex(
+        """(?i)(?:[\s\-/]+(?:5g\s*/\s*4g|4g\s*/\s*5g|5g|4g|lte))+$"""
+    )
+    private val CANONICAL_PUNCT_REGEX = Regex("""[^A-Z0-9+\s]""")
+    private val CATALOG_NOISE_EXACT_REGEX = Regex(
+        """(?i)^(?:one\s*minute|ne[- ]?minute|300c|bdl|ag\s*glass|hd\s*glass|privacy(?:\s*glass)?|tempered\s*glass|clear\s*glass|matte\s*glass|uv\s*glass|full\s*glue|special\s*glue|universal(?:\s*notch)?|model\s*code)$"""
+    )
+    private val CATALOG_MOLD_CODE_REGEX = Regex(
+        """(?i)^(?:[a-z]{1,3}-[a-z]{1,4}\d{1,4}[a-z]?|[a-z]\d{3,4}(?:-[a-z0-9]+)?)$"""
+    )
+
     // Tier/Screen Conflict Guard regexes
     private val FLAT_BUDGET_TIER_REGEX = Regex(
         """(?i)(?:\b(lite|play|smart|go|youth|core|mini)\b|\((?:flat)\)|\b[ace]\d{1,2}[a-z]?\b|\b\d{1,2}[ce]\b)"""
@@ -472,6 +485,139 @@ object SmartQueryEngine {
             (effectiveBrand == "xiaomi" && candBrand == "redmi") ||
             (effectiveBrand == "vivo" && candBrand == "iqoo") ||
             (effectiveBrand == "iqoo" && candBrand == "vivo")
+    }
+
+    /**
+     * Strict canonical variant normalizer:
+     * - Translates Chinese brand prefixes (荣耀 -> HONOR, 小米 -> XIAOMI, 红米 -> REDMI, etc.)
+     * - Removes parenthetical/bracket notes ((0.25玻璃), (India), (China), (5G))
+     * - Uppercases and trims punctuation
+     * - Strips trailing network tokens (5G, 4G, LTE) ONLY — preserving ALL model variant suffixes
+     *   (X, PRO, PRO+, PLUS, LITE, ULTRA, MAX, MINI, NEO, FE, E, S, I, C, SE, PLAY, PRIME, TURBO).
+     */
+    fun canonicalVariantKey(raw: String): String {
+        if (raw.isBlank()) return ""
+        var text = raw.trim()
+        for ((regex, replacement) in CHINESE_BRAND_RULES) {
+            if (regex.containsMatchIn(text)) {
+                text = regex.replace(text, replacement)
+            }
+        }
+        text = CANONICAL_PAREN_NOTES_REGEX.replace(text, " ")
+        if (CJK_RESIDUE_REGEX.containsMatchIn(text)) {
+            text = CJK_RESIDUE_REGEX.replace(text, " ")
+        }
+        text = normalizeBrandTypos(text)
+        text = text.uppercase(Locale.ROOT)
+        text = CANONICAL_PUNCT_REGEX.replace(text, " ")
+        text = MULTI_SPACE_REGEX.replace(text, " ").trim()
+        text = CANONICAL_TRAILING_NETWORK_REGEX.replace(text, "").trim()
+        // Normalize redundant parent+subbrand prefixes (e.g. "SAMSUNG GALAXY S24" -> "SAMSUNG S24",
+        // "XIAOMI REDMI NOTE 13" -> "REDMI NOTE 13", "VIVO IQOO Z9" -> "IQOO Z9")
+        text = when {
+            text.startsWith("SAMSUNG GALAXY ") -> "SAMSUNG " + text.removePrefix("SAMSUNG GALAXY ").trim()
+            text.startsWith("GALAXY ") -> "SAMSUNG " + text.removePrefix("GALAXY ").trim()
+            text.startsWith("XIAOMI REDMI ") -> "REDMI " + text.removePrefix("XIAOMI REDMI ").trim()
+            text.startsWith("XIAOMI POCO ") -> "POCO " + text.removePrefix("XIAOMI POCO ").trim()
+            text.startsWith("VIVO IQOO ") -> "IQOO " + text.removePrefix("VIVO IQOO ").trim()
+            text.startsWith("NOTHING CMF ") -> "CMF " + text.removePrefix("NOTHING CMF ").trim()
+            text.startsWith("OPPO REALME ") -> "REALME " + text.removePrefix("OPPO REALME ").trim()
+            text.startsWith("HUAWEI HONOR ") -> "HONOR " + text.removePrefix("HUAWEI HONOR ").trim()
+            text.startsWith("MOTOROLA MOTO ") -> "MOTOROLA " + text.removePrefix("MOTOROLA MOTO ").trim()
+            text.startsWith("MOTO ") -> "MOTOROLA " + text.removePrefix("MOTO ").trim()
+            text.startsWith("MT ") -> "MOTOROLA " + text.removePrefix("MT ").trim()
+            text.startsWith("1+ ") -> "ONEPLUS " + text.removePrefix("1+ ").trim()
+            text.startsWith("OP ") -> "OPPO " + text.removePrefix("OP ").trim()
+            text.startsWith("VI ") -> "VIVO " + text.removePrefix("VI ").trim()
+            text.startsWith("SAM ") -> "SAMSUNG " + text.removePrefix("SAM ").trim()
+            else -> text
+        }
+        return MULTI_SPACE_REGEX.replace(text, " ").trim()
+    }
+
+    /**
+     * Brand-stripped canonical variant key (e.g., `"VIVO T5"` -> `"T5"`, `"VIVO T5X"` -> `"T5X"`,
+     * `"VIVO T5 PRO"` -> `"T5 PRO"`).
+     */
+    fun canonicalVariantKeyNoBrand(raw: String): String {
+        val full = canonicalVariantKey(raw)
+        if (full.isEmpty()) return ""
+        val firstSpace = full.indexOf(' ')
+        if (firstSpace <= 0) return full
+        val firstToken = full.substring(0, firstSpace).lowercase(Locale.ROOT)
+        return if (firstToken in BRAND_SINGLE_TOKENS && firstToken != "iphone" && firstToken != "ipad" && firstToken != "pixel") {
+            val rest = full.substring(firstSpace + 1).trim()
+            if (rest.length >= 2) rest else full
+        } else {
+            full
+        }
+    }
+
+    private fun extractCanonicalBrand(canonicalFull: String): String? {
+        if (canonicalFull.isEmpty()) return null
+        val firstToken = canonicalFull.substringBefore(' ').lowercase(Locale.ROOT)
+        return when (firstToken) {
+            "galaxy" -> "samsung"
+            "moto", "mt" -> "motorola"
+            "iphone", "ipad", "apple" -> "apple"
+            "pixel", "google" -> "google"
+            "mi" -> "xiaomi"
+            in BRAND_SINGLE_TOKENS -> firstToken
+            else -> null
+        }
+    }
+
+    /**
+     * Strict exact-variant matcher:
+     * Returns true IF AND ONLY IF [candidate] matches [targetModel] (or one of [knownAliases])
+     * with exact canonical variant equality (comparing full key and brand-stripped key when brands
+     * do not conflict). Never treats `"T5"` as a match for `"T5X"`, `"T5 PRO"`, or `"T5 LITE"`.
+     */
+    fun matchesExactModelVariant(
+        candidate: String,
+        targetModel: String,
+        knownAliases: Collection<String> = emptyList()
+    ): Boolean {
+        val candFull = canonicalVariantKey(candidate)
+        if (candFull.length < 2) return false
+        val candNoBrand = canonicalVariantKeyNoBrand(candFull)
+        val candBrand = extractCanonicalBrand(candFull)
+        val candCompact = candFull.replace(" ", "")
+        val candNoBrandCompact = candNoBrand.replace(" ", "")
+
+        fun matchesTarget(rawTarget: String): Boolean {
+            val targetFull = canonicalVariantKey(rawTarget)
+            if (targetFull.length < 2) return false
+            val targetNoBrand = canonicalVariantKeyNoBrand(targetFull)
+            val targetBrand = extractCanonicalBrand(targetFull)
+
+            if (candFull == targetFull || candCompact == targetFull.replace(" ", "")) {
+                return true
+            }
+            if (candBrand != null && targetBrand != null && candBrand != targetBrand) {
+                return false
+            }
+            val targetNoBrandCompact = targetNoBrand.replace(" ", "")
+            return candNoBrand.length >= 2 &&
+                targetNoBrand.length >= 2 &&
+                (candNoBrand == targetNoBrand || candNoBrandCompact == targetNoBrandCompact)
+        }
+
+        if (matchesTarget(targetModel)) return true
+        return knownAliases.any { alias -> alias.isNotBlank() && matchesTarget(alias) }
+    }
+
+    /**
+     * Filters non-device catalog noise (`One Minute`, `300C`, `BDL`, `AG Glass`, `HD Glass`,
+     * `Privacy`, mold codes like `F-vi04`, `W-V15`, `P-OP21`).
+     */
+    fun isCatalogNoiseLabel(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.length < 2) return true
+        if (CATALOG_NOISE_EXACT_REGEX.matches(trimmed)) return true
+        if (CATALOG_MOLD_CODE_REGEX.matches(trimmed.replace(" ", ""))) return true
+        if (ExactModelMatcher.isGlassCodeOrNonModel(trimmed)) return true
+        return false
     }
 
     private data class SeriesSignature(

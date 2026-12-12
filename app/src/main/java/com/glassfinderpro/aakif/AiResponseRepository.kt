@@ -77,9 +77,20 @@ data class AiCompatibilityResponse(
 
 /**
  * Pure dual-catalog compatibility repository backed strictly by Meibo & NE-Minute.
- * Zero AI calls, zero web scraping fallback, zero display-spec guessing or model expansion.
+ * Enforces card-level exact variant isolation via [SmartQueryEngine.matchesExactModelVariant]:
+ * searching a base model like `T5` extracts sibling models ONLY from cards containing exact
+ * `T5` / `VIVO T5` (or official GSMArena `Known as` aliases) and completely rejects sibling
+ * variant cards (`T5X`, `T5 PRO`, `T5 LITE`).
  */
 class AiResponseRepository(context: Context) {
+
+    internal data class MoldExtractionResult(
+        val siblingModels: List<String>,
+        val acceptedMeiboProducts: List<ProductItem>,
+        val acceptedNeMinuteItems: List<NEMinuteItem>,
+        val acceptedMeiboCardCount: Int,
+        val acceptedNeMinuteCardCount: Int
+    )
 
     companion object {
         const val AI_NAME_THREE_SOURCE_FUSION = "Meibo + NE-Minute"
@@ -92,6 +103,216 @@ class AiResponseRepository(context: Context) {
 
         fun buildExactFitOnlyHint(modelName: String, spec: DeviceSpecEntity?): String =
             "No exact match found"
+
+        /**
+         * Strict card-level exact-variant mold extractor (pure Kotlin, zero Android dependencies):
+         * 1. Inspects every model inside each Meibo card (`ProductItem`) and NE-Minute group
+         *    (`NEMinuteItem.deviceGroups` / `compatibleDevices`).
+         * 2. Accepts a card/group IF AND ONLY IF at least one model inside it satisfies
+         *    [SmartQueryEngine.matchesExactModelVariant] against [targetModel] or [knownAliases].
+         *    Cards containing only `T5X`, `VIVO T5X`, `T5 PRO`, `T5 LITE`, etc. are rejected.
+         * 3. Extracts sibling models from accepted cards, translates Chinese brand prefixes
+         *    (`荣耀` -> `Honor`, `小米` -> `Xiaomi`, `红米` -> `Redmi`), filters non-device catalog
+         *    noise (`One Minute`, `300C`, `BDL`, `AG Glass`, `HD Glass`, `Privacy`, mold codes
+         *    like `F-vi04` / `W-V15`), excludes the searched model itself and same-brand sibling
+         *    variants, and deduplicates case-insensitively.
+         */
+        internal fun extractExactMoldSiblings(
+            targetModel: String,
+            meiboProducts: List<ProductItem>,
+            neMinuteItems: List<NEMinuteItem>,
+            knownAliases: Collection<String> = emptyList()
+        ): MoldExtractionResult {
+            val cleanTarget = targetModel.trim()
+            if (cleanTarget.isEmpty()) {
+                return MoldExtractionResult(emptyList(), emptyList(), emptyList(), 0, 0)
+            }
+            val queryKey = ExactModelMatcher.parseKey(cleanTarget)
+            val cleanAliases = knownAliases.map { it.trim() }.filter { it.isNotEmpty() }
+
+            data class SiblingSlot(
+                val displayLabel: String,
+                val sourcesMask: Int,
+                val count: Int,
+                val order: Int
+            )
+
+            var seq = 0
+            val siblingMap = LinkedHashMap<String, SiblingSlot>()
+
+            fun formatCleanLabel(rawLabel: String): String {
+                val translated = SmartQueryEngine.normalizeCanonicalChipLabel(rawLabel)
+                val base = translated.ifBlank { rawLabel.trim() }
+                return base.replace(Regex("""\s+"""), " ").trim()
+            }
+
+            fun recordSiblingCandidate(rawCandidate: String, sourceBit: Int) {
+                val cleaned = formatCleanLabel(rawCandidate)
+                if (cleaned.length < 2) return
+                if (SmartQueryEngine.isCatalogNoiseLabel(cleaned)) return
+
+                // Exclude the searched model itself (and its official Known As aliases) from sibling chips
+                if (SmartQueryEngine.matchesExactModelVariant(cleaned, cleanTarget, cleanAliases)) {
+                    return
+                }
+                // Exclude same-brand sibling variants (e.g., T5x / T5 Pro / T5 Lite when searching T5)
+                val candKey = ExactModelMatcher.parseKey(cleaned)
+                if (!candKey.isValid) return
+                if (ExactModelMatcher.isSiblingVariantOfQuery(candKey, queryKey)) return
+                if (SmartQueryEngine.hasSeriesVariantConflict(cleanTarget, cleaned)) return
+
+                val dedupKey = SmartQueryEngine.canonicalVariantKey(cleaned).lowercase(Locale.ROOT)
+                if (dedupKey.length < 2) return
+
+                val existing = siblingMap[dedupKey]
+                if (existing == null) {
+                    siblingMap[dedupKey] = SiblingSlot(
+                        displayLabel = cleaned,
+                        sourcesMask = sourceBit,
+                        count = 1,
+                        order = seq++
+                    )
+                } else {
+                    val preferred = choosePreferredDisplayLabel(existing.displayLabel, cleaned)
+                    siblingMap[dedupKey] = existing.copy(
+                        displayLabel = preferred,
+                        sourcesMask = existing.sourcesMask or sourceBit,
+                        count = existing.count + 1
+                    )
+                }
+            }
+
+            // 1. Strict Card-Level Gate on Meibo Cards
+            val acceptedMeibo = ArrayList<ProductItem>()
+            for (product in meiboProducts) {
+                val parsedEntries = ExactModelMatcher.extractMeiboGroupModels(product)
+                val cardCandidates = if (parsedEntries.isNotEmpty()) {
+                    parsedEntries.map { it.displayName }
+                } else {
+                    product.mobiles
+                }
+                val isExactCard = cardCandidates.any { cand ->
+                    !SmartQueryEngine.isCatalogNoiseLabel(cand) &&
+                        SmartQueryEngine.matchesExactModelVariant(cand, cleanTarget, cleanAliases)
+                }
+                if (!isExactCard) continue
+
+                val visibleModels = cardCandidates
+                    .map(::formatCleanLabel)
+                    .filter { cand ->
+                        cand.length >= 2 &&
+                            !SmartQueryEngine.isCatalogNoiseLabel(cand) &&
+                            !ExactModelMatcher.isSiblingVariantOfQuery(ExactModelMatcher.parseKey(cand), queryKey)
+                    }
+                    .distinctBy { SmartQueryEngine.canonicalVariantKey(it).lowercase(Locale.ROOT) }
+
+                acceptedMeibo.add(product.copy(mobiles = visibleModels))
+                for (cand in cardCandidates) {
+                    recordSiblingCandidate(cand, sourceBit = 1)
+                }
+            }
+
+            // 2. Strict Card/Group-Level Gate on NE-Minute Cards
+            val acceptedNeMinute = ArrayList<NEMinuteItem>()
+            var acceptedNeGroupCount = 0
+            for (item in neMinuteItems) {
+                val groups = if (item.deviceGroups.isNotEmpty()) {
+                    item.deviceGroups
+                } else if (item.compatibleDevices.isNotEmpty()) {
+                    listOf(DeviceGroup(groupName = "General", devices = item.compatibleDevices))
+                } else {
+                    emptyList()
+                }
+
+                val matchedGroups = ArrayList<DeviceGroup>()
+                for (group in groups) {
+                    val parsedEntries = ExactModelMatcher.extractNeMinuteGroupModels(group)
+                    val groupCandidates = if (parsedEntries.isNotEmpty()) {
+                        parsedEntries.map { it.displayName }
+                    } else {
+                        group.devices
+                    }
+                    val isExactGroup = groupCandidates.any { cand ->
+                        !SmartQueryEngine.isCatalogNoiseLabel(cand) &&
+                            SmartQueryEngine.matchesExactModelVariant(cand, cleanTarget, cleanAliases)
+                    }
+                    if (!isExactGroup) continue
+
+                    acceptedNeGroupCount++
+                    val visibleDevices = groupCandidates
+                        .map(::formatCleanLabel)
+                        .filter { cand ->
+                            cand.length >= 2 &&
+                                !SmartQueryEngine.isCatalogNoiseLabel(cand) &&
+                                !ExactModelMatcher.isSiblingVariantOfQuery(ExactModelMatcher.parseKey(cand), queryKey)
+                        }
+                        .distinctBy { SmartQueryEngine.canonicalVariantKey(it).lowercase(Locale.ROOT) }
+
+                    matchedGroups.add(group.copy(devices = visibleDevices))
+                    for (cand in groupCandidates) {
+                        recordSiblingCandidate(cand, sourceBit = 2)
+                    }
+                }
+
+                if (matchedGroups.isNotEmpty()) {
+                    acceptedNeMinute.add(
+                        item.copy(
+                            deviceGroups = matchedGroups,
+                            compatibleDevices = matchedGroups.flatMap { it.devices }.distinct()
+                        )
+                    )
+                }
+            }
+
+            // Collapse bare model labels into their branded twin if unambiguously present (e.g. "A6" -> "OPPO A6")
+            val byNoBrand = LinkedHashMap<String, MutableList<Pair<String, SiblingSlot>>>()
+            for ((k, slot) in siblingMap) {
+                val noBrand = SmartQueryEngine.canonicalVariantKeyNoBrand(slot.displayLabel).lowercase(Locale.ROOT)
+                byNoBrand.getOrPut(noBrand) { ArrayList() }.add(k to slot)
+            }
+            val collapsedSlots = ArrayList<SiblingSlot>(siblingMap.size)
+            for (entries in byNoBrand.values) {
+                if (entries.size == 1) {
+                    collapsedSlots.add(entries[0].second)
+                } else {
+                    val branded = entries.filter { GsmArenaRepository.extractBrandFromModel(it.second.displayLabel).isNotBlank() }
+                    val unbranded = entries.filter { GsmArenaRepository.extractBrandFromModel(it.second.displayLabel).isBlank() }
+                    if (branded.size == 1 && unbranded.isNotEmpty()) {
+                        val b = branded[0].second
+                        val mergedMask = unbranded.fold(b.sourcesMask) { acc, item -> acc or item.second.sourcesMask }
+                        val mergedCount = unbranded.fold(b.count) { acc, item -> acc + item.second.count }
+                        val minOrder = minOf(b.order, unbranded.minOf { it.second.order })
+                        collapsedSlots.add(b.copy(sourcesMask = mergedMask, count = mergedCount, order = minOrder))
+                    } else {
+                        entries.forEach { collapsedSlots.add(it.second) }
+                    }
+                }
+            }
+
+            val orderedSiblings = collapsedSlots
+                .sortedWith(
+                    compareByDescending<SiblingSlot> { if (it.sourcesMask == 3) 1 else 0 }
+                        .thenByDescending { it.count }
+                        .thenBy { it.order }
+                )
+                .map { it.displayLabel }
+
+            return MoldExtractionResult(
+                siblingModels = orderedSiblings,
+                acceptedMeiboProducts = acceptedMeibo,
+                acceptedNeMinuteItems = acceptedNeMinute,
+                acceptedMeiboCardCount = acceptedMeibo.size,
+                acceptedNeMinuteCardCount = acceptedNeGroupCount
+            )
+        }
+
+        private fun choosePreferredDisplayLabel(existing: String, candidate: String): String {
+            val exHasBrand = GsmArenaRepository.extractBrandFromModel(existing).isNotBlank()
+            val candHasBrand = GsmArenaRepository.extractBrandFromModel(candidate).isNotBlank()
+            if (candHasBrand && !exHasBrand) return candidate
+            if (exHasBrand && !candHasBrand) return existing
+            return if (candidate.length in 3 until existing.length) candidate else existing
+        }
     }
 
     private val appContext = context.applicationContext
@@ -108,6 +329,8 @@ class AiResponseRepository(context: Context) {
     }
 
     private fun cacheKey(query: String): String {
+        val canonical = SmartQueryEngine.canonicalVariantKey(query)
+        if (canonical.isNotEmpty()) return canonical
         val k = ExactModelMatcher.parseKey(query)
         return "${k.brand.orEmpty()}|${k.model}"
     }
@@ -125,7 +348,7 @@ class AiResponseRepository(context: Context) {
         val rawInput = phoneModel.trim()
         val key = cacheKey(rawInput)
 
-        if (!bypassCache && key != "|") {
+        if (!bypassCache && key.isNotEmpty() && key != "|") {
             responseCache.get(key)?.let { cached ->
                 return@withContext cached.copy(fromCache = true)
             }
@@ -141,7 +364,7 @@ class AiResponseRepository(context: Context) {
         )
 
         val response = buildResponseFromOutcome(rawInput, outcome, startMs)
-        if (response.matchedModels.isNotEmpty() && key != "|") {
+        if (response.matchedModels.isNotEmpty() && key.isNotEmpty() && key != "|") {
             responseCache.put(key, response)
         }
         response
@@ -156,8 +379,20 @@ class AiResponseRepository(context: Context) {
     ): AiCompatibilityResponse = withContext(Dispatchers.Default) {
         val startMs = System.currentTimeMillis()
         val rawInput = phoneModel.trim()
-        val outcome = CatalogSearchIndex.build(meiboProducts, neMinuteItems).search(rawInput)
-        buildResponseFromOutcome(rawInput, outcome, startMs, existingHeroSpec)
+        val knownAliases = existingHeroSpec?.knownAsList().orEmpty()
+        val extracted = extractExactMoldSiblings(
+            targetModel = rawInput,
+            meiboProducts = meiboProducts,
+            neMinuteItems = neMinuteItems,
+            knownAliases = knownAliases
+        )
+        buildResponseFromExtraction(
+            rawInput = rawInput,
+            extracted = extracted,
+            startMs = startMs,
+            fallbackLatencyMs = 1L,
+            existingHeroSpec = existingHeroSpec
+        )
     }
 
     internal fun buildResponseFromOutcome(
@@ -166,29 +401,60 @@ class AiResponseRepository(context: Context) {
         startMs: Long = System.currentTimeMillis(),
         existingHeroSpec: DeviceSpecEntity? = null
     ): AiCompatibilityResponse {
+        val knownAliases = existingHeroSpec?.knownAsList().orEmpty()
+        val extracted = extractExactMoldSiblings(
+            targetModel = rawInput,
+            meiboProducts = outcome.meiboProducts,
+            neMinuteItems = outcome.neMinuteItems,
+            knownAliases = knownAliases
+        )
+        return buildResponseFromExtraction(
+            rawInput = rawInput,
+            extracted = extracted,
+            startMs = startMs,
+            fallbackLatencyMs = outcome.latencyMs,
+            existingHeroSpec = existingHeroSpec
+        )
+    }
+
+    private fun buildResponseFromExtraction(
+        rawInput: String,
+        extracted: MoldExtractionResult,
+        startMs: Long,
+        fallbackLatencyMs: Long,
+        existingHeroSpec: DeviceSpecEntity?
+    ): AiCompatibilityResponse {
         val cleanDisplay = rawInput.trim()
-        val queryKey = ExactModelMatcher.parseKey(cleanDisplay)
-        val matched = outcome.matchedModels
+        val matched = extracted.siblingModels
+        val hasMatchedCatalogMold = extracted.acceptedMeiboCardCount > 0 || extracted.acceptedNeMinuteCardCount > 0
+
         val sources = buildList {
-            if (outcome.fromMeiboCount > 0) add("Meibo")
-            if (outcome.fromNeMinuteCount > 0) add("NE-Minute")
+            if (extracted.acceptedMeiboCardCount > 0) add("Meibo")
+            if (extracted.acceptedNeMinuteCardCount > 0) add("NE-Minute")
         }
         val sourceSubtitle = when {
-            outcome.fromMeiboCount > 0 && outcome.fromNeMinuteCount > 0 -> "Meibo + NE-Minute"
-            outcome.fromMeiboCount > 0 -> "Meibo"
-            outcome.fromNeMinuteCount > 0 -> "NE-Minute"
+            extracted.acceptedMeiboCardCount > 0 && extracted.acceptedNeMinuteCardCount > 0 -> "Meibo + NE-Minute"
+            extracted.acceptedMeiboCardCount > 0 -> "Meibo"
+            extracted.acceptedNeMinuteCardCount > 0 -> "NE-Minute"
             else -> "Meibo + NE-Minute"
         }
-        val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(outcome.latencyMs.coerceAtLeast(1L))
+        val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(fallbackLatencyMs.coerceAtLeast(1L))
         val items = matched.map { modelName ->
             val k = ExactModelMatcher.parseKey(modelName)
             MatchedPhoneItem(
                 modelKey = "${k.brand.orEmpty()}|${k.model}",
                 model = modelName,
-                brand = ExactModelMatcher.formatBrandDisplay(k.brand),
+                brand = ExactModelMatcher.formatBrandDisplay(k.brand)
+                    .ifBlank { GsmArenaRepository.extractBrandFromModel(modelName) },
                 sourceTag = sourceSubtitle,
-                isSearched = ExactModelMatcher.isExactMatch(k, queryKey)
+                isSearched = false
             )
+        }
+
+        val exactFitHint = when {
+            matched.isNotEmpty() -> null
+            hasMatchedCatalogMold -> "Exact mold found for \"$cleanDisplay\" — no other sibling models share this glass"
+            else -> "No exact match found"
         }
 
         return AiCompatibilityResponse(
@@ -205,11 +471,12 @@ class AiResponseRepository(context: Context) {
             isFuzzyFallback = false,
             fromCache = false,
             heroSpec = existingHeroSpec,
-            masterModelName = cleanDisplay,
+            masterModelName = existingHeroSpec?.model?.takeIf { it.isNotBlank() } ?: cleanDisplay,
+            masterImageUrl = existingHeroSpec?.imageUrl.orEmpty(),
             matchedItems = items,
             activeSources = sources,
             isExactFitOnly = matched.isEmpty(),
-            exactFitHint = if (matched.isEmpty()) "No exact match found" else null
+            exactFitHint = exactFitHint
         )
     }
 }

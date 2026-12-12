@@ -222,24 +222,70 @@ data class DeviceSpecEntity(
         }
 
         fun encodeStringListJson(items: Collection<String>): String {
-            val arr = JSONArray()
-            items.distinct().forEach { if (it.isNotBlank()) arr.put(it.trim()) }
-            return arr.toString()
+            val cleaned = items.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            if (cleaned.isEmpty()) return "[]"
+            return buildString {
+                append('[')
+                cleaned.forEachIndexed { idx, value ->
+                    if (idx > 0) append(',')
+                    append('"')
+                    for (ch in value) {
+                        when (ch) {
+                            '\\' -> append("\\\\")
+                            '"' -> append("\\\"")
+                            '\n' -> append("\\n")
+                            '\r' -> append("\\r")
+                            '\t' -> append("\\t")
+                            else -> append(ch)
+                        }
+                    }
+                    append('"')
+                }
+                append(']')
+            }
         }
 
         fun parseStringListJson(raw: String?): List<String> {
-            if (raw.isNullOrBlank() || raw == "[]") return emptyList()
-            return try {
-                val arr = JSONArray(raw)
-                val out = ArrayList<String>(arr.length())
-                for (i in 0 until arr.length()) {
-                    val v = arr.optString(i, "").trim()
-                    if (v.isNotEmpty()) out.add(v)
+            val s = raw?.trim().orEmpty()
+            if (s.isEmpty() || s == "[]" || !s.startsWith("[") || !s.endsWith("]")) return emptyList()
+            val out = ArrayList<String>()
+            var i = 1
+            val end = s.length - 1
+            while (i < end) {
+                while (i < end && (s[i] == ' ' || s[i] == ',' || s[i] == '\n' || s[i] == '\r' || s[i] == '\t')) {
+                    i++
                 }
-                out
-            } catch (_: Throwable) {
-                emptyList()
+                if (i >= end) break
+                if (s[i] == '"') {
+                    i++
+                    val sb = StringBuilder()
+                    while (i < end) {
+                        val ch = s[i]
+                        if (ch == '\\' && i + 1 < end) {
+                            i++
+                            when (val esc = s[i]) {
+                                'n' -> sb.append('\n')
+                                'r' -> sb.append('\r')
+                                't' -> sb.append('\t')
+                                '"', '\\', '/' -> sb.append(esc)
+                                else -> sb.append(esc)
+                            }
+                            i++
+                        } else if (ch == '"') {
+                            i++
+                            break
+                        } else {
+                            sb.append(ch)
+                            i++
+                        }
+                    }
+                    val v = sb.toString().trim()
+                    if (v.isNotEmpty()) out.add(v)
+                } else {
+                    while (i < end && s[i] != ',') i++
+                }
             }
+            return out
         }
     }
 }
