@@ -977,12 +977,13 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
             }
         }
 
-        // Upgrade Top GSMArena Device Spec Card if still missing dimensions or real GSMArena photo
+        // Upgrade Top Device Spec Card if still missing dimensions, screen inches, brand, or product photo
         val currentSpec = snapshot.activeDeviceSpec
         val needsSpecUpgrade = currentSpec == null ||
             !currentSpec.hasValidDimensions() ||
-            currentSpec.gsmArenaUrl.isBlank() ||
-            currentSpec.imageUrl.isBlank()
+            currentSpec.imageUrl.isBlank() ||
+            currentSpec.displayInches <= 4.0 ||
+            GsmArenaRepository.extractBrandFromModel(currentSpec.model).isBlank()
         if (needsSpecUpgrade) {
             val cleanQueryKey = SmartQueryEngine.normalizeModelKeyForMatch(
                 SmartQueryEngine.stripBrand(query).ifBlank { query }
@@ -1027,11 +1028,28 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                 }.ifBlank {
                     GsmArenaRepository.buildFallbackPhotoUrl(upgradedSpec.model)
                 }
-                val finalSpec = if (mergedImage != upgradedSpec.imageUrl) {
-                    upgradedSpec.copy(imageUrl = mergedImage)
+                val mergedHeight = if (upgradedSpec.hasValidDimensions()) {
+                    upgradedSpec.heightMm
                 } else {
-                    upgradedSpec
+                    existingSpec?.heightMm ?: 0.0
                 }
+                val mergedWidth = if (upgradedSpec.hasValidDimensions()) {
+                    upgradedSpec.widthMm
+                } else {
+                    existingSpec?.widthMm ?: 0.0
+                }
+                val mergedInches = if (upgradedSpec.displayInches > 4.0) {
+                    upgradedSpec.displayInches
+                } else {
+                    existingSpec?.displayInches ?: 0.0
+                }
+                val finalSpec = upgradedSpec.copy(
+                    heightMm = mergedHeight,
+                    widthMm = mergedWidth,
+                    displayInches = mergedInches,
+                    isCurved = upgradedSpec.isCurved || (existingSpec?.isCurved == true),
+                    imageUrl = mergedImage
+                )
                 current.copy(activeDeviceSpec = finalSpec)
             }
 

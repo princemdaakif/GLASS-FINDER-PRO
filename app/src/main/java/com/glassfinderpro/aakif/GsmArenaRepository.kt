@@ -23,23 +23,35 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONObject
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
 private const val GSM_TAG = "GsmArenaRepository"
 private const val GSM_BASE_URL = "https://www.gsmarena.com/"
+private const val DEVICESPECS_BASE_URL = "https://www.devicespecifications.com/"
+private const val PHONESDATA_BASE_URL = "https://phonesdata.com/"
+private const val WIKIMEDIA_API_URL = "https://en.wikipedia.org/w/api.php"
+private const val BING_IMAGES_ASYNC_URL = "https://www.bing.com/images/async"
 private const val GSM_BIGPIC_BASE_URL = "https://fdn2.gsmarena.com/vv/bigpic/"
 private const val GSM_USER_AGENT =
     "Mozilla/5.0 (Linux; Android 15; Pixel 9 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+private const val WIKIMEDIA_USER_AGENT = "GlassFinder-Android/1.0 (contact@glassfinder.app)"
+private const val CASCADE_SOURCE_TIMEOUT_MS = 3_500L
 private const val GSM_SEARCH_TIMEOUT_MS = 3_500L
-private const val GSM_DETAIL_TIMEOUT_MS = 5_000L
+private const val GSM_DETAIL_TIMEOUT_MS = 3_500L
 private const val HEIGHT_TOLERANCE_MM = 0.20
 private const val WIDTH_TOLERANCE_MM = 0.15
 private const val DISPLAY_INCHES_TOLERANCE = 0.03
@@ -48,13 +60,15 @@ private val BR_TAG_REGEX = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
 private val MULTI_WHITESPACE_REGEX = Regex("""\s+""")
 private val TOKEN_SPLIT_REGEX = Regex("""[\s\-/+]+""")
 private val SERIES_DIGIT_SPLIT_REGEX = Regex("""^([a-zA-Z]+)(\d+.*)$""")
-private val DIMENSIONS_MM_REGEX = Regex("""(\d{2,3}(?:\.\d{1,2})?)\s*[x×]\s*(\d{2,3}(?:\.\d{1,2})?)""")
+private val DIMENSIONS_MM_REGEX = Regex("""(\d{2,3}(?:\.\d{1,2})?)\s*[x×]\s*(\d{2,3}(?:\.\d{1,2})?)(?:\s*[x×]\s*(\d{1,2}(?:\.\d{1,2})?))?""")
 private val DISPLAY_INCHES_REGEX = Regex("""(\d{1,2}(?:\.\d{1,2})?)\s*(?:inches|inch|["”″])""", RegexOption.IGNORE_CASE)
+private val WIKI_INCH_REGEX = Regex("""(\d\.\d{1,2})\s*-?\s*inch""", RegexOption.IGNORE_CASE)
 private val QUICK_INCHES_REGEX = Regex("""(\d{1,2}(?:\.\d{1,2})?)\s*(?:["”″]|-?\s*inch(?:es)?)""", RegexOption.IGNORE_CASE)
 private val QUICK_YEAR_REGEX = Regex("""\b(202[0-6]|201[89])\b""")
 private val SCREEN_AREA_CM2_REGEX = Regex("""(\d{2,3}(?:\.\d{1,2})?)\s*cm2""", RegexOption.IGNORE_CASE)
 private val BODY_RATIO_PCT_REGEX = Regex("""~?\s*(\d{2}(?:\.\d{1,2})?)%\s*screen-to-body""", RegexOption.IGNORE_CASE)
-private val CURVED_SPEC_REGEX = Regex("""(?i)\b(curved|3d\s+curved|quad[- ]?curved|waterfall|dual[- ]?edge|edge\s+display)\b""")
+private val CURVED_SPEC_REGEX = Regex("""(?i)\b(curved|3d\s+curved|2\.5d\s+curved|quad[- ]?curved|waterfall|dual[- ]?edge|edge\s+display)\b""")
+private val CURVED_OR_25D_REGEX = Regex("""(?i)\b(curved|3d\s+curved|quad[- ]?curved|2\.5d|waterfall|dual[- ]?edge)\b""")
 private val PILL_SPEC_REGEX = Regex("""(?i)\b(dynamic\s+island|pill[- ]?shaped|capsule\s+cutout|magic\s+capsule)\b""")
 private val WATERDROP_SPEC_REGEX = Regex("""(?i)\b(waterdrop|dewdrop|teardrop|v[- ]?notch|u[- ]?notch|infinity[- ]?v|infinity[- ]?u|mini[- ]?drop)\b""")
 private val NOTCH_SPEC_REGEX = Regex("""(?i)\b(wide\s+notch|face\s+id\s+notch)\b""")
@@ -143,28 +157,53 @@ class GsmArenaRepository private constructor(context: Context) {
     @Volatile
     private var legacySeedsPurged = false
 
-    /** Fast 3000ms client for live GSMArena autocomplete search. */
+    /** Lightweight in-memory CookieJar to preserve GSMArena & spec site session cookies. */
+    private val inMemoryCookieJar: CookieJar by lazy {
+        object : CookieJar {
+            private val cookieStore = ConcurrentHashMap<String, List<Cookie>>()
+
+            override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+                val now = System.currentTimeMillis()
+                val existing = cookieStore[url.host].orEmpty()
+                    .filter { it.expiresAt > now && cookies.none { fresh -> fresh.name == it.name } }
+                val activeFresh = cookies.filter { it.expiresAt > now }
+                cookieStore[url.host] = existing + activeFresh
+            }
+
+            override fun loadForRequest(url: HttpUrl): List<Cookie> {
+                val now = System.currentTimeMillis()
+                return cookieStore[url.host].orEmpty().filter { it.expiresAt > now }
+            }
+        }
+    }
+
+    /** Fast 3500ms client for live GSMArena autocomplete search with in-memory CookieJar. */
     private val gsmSearchClient: OkHttpClient by lazy {
         NetworkHelper.sharedClient(appContext).newBuilder()
-            .connectTimeout(GSM_SEARCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .readTimeout(GSM_SEARCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .writeTimeout(GSM_SEARCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .cookieJar(inMemoryCookieJar)
+            .connectTimeout(CASCADE_SOURCE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .readTimeout(CASCADE_SOURCE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .writeTimeout(CASCADE_SOURCE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .retryOnConnectionFailure(false)
             .build()
     }
 
-    /** Dedicated client for full GSMArena device specification pages. */
+    /** Dedicated 3500ms client for full GSMArena & secondary spec sources with in-memory CookieJar. */
     private val gsmDetailClient: OkHttpClient by lazy {
         NetworkHelper.sharedClient(appContext).newBuilder()
-            .connectTimeout(GSM_DETAIL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .readTimeout(GSM_DETAIL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .writeTimeout(GSM_DETAIL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .cookieJar(inMemoryCookieJar)
+            .connectTimeout(CASCADE_SOURCE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .readTimeout(CASCADE_SOURCE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .writeTimeout(CASCADE_SOURCE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .retryOnConnectionFailure(false)
             .build()
     }
 
-    /** Caches up to 200 live GSMArena autocomplete queries for instant repeat lookups. */
+    /** Caches up to 200 live autocomplete queries for instant repeat lookups. */
     private val liveSearchCache = object : LruCache<String, List<AutocompletePhoneItem>>(200) {}
+
+    /** Caches up to 200 resolved DeviceSpecEntity records in memory for 0ms repeat hits. */
+    private val specLruCache = object : LruCache<String, DeviceSpecEntity>(200) {}
 
     private val _syncProgress = MutableStateFlow(DeviceCacheSyncProgress())
     val syncProgress: StateFlow<DeviceCacheSyncProgress> = _syncProgress.asStateFlow()
@@ -396,14 +435,14 @@ class GsmArenaRepository private constructor(context: Context) {
     }
 
     /**
-     * 100% Dynamic Fast Parallel Live GSMArena Autocomplete:
-     * 1. Checks 200-entry LruCache for instant repeat hits.
-     * 2. Races GSMArena's `results.php3?sQuickSearch=yes&sName=` and `res.php3?sSearch=` endpoints
-     *    in parallel (2200ms timeout, full mobile Chrome headers), taking whichever responds first
-     *    with valid `div.makers` items.
-     * 3. Progressively trims trailing words/digits (e.g., `"VIVO T5 PRO"` -> `"VIVO T5"` -> `"VIVO"`)
-     *    when a full query returns 0 hits so users always get a live selectable list while typing.
+     * Multi-source live device discovery cascade:
+     * 1) Checks in-memory LruCache (`liveSearchCache`).
+     * 2) Queries GSMArena (CookieJar + mobile Chrome headers, immediately skips on 403/429).
+     * 3) Falls back to DeviceSpecifications + PhonesData + Wikimedia when GSMArena is blocked or empty.
      */
+    suspend fun searchDevices(query: String, limit: Int = 25): List<AutocompletePhoneItem> =
+        searchLiveAutocomplete(query, limit)
+
     suspend fun searchLiveAutocomplete(query: String, limit: Int = 25): List<AutocompletePhoneItem> =
         withContext(Dispatchers.IO) {
             val cleaned = SmartQueryEngine.normalizeQueryForAi(query).coreQuery.ifBlank { query.trim() }
@@ -414,10 +453,12 @@ class GsmArenaRepository private constructor(context: Context) {
                 return@withContext rankAutocompleteItems(cached, cleaned, limit)
             }
 
+            val gsmBlocked = AtomicBoolean(false)
             val progressiveQueries = buildProgressiveQueries(cleaned)
-            val resolved = withTimeoutOrNull(6_500L) {
+            val gsmResolved = withTimeoutOrNull(CASCADE_SOURCE_TIMEOUT_MS + 1_200L) {
                 for (candidate in progressiveQueries) {
                     currentCoroutineContext().ensureActive()
+                    if (gsmBlocked.get()) break
                     val candKey = SmartQueryEngine.normalizeModelKeyForMatch(candidate)
                     if (candKey.length < 2) continue
 
@@ -428,7 +469,7 @@ class GsmArenaRepository private constructor(context: Context) {
                         return@withTimeoutOrNull cachedHits
                     }
 
-                    val hits = raceLiveGsmEndpoints(candidate, limit)
+                    val hits = raceLiveGsmEndpoints(candidate, limit, gsmBlocked)
                     if (hits.isNotEmpty()) {
                         liveSearchCache.put(candKey, hits)
                         if (candKey != fullCacheKey) {
@@ -436,21 +477,71 @@ class GsmArenaRepository private constructor(context: Context) {
                         }
                         return@withTimeoutOrNull hits
                     }
+                    if (gsmBlocked.get()) break
                 }
                 emptyList()
             }.orEmpty()
 
-            rankAutocompleteItems(resolved, cleaned, limit)
+            if (gsmResolved.isNotEmpty()) {
+                return@withContext rankAutocompleteItems(gsmResolved, cleaned, limit)
+            }
+
+            // Secondary live search cascade when GSMArena is blocked (403/429) or returns 0 hits
+            val fallbackHits = ArrayList<AutocompletePhoneItem>(limit)
+            val deviceSpecsHits = withTimeoutOrNull(CASCADE_SOURCE_TIMEOUT_MS) {
+                searchDeviceSpecificationsCards(cleaned, limit.coerceAtMost(10))
+            }.orEmpty()
+            fallbackHits.addAll(deviceSpecsHits)
+
+            if (fallbackHits.size < 4) {
+                val phonesDataHits = withTimeoutOrNull(CASCADE_SOURCE_TIMEOUT_MS) {
+                    searchPhonesDataCards(cleaned, limit.coerceAtMost(8))
+                }.orEmpty()
+                fallbackHits.addAll(phonesDataHits)
+            }
+
+            if (fallbackHits.isEmpty()) {
+                val wikiSpec = withTimeoutOrNull(CASCADE_SOURCE_TIMEOUT_MS) {
+                    fetchSpecFromWikipedia(cleaned)
+                }
+                if (wikiSpec != null) {
+                    fallbackHits.add(
+                        AutocompletePhoneItem(
+                            modelKey = wikiSpec.modelKey,
+                            model = wikiSpec.model,
+                            brand = wikiSpec.brand,
+                            imageUrl = wikiSpec.imageUrl,
+                            gsmArenaUrl = "",
+                            deviceType = wikiSpec.formattedDeviceTypeLabel(),
+                            displayInches = wikiSpec.displayInches,
+                            heightMm = wikiSpec.heightMm,
+                            widthMm = wikiSpec.widthMm,
+                            specSnippet = wikiSpec.formattedDimensionsBadge(),
+                            isCached = false,
+                            cachedSpec = wikiSpec
+                        )
+                    )
+                }
+            }
+
+            val rankedFallback = rankAutocompleteItems(fallbackHits, cleaned, limit)
+            if (rankedFallback.isNotEmpty()) {
+                liveSearchCache.put(fullCacheKey, rankedFallback)
+            }
+            rankedFallback
         }
 
     /**
      * Queries GSMArena's sQuickSearch and res.php3 endpoints concurrently via coroutineScope { async },
-     * returning immediately as soon as either responds with valid device items.
+     * returning immediately as soon as either responds with valid device items, and immediately
+     * tripping `gsmBlocked` on HTTP 403/429 so we skip directly to Source 2 without waiting.
      */
     private suspend fun raceLiveGsmEndpoints(
         candidate: String,
-        limit: Int
+        limit: Int,
+        gsmBlocked: AtomicBoolean
     ): List<AutocompletePhoneItem> = coroutineScope {
+        if (gsmBlocked.get()) return@coroutineScope emptyList()
         val encoded = URLEncoder.encode(candidate, "UTF-8")
         val quickUrl = "${GSM_BASE_URL}results.php3?sQuickSearch=yes&sName=$encoded"
         val fullSearchUrl = "${GSM_BASE_URL}res.php3?sSearch=$encoded"
@@ -459,26 +550,26 @@ class GsmArenaRepository private constructor(context: Context) {
         val remaining = AtomicInteger(2)
 
         val quickJob = async(Dispatchers.IO) {
-            val hits = fetchSearchListFromUrl(quickUrl, limit)
+            val hits = fetchSearchListFromUrl(quickUrl, limit, gsmBlocked)
             if (hits.isNotEmpty()) {
                 firstNonEmpty.complete(hits)
-            } else if (remaining.decrementAndGet() == 0) {
+            } else if (gsmBlocked.get() || remaining.decrementAndGet() == 0) {
                 firstNonEmpty.complete(emptyList())
             }
             hits
         }
 
         val fullJob = async(Dispatchers.IO) {
-            val hits = fetchSearchListFromUrl(fullSearchUrl, limit)
+            val hits = fetchSearchListFromUrl(fullSearchUrl, limit, gsmBlocked)
             if (hits.isNotEmpty()) {
                 firstNonEmpty.complete(hits)
-            } else if (remaining.decrementAndGet() == 0) {
+            } else if (gsmBlocked.get() || remaining.decrementAndGet() == 0) {
                 firstNonEmpty.complete(emptyList())
             }
             hits
         }
 
-        val winner = withTimeoutOrNull(GSM_SEARCH_TIMEOUT_MS + 400L) {
+        val winner = withTimeoutOrNull(CASCADE_SOURCE_TIMEOUT_MS) {
             firstNonEmpty.await()
         }.orEmpty()
 
@@ -487,14 +578,17 @@ class GsmArenaRepository private constructor(context: Context) {
         winner
     }
 
-    private fun normalizeGsmUrl(rawUrl: String): String {
+    private fun normalizeGsmUrl(rawUrl: String): String =
+        normalizeAbsoluteUrl(rawUrl, GSM_BASE_URL)
+
+    private fun normalizeAbsoluteUrl(rawUrl: String, baseUrl: String): String {
         val trimmed = rawUrl.trim()
         if (trimmed.isBlank()) return ""
         return when {
             trimmed.startsWith("https://", ignoreCase = true) -> trimmed
             trimmed.startsWith("http://", ignoreCase = true) -> "https://" + trimmed.substring(7)
             trimmed.startsWith("//") -> "https:$trimmed"
-            else -> "$GSM_BASE_URL${trimmed.trimStart('/')}"
+            else -> "${baseUrl.trimEnd('/')}/${trimmed.trimStart('/')}"
         }
     }
 
@@ -502,8 +596,14 @@ class GsmArenaRepository private constructor(context: Context) {
      * Parses GSMArena `results.php3?sQuickSearch=yes&sName=...` (`<span>Brand<br>Model</span>`),
      * `res.php3?sSearch=...` (`<strong><span>Model</span></strong>`), AND direct 302 redirects
      * onto a GSMArena device specification page (`h1.specs-phone-name-title`).
+     * Immediately sets `gsmBlocked` on HTTP 403 or 429.
      */
-    private fun fetchSearchListFromUrl(url: String, limit: Int): List<AutocompletePhoneItem> {
+    private fun fetchSearchListFromUrl(
+        url: String,
+        limit: Int,
+        gsmBlocked: AtomicBoolean
+    ): List<AutocompletePhoneItem> {
+        if (gsmBlocked.get()) return emptyList()
         return try {
             val req = Request.Builder()
                 .url(url)
@@ -514,6 +614,11 @@ class GsmArenaRepository private constructor(context: Context) {
                 .build()
 
             gsmSearchClient.newCall(req).execute().use { resp ->
+                if (resp.code == 403 || resp.code == 429) {
+                    gsmBlocked.set(true)
+                    Log.w(GSM_TAG, "GSMArena HTTP ${resp.code} on $url — skipping immediately to Source 2")
+                    return emptyList()
+                }
                 if (!resp.isSuccessful) return emptyList()
                 val html = resp.body?.string().orEmpty()
                 if (html.isBlank()) return emptyList()
@@ -635,10 +740,14 @@ class GsmArenaRepository private constructor(context: Context) {
     }
 
     /**
-     * Resolves a phone or tablet's full specification live from GSMArena (cached in Room after first lookup):
-     * 1) Checks Room cache for previously searched/selected devices (instant 0ms repeat hit).
-     * 2) Otherwise scrapes live GSMArena device page using exact dropdown URL or top live search match.
-     * 3) Saves fetched spec to Room DeviceSpecDao and prefetches product photo into Coil disk cache.
+     * Resolves a phone or tablet's full specification using the 5-Source Keyless Spec & Photo Cascade:
+     * 0) Instant 0ms hit from in-memory LruCache or Room DeviceSpecDao when complete.
+     * 1) Source 1: GSMArena (CookieJar + Chrome headers; immediate skip on 403/429)
+     * 2) Source 2: DeviceSpecifications free HTML parser (3500ms timeout)
+     * 3) Source 3: PhonesData free HTML parser (3500ms timeout)
+     * 4) Source 4: Wikipedia / Wikimedia free JSON API (3500ms timeout, zero bot blocks)
+     * 5) Source 5: Keyless Bing product photo fallback when imageUrl is still blank
+     * Merges partial fields across sources so photo, display inches, profile, and dimensions hydrate cleanly.
      */
     suspend fun getDeviceSpec(
         query: String,
@@ -667,12 +776,60 @@ class GsmArenaRepository private constructor(context: Context) {
         val normalizedFallbackImg = normalizeGsmUrl(fallbackImageUrl)
         return if (spec.imageUrl.isBlank() && normalizedFallbackImg.isNotBlank()) {
             val enriched = spec.copy(imageUrl = normalizedFallbackImg)
-            withContext(Dispatchers.IO) { dao.upsert(enriched) }
+            withContext(Dispatchers.IO) {
+                specLruCache.put(enriched.modelKey, enriched)
+                dao.upsert(enriched)
+            }
             prefetchImage(normalizedFallbackImg)
             enriched
         } else {
             spec
         }
+    }
+
+    private fun DeviceSpecEntity.isCompleteSpec(): Boolean =
+        imageUrl.isNotBlank() && displayInches > 4.0 && hasValidDimensions()
+
+    private fun mergeSpecs(base: DeviceSpecEntity?, incoming: DeviceSpecEntity?): DeviceSpecEntity? {
+        if (base == null) return incoming
+        if (incoming == null) return base
+
+        val mergedImage = base.imageUrl.takeIf { it.isNotBlank() } ?: incoming.imageUrl
+        val mergedHeight = if (base.hasValidDimensions()) base.heightMm else incoming.heightMm
+        val mergedWidth = if (base.hasValidDimensions()) base.widthMm else incoming.widthMm
+        val mergedInches = if (base.displayInches > 4.0) base.displayInches else incoming.displayInches
+        val mergedArea = if (base.screenAreaCm2 > 0.0) base.screenAreaCm2 else incoming.screenAreaCm2
+        val mergedBodyPct = if (base.bodyToScreenPct > 0.0) base.bodyToScreenPct else incoming.bodyToScreenPct
+        val mergedCurved = base.isCurved || incoming.isCurved
+        val mergedGsmUrl = base.gsmArenaUrl.takeIf { it.isNotBlank() } ?: incoming.gsmArenaUrl
+        val mergedBrand = base.brand.takeIf { it.isNotBlank() } ?: incoming.brand
+        val mergedModel = when {
+            base.model.length >= incoming.model.length && extractBrandFromModel(base.model).isNotBlank() -> base.model
+            extractBrandFromModel(incoming.model).isNotBlank() -> incoming.model
+            else -> base.model.ifBlank { incoming.model }
+        }
+        val mergedKnownAs = DeviceSpecEntity.encodeStringListJson(
+            (base.knownAsList() + incoming.knownAsList()).distinct()
+        )
+        val resolvedType = DeviceSpecEntity.inferDeviceType(mergedModel, mergedInches, base.deviceType)
+
+        return base.copy(
+            model = mergedModel,
+            brand = mergedBrand,
+            deviceType = resolvedType,
+            heightMm = mergedHeight,
+            widthMm = mergedWidth,
+            screenAreaCm2 = mergedArea,
+            bodyToScreenPct = mergedBodyPct,
+            displayInches = mergedInches,
+            isCurved = mergedCurved,
+            cutoutType = base.cutoutType.ifBlank { incoming.cutoutType },
+            knownAsJson = mergedKnownAs,
+            imageUrl = mergedImage,
+            gsmArenaUrl = mergedGsmUrl,
+            lastUpdated = System.currentTimeMillis(),
+            isOfflineSeed = false
+        )
     }
 
     suspend fun getOrFetchDeviceSpec(
@@ -687,85 +844,636 @@ class GsmArenaRepository private constructor(context: Context) {
         if (targetKey.length < 2) return@withContext null
 
         val normalizedPreferredUrl = preferredDetailUrl?.takeIf { it.isNotBlank() }?.let(::normalizeGsmUrl)
+
+        // 0. Check 0ms in-memory LruCache & Room DeviceSpecDao first
+        val memHit = if (!forceRefresh) specLruCache.get(targetKey) else null
+        if (memHit != null && memHit.isCompleteSpec()) {
+            prefetchImage(memHit.imageUrl)
+            return@withContext memHit
+        }
+
         val cached = findBestLocalSpec(cleanModel, targetKey)
         if (cached != null &&
             !forceRefresh &&
-            cached.hasValidDimensions() &&
-            cached.imageUrl.isNotBlank() &&
+            cached.isCompleteSpec() &&
             (normalizedPreferredUrl.isNullOrBlank() ||
                 cached.gsmArenaUrl.isBlank() ||
                 cached.gsmArenaUrl.equals(normalizedPreferredUrl, ignoreCase = true))
         ) {
+            specLruCache.put(targetKey, cached)
             prefetchImage(cached.imageUrl)
             return@withContext cached
         }
 
-        val liveSpec = withTimeoutOrNull(GSM_DETAIL_TIMEOUT_MS + 4_500L) {
-            val directUrl = normalizedPreferredUrl
-                ?: cached?.gsmArenaUrl?.takeIf { it.isNotBlank() }?.let(::normalizeGsmUrl)
-            val directScraped = if (!directUrl.isNullOrBlank()) {
-                scrapeDeviceSpecPage(directUrl, cached)
-            } else {
-                null
-            }
+        var accumulated: DeviceSpecEntity? = cached
+        val gsmBlocked = AtomicBoolean(false)
 
-            if (directScraped != null) {
-                directScraped
-            } else {
-                val resolvedItem = resolveBestGsmArenaItem(cleanModel)
-                val readySpec = resolvedItem?.cachedSpec
-                if (readySpec != null && (readySpec.hasValidDimensions() || readySpec.imageUrl.isNotBlank())) {
-                    readySpec
-                } else {
-                    val url = resolvedItem?.gsmArenaUrl?.takeIf { it.isNotBlank() }
-                    val scraped = if (url != null && !url.equals(directUrl, ignoreCase = true)) {
-                        scrapeDeviceSpecPage(url, cached)
-                    } else {
-                        null
-                    }
-                    scraped?.let { spec ->
-                        if (spec.imageUrl.isBlank() && resolvedItem?.imageUrl?.isNotBlank() == true) {
-                            spec.copy(imageUrl = resolvedItem.imageUrl)
-                        } else {
-                            spec
-                        }
-                    } ?: resolvedItem?.takeIf { it.imageUrl.isNotBlank() }?.let { hit ->
-                        DeviceSpecEntity(
-                            modelKey = hit.modelKey,
-                            model = hit.model,
-                            brand = hit.brand.ifBlank { extractBrandFromModel(hit.model) },
-                            deviceType = hit.deviceType,
-                            heightMm = hit.heightMm,
-                            widthMm = hit.widthMm,
-                            displayInches = hit.displayInches,
-                            imageUrl = hit.imageUrl,
-                            gsmArenaUrl = hit.gsmArenaUrl,
-                            lastUpdated = System.currentTimeMillis(),
-                            isOfflineSeed = false
-                        )
-                    }
-                }
+        // SOURCE 1: GSMArena with CookieJar (3500ms timeout, instant skip on 403/429)
+        val gsmSpec = withTimeoutOrNull(CASCADE_SOURCE_TIMEOUT_MS) {
+            fetchSpecFromGsmArenaSource(
+                cleanModel = cleanModel,
+                preferredDetailUrl = normalizedPreferredUrl,
+                cached = cached,
+                gsmBlocked = gsmBlocked
+            )
+        }
+        accumulated = mergeSpecs(accumulated, gsmSpec)
+
+        // SOURCE 2: DeviceSpecifications Free HTML Parser (3500ms timeout)
+        if (accumulated == null || !accumulated.isCompleteSpec()) {
+            val deviceSpecsHit = withTimeoutOrNull(CASCADE_SOURCE_TIMEOUT_MS) {
+                fetchSpecFromDeviceSpecifications(cleanModel, accumulated)
+            }
+            accumulated = mergeSpecs(accumulated, deviceSpecsHit)
+        }
+
+        // SOURCE 3: PhonesData Free HTML Parser (3500ms timeout)
+        if (accumulated == null || !accumulated.isCompleteSpec()) {
+            val phonesDataHit = withTimeoutOrNull(CASCADE_SOURCE_TIMEOUT_MS) {
+                fetchSpecFromPhonesData(cleanModel, accumulated)
+            }
+            accumulated = mergeSpecs(accumulated, phonesDataHit)
+        }
+
+        // SOURCE 4: Wikipedia / Wikimedia Official Free JSON API (3500ms timeout, zero bot blocks)
+        if (accumulated == null || accumulated.imageUrl.isBlank() || accumulated.displayInches <= 4.0) {
+            val wikiHit = withTimeoutOrNull(CASCADE_SOURCE_TIMEOUT_MS) {
+                fetchSpecFromWikipedia(cleanModel)
+            }
+            accumulated = mergeSpecs(accumulated, wikiHit)
+        }
+
+        // SOURCE 5: Keyless Bing Product Photo Fallback (if imageUrl is still blank after Sources 1–4)
+        if (accumulated == null || accumulated.imageUrl.isBlank()) {
+            val photoBrand = accumulated?.brand?.takeIf { it.isNotBlank() } ?: extractBrandFromModel(cleanModel)
+            val photoModel = accumulated?.model?.takeIf { it.isNotBlank() } ?: cleanModel
+            val bingPhotoUrl = withTimeoutOrNull(CASCADE_SOURCE_TIMEOUT_MS) {
+                fetchBingOfficialPhonePhoto(brand = photoBrand, model = photoModel)
+            }
+            if (!bingPhotoUrl.isNullOrBlank()) {
+                val baseSpec = accumulated ?: DeviceSpecEntity(
+                    modelKey = targetKey,
+                    model = photoModel,
+                    brand = photoBrand,
+                    deviceType = DeviceSpecEntity.inferDeviceType(photoModel)
+                )
+                accumulated = baseSpec.copy(
+                    imageUrl = bingPhotoUrl,
+                    lastUpdated = System.currentTimeMillis(),
+                    isOfflineSeed = false
+                )
             }
         }
 
-        if (liveSpec != null) {
-            val merged = if (cached != null && cached.modelKey == liveSpec.modelKey) {
-                liveSpec.copy(
+        val resolved = accumulated
+        if (resolved != null) {
+            val withHistoryVotes = if (cached != null && cached.modelKey == resolved.modelKey) {
+                resolved.copy(
                     fitYesCount = cached.fitYesCount,
                     fitNoCount = cached.fitNoCount,
                     excludedModelsJson = cached.excludedModelsJson
                 )
             } else {
-                liveSpec
+                resolved
             }
-            dao.upsert(merged)
-            if (merged.imageUrl.isNotBlank()) prefetchImage(merged.imageUrl)
-            return@withContext merged
+            specLruCache.put(targetKey, withHistoryVotes)
+            specLruCache.put(withHistoryVotes.modelKey, withHistoryVotes)
+            dao.upsert(withHistoryVotes)
+            if (withHistoryVotes.imageUrl.isNotBlank()) {
+                prefetchImage(withHistoryVotes.imageUrl)
+            }
+            return@withContext withHistoryVotes
         }
 
         cached?.also {
+            specLruCache.put(targetKey, it)
             if (it.imageUrl.isNotBlank()) prefetchImage(it.imageUrl)
         }
+    }
+
+    private suspend fun fetchSpecFromGsmArenaSource(
+        cleanModel: String,
+        preferredDetailUrl: String?,
+        cached: DeviceSpecEntity?,
+        gsmBlocked: AtomicBoolean
+    ): DeviceSpecEntity? {
+        val directUrl = preferredDetailUrl
+            ?: cached?.gsmArenaUrl?.takeIf { it.isNotBlank() }?.let(::normalizeGsmUrl)
+        if (!directUrl.isNullOrBlank()) {
+            val scraped = scrapeDeviceSpecPage(directUrl, cached, gsmBlocked)
+            if (scraped != null) return scraped
+            if (gsmBlocked.get()) return null
+        }
+
+        val resolvedItem = resolveBestGsmArenaItem(cleanModel, gsmBlocked) ?: return null
+        val readySpec = resolvedItem.cachedSpec
+        if (readySpec != null && (readySpec.hasValidDimensions() || readySpec.imageUrl.isNotBlank())) {
+            return readySpec
+        }
+
+        val url = resolvedItem.gsmArenaUrl.takeIf { it.isNotBlank() }
+        val scraped = if (url != null && !url.equals(directUrl, ignoreCase = true) && !gsmBlocked.get()) {
+            scrapeDeviceSpecPage(url, cached, gsmBlocked)
+        } else {
+            null
+        }
+        return scraped?.let { spec ->
+            if (spec.imageUrl.isBlank() && resolvedItem.imageUrl.isNotBlank()) {
+                spec.copy(imageUrl = resolvedItem.imageUrl)
+            } else {
+                spec
+            }
+        } ?: resolvedItem.takeIf { it.imageUrl.isNotBlank() || it.displayInches > 4.0 }?.let { hit ->
+            DeviceSpecEntity(
+                modelKey = hit.modelKey,
+                model = hit.model,
+                brand = hit.brand.ifBlank { extractBrandFromModel(hit.model) },
+                deviceType = hit.deviceType,
+                heightMm = hit.heightMm,
+                widthMm = hit.widthMm,
+                displayInches = hit.displayInches,
+                imageUrl = hit.imageUrl,
+                gsmArenaUrl = hit.gsmArenaUrl,
+                lastUpdated = System.currentTimeMillis(),
+                isOfflineSeed = false
+            )
+        }
+    }
+
+    /**
+     * Source 2: DeviceSpecifications.com free HTML parser (model-finder + index.php?action=search fallback).
+     * Extracts model image (`img[src*="/images/model/"]`), screen inches, Flat/2.5D/Curved profile,
+     * and exact Height × Width mm dimensions (normalized from Width × Height × Thickness).
+     */
+    private suspend fun searchDeviceSpecificationsCards(query: String, limit: Int): List<AutocompletePhoneItem> {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val searchUrls = listOf(
+            "${DEVICESPECS_BASE_URL}en/model-finder?search=$encoded",
+            "${DEVICESPECS_BASE_URL}index.php?sLanguage=en&action=search&search=$encoded"
+        )
+        for (url in searchUrls) {
+            currentCoroutineContext().ensureActive()
+            val doc = fetchHtmlDocument(url, referer = DEVICESPECS_BASE_URL) ?: continue
+            val cards = parseDeviceSpecificationsList(doc, limit)
+            if (cards.isNotEmpty()) return cards
+        }
+        return emptyList()
+    }
+
+    private fun parseDeviceSpecificationsList(doc: Document, limit: Int): List<AutocompletePhoneItem> {
+        val items = ArrayList<AutocompletePhoneItem>(limit)
+        val seen = HashSet<String>()
+        val links = doc.select("div.model-listing-container-80 a[href*=/en/model/], a[href*=/en/model/]")
+        for (a in links) {
+            val href = a.attr("href").trim()
+            if (href.isBlank() || !href.contains("/en/model/")) continue
+            val detailUrl = normalizeAbsoluteUrl(href, DEVICESPECS_BASE_URL)
+
+            val cardEl = a.closest("div.model-listing-container-80 > div") ?: a.parent() ?: a
+            val title = a.selectFirst("h3, h4, span")?.text()?.trim()
+                ?.ifBlank { a.text().trim() }
+                ?.ifBlank { cardEl.selectFirst("h3, h4")?.text()?.trim().orEmpty() }
+                .orEmpty()
+                .replace(MULTI_WHITESPACE_REGEX, " ")
+            if (title.length < 2) continue
+
+            val key = SmartQueryEngine.normalizeModelKeyForMatch(title)
+            if (key.length < 2 || !seen.add(key)) continue
+
+            val imgEl = cardEl.selectFirst("img[src*=/images/model/], img[data-src*=/images/model/], img")
+            val rawImg = imgEl?.absUrl("src")?.trim().orEmpty()
+                .ifBlank { imgEl?.attr("src")?.trim().orEmpty() }
+                .ifBlank { imgEl?.absUrl("data-src")?.trim().orEmpty() }
+                .ifBlank { imgEl?.attr("data-src")?.trim().orEmpty() }
+            val imgUrl = normalizeAbsoluteUrl(rawImg, DEVICESPECS_BASE_URL)
+
+            val briefText = cardEl.select(".model-brief-facts").text().ifBlank { cardEl.text() }
+            val inches = DISPLAY_INCHES_REGEX.find(briefText)?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: 0.0
+            val (hMm, wMm) = extractNormalizedBodyDimensions(briefText, isTablet = inches >= 7.8)
+            val isCurved = CURVED_OR_25D_REGEX.containsMatchIn(briefText)
+
+            val devType = DeviceSpecEntity.inferDeviceType(title, inches)
+            val cachedSpec = DeviceSpecEntity(
+                modelKey = key,
+                model = title,
+                brand = extractBrandFromModel(title),
+                deviceType = devType,
+                heightMm = hMm,
+                widthMm = wMm,
+                displayInches = inches,
+                isCurved = isCurved,
+                imageUrl = imgUrl,
+                gsmArenaUrl = ""
+            )
+            items.add(
+                AutocompletePhoneItem(
+                    modelKey = key,
+                    model = title,
+                    brand = cachedSpec.brand,
+                    imageUrl = imgUrl,
+                    gsmArenaUrl = detailUrl,
+                    deviceType = devType,
+                    displayInches = inches,
+                    heightMm = hMm,
+                    widthMm = wMm,
+                    specSnippet = cachedSpec.formattedDimensionsBadge(),
+                    isCached = false,
+                    cachedSpec = if (hMm > 0.0 && wMm > 0.0) cachedSpec else null
+                )
+            )
+            if (items.size >= limit) break
+        }
+        return items
+    }
+
+    private suspend fun fetchSpecFromDeviceSpecifications(
+        query: String,
+        partialSpec: DeviceSpecEntity?
+    ): DeviceSpecEntity? {
+        val candidates = searchDeviceSpecificationsCards(query, limit = 8)
+        if (candidates.isEmpty()) return null
+        val best = selectBestMatchingAutocompleteItem(query, candidates) ?: return null
+
+        val detailUrl = best.gsmArenaUrl.takeIf { it.contains("devicespecifications.com", ignoreCase = true) }
+        val doc = detailUrl?.let { fetchHtmlDocument(it, referer = DEVICESPECS_BASE_URL) }
+        if (doc == null) {
+            return best.cachedSpec ?: DeviceSpecEntity(
+                modelKey = best.modelKey,
+                model = best.model,
+                brand = best.brand,
+                deviceType = best.deviceType,
+                heightMm = best.heightMm,
+                widthMm = best.widthMm,
+                displayInches = best.displayInches,
+                imageUrl = best.imageUrl
+            )
+        }
+
+        val pageTitle = doc.selectFirst("header h1, h1")?.text()?.trim()
+            ?.replace(Regex("""(?i)\s*[-–|]\s*specifications.*$"""), "")
+            ?.trim()
+            ?.ifBlank { best.model }
+            ?: best.model
+
+        val imgEl = doc.selectFirst("img[src*=/images/model/], img[data-src*=/images/model/], #model-brief-specifications img")
+        val rawImg = imgEl?.absUrl("src")?.trim().orEmpty()
+            .ifBlank { imgEl?.attr("src")?.trim().orEmpty() }
+            .ifBlank { imgEl?.absUrl("data-src")?.trim().orEmpty() }
+            .ifBlank { imgEl?.attr("data-src")?.trim().orEmpty() }
+            .ifBlank { best.imageUrl }
+        val imgUrl = normalizeAbsoluteUrl(rawImg, DEVICESPECS_BASE_URL)
+
+        val briefAndTables = buildString {
+            append(doc.select(".model-brief-facts").text())
+            append(' ')
+            append(doc.select("table.model-information-table").text())
+        }
+        val inches = DISPLAY_INCHES_REGEX.find(briefAndTables)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+            ?: best.displayInches
+        val isTablet = DeviceSpecEntity.inferDeviceType(pageTitle, inches, partialSpec?.deviceType) ==
+            DeviceSpecEntity.DEVICE_TYPE_TABLET
+        val (hMm, wMm) = extractNormalizedBodyDimensions(briefAndTables, isTablet)
+        val finalH = if (hMm > 0.0) hMm else best.heightMm
+        val finalW = if (wMm > 0.0) wMm else best.widthMm
+        val isCurved = CURVED_OR_25D_REGEX.containsMatchIn(briefAndTables)
+
+        return DeviceSpecEntity(
+            modelKey = SmartQueryEngine.normalizeModelKeyForMatch(pageTitle).ifBlank { best.modelKey },
+            model = pageTitle,
+            brand = extractBrandFromModel(pageTitle).ifBlank { best.brand },
+            deviceType = if (isTablet) DeviceSpecEntity.DEVICE_TYPE_TABLET else DeviceSpecEntity.DEVICE_TYPE_PHONE,
+            heightMm = finalH,
+            widthMm = finalW,
+            displayInches = inches,
+            isCurved = isCurved,
+            imageUrl = imgUrl,
+            gsmArenaUrl = "",
+            lastUpdated = System.currentTimeMillis(),
+            isOfflineSeed = false
+        )
+    }
+
+    /**
+     * Source 3: PhonesData.com free HTML parser (`phonesdata.com/en/smartphones/?q=...`).
+     */
+    private suspend fun searchPhonesDataCards(query: String, limit: Int): List<AutocompletePhoneItem> {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val url = "${PHONESDATA_BASE_URL}en/smartphones/?q=$encoded"
+        val doc = fetchHtmlDocument(url, referer = PHONESDATA_BASE_URL) ?: return emptyList()
+
+        val items = ArrayList<AutocompletePhoneItem>(limit)
+        val seen = HashSet<String>()
+        val anchors = doc.select("a[href*=/en/smartphones/], .phone-card a, .device-card a, .product-item a")
+        for (a in anchors) {
+            val href = a.attr("href").trim()
+            if (href.isBlank() || href.contains("?q=")) continue
+            val detailUrl = normalizeAbsoluteUrl(href, PHONESDATA_BASE_URL)
+            val card = a.closest("div.card, div.phone-item, div.device-item, li") ?: a.parent() ?: a
+            val title = a.selectFirst("h2, h3, h4, .title, .name")?.text()?.trim()
+                ?.ifBlank { card.selectFirst("h2, h3, h4, .title, .name")?.text()?.trim().orEmpty() }
+                ?.ifBlank { a.text().trim() }
+                .orEmpty()
+                .replace(MULTI_WHITESPACE_REGEX, " ")
+            if (title.length < 2) continue
+
+            val key = SmartQueryEngine.normalizeModelKeyForMatch(title)
+            if (key.length < 2 || !seen.add(key)) continue
+
+            val imgEl = card.selectFirst("img")
+            val rawImg = imgEl?.absUrl("src")?.trim().orEmpty()
+                .ifBlank { imgEl?.attr("src")?.trim().orEmpty() }
+                .ifBlank { imgEl?.absUrl("data-src")?.trim().orEmpty() }
+                .ifBlank { imgEl?.attr("data-src")?.trim().orEmpty() }
+            val imgUrl = normalizeAbsoluteUrl(rawImg, PHONESDATA_BASE_URL)
+                .takeIf { it.isNotBlank() && !it.contains("logo", ignoreCase = true) }
+                .orEmpty()
+
+            val cardText = card.text()
+            val inches = DISPLAY_INCHES_REGEX.find(cardText)?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: 0.0
+            val (hMm, wMm) = extractNormalizedBodyDimensions(cardText, isTablet = inches >= 7.8)
+            val devType = DeviceSpecEntity.inferDeviceType(title, inches)
+
+            items.add(
+                AutocompletePhoneItem(
+                    modelKey = key,
+                    model = title,
+                    brand = extractBrandFromModel(title),
+                    imageUrl = imgUrl,
+                    gsmArenaUrl = detailUrl,
+                    deviceType = devType,
+                    displayInches = inches,
+                    heightMm = hMm,
+                    widthMm = wMm,
+                    isCached = false
+                )
+            )
+            if (items.size >= limit) break
+        }
+        return items
+    }
+
+    private suspend fun fetchSpecFromPhonesData(
+        query: String,
+        partialSpec: DeviceSpecEntity?
+    ): DeviceSpecEntity? {
+        val candidates = searchPhonesDataCards(query, limit = 6)
+        if (candidates.isEmpty()) return null
+        val best = selectBestMatchingAutocompleteItem(query, candidates) ?: return null
+
+        val detailUrl = best.gsmArenaUrl.takeIf { it.contains("phonesdata.com", ignoreCase = true) }
+        val doc = detailUrl?.let { fetchHtmlDocument(it, referer = PHONESDATA_BASE_URL) }
+        if (doc == null) {
+            return DeviceSpecEntity(
+                modelKey = best.modelKey,
+                model = best.model,
+                brand = best.brand,
+                deviceType = best.deviceType,
+                heightMm = best.heightMm,
+                widthMm = best.widthMm,
+                displayInches = best.displayInches,
+                imageUrl = best.imageUrl
+            )
+        }
+
+        val pageTitle = doc.selectFirst("h1")?.text()?.trim()
+            ?.replace(Regex("""(?i)\s*(?:specifications|specs).*$"""), "")
+            ?.trim()
+            ?.ifBlank { best.model }
+            ?: best.model
+
+        val imgEl = doc.selectFirst(".phone-image img, .device-image img, .specs-photo img, main img, article img")
+        val ogImg = doc.selectFirst("meta[property=og:image]")?.attr("content")?.trim().orEmpty()
+        val rawImg = imgEl?.absUrl("src")?.trim().orEmpty()
+            .ifBlank { imgEl?.attr("src")?.trim().orEmpty() }
+            .ifBlank { imgEl?.absUrl("data-src")?.trim().orEmpty() }
+            .ifBlank { imgEl?.attr("data-src")?.trim().orEmpty() }
+            .ifBlank { ogImg }
+            .ifBlank { best.imageUrl }
+        val imgUrl = normalizeAbsoluteUrl(rawImg, PHONESDATA_BASE_URL)
+            .takeIf { !it.contains("logo", ignoreCase = true) }
+            .orEmpty()
+
+        val bodyText = doc.select("table, .specs-list, .spec-table, main").text().ifBlank { doc.body().text() }
+        val inches = DISPLAY_INCHES_REGEX.find(bodyText)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+            ?: best.displayInches
+        val isTablet = DeviceSpecEntity.inferDeviceType(pageTitle, inches, partialSpec?.deviceType) ==
+            DeviceSpecEntity.DEVICE_TYPE_TABLET
+        val (hMm, wMm) = extractNormalizedBodyDimensions(bodyText, isTablet)
+        val isCurved = CURVED_OR_25D_REGEX.containsMatchIn(bodyText)
+
+        return DeviceSpecEntity(
+            modelKey = SmartQueryEngine.normalizeModelKeyForMatch(pageTitle).ifBlank { best.modelKey },
+            model = pageTitle,
+            brand = extractBrandFromModel(pageTitle).ifBlank { best.brand },
+            deviceType = if (isTablet) DeviceSpecEntity.DEVICE_TYPE_TABLET else DeviceSpecEntity.DEVICE_TYPE_PHONE,
+            heightMm = if (hMm > 0.0) hMm else best.heightMm,
+            widthMm = if (wMm > 0.0) wMm else best.widthMm,
+            displayInches = inches,
+            isCurved = isCurved,
+            imageUrl = imgUrl,
+            lastUpdated = System.currentTimeMillis(),
+            isOfflineSeed = false
+        )
+    }
+
+    /**
+     * Source 4: Wikipedia / Wikimedia Official Free JSON API (`en.wikipedia.org/w/api.php`) — zero bot blocks.
+     * Extracts high-res `thumbnail.source`, display diagonal (`(\d\.\d{1,2})\s*-?\s*inch`), and `curved` vs `flat`.
+     */
+    private fun fetchSpecFromWikipedia(query: String): DeviceSpecEntity? {
+        return try {
+            val encoded = URLEncoder.encode("$query smartphone", "UTF-8")
+            val apiUrl =
+                "$WIKIMEDIA_API_URL?action=query&generator=search&gsrsearch=$encoded&gsrlimit=3" +
+                    "&prop=pageimages|extracts&piprop=thumbnail&pithumbsize=400&exintro=1&explaintext=1&format=json"
+            val req = Request.Builder()
+                .url(apiUrl)
+                .header("Accept", "application/json")
+                .header("User-Agent", WIKIMEDIA_USER_AGENT)
+                .build()
+
+            gsmDetailClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val body = resp.body?.string().orEmpty()
+                if (body.isBlank()) return null
+
+                val pagesObj = JSONObject(body).optJSONObject("query")?.optJSONObject("pages") ?: return null
+                val keys = pagesObj.keys()
+                var bestTitle = ""
+                var bestThumb = ""
+                var bestInches = 0.0
+                var bestCurved = false
+                var bestScore = 0.0
+
+                while (keys.hasNext()) {
+                    val page = pagesObj.optJSONObject(keys.next()) ?: continue
+                    val title = page.optString("title", "").trim()
+                    if (title.isBlank()) continue
+                    if (SmartQueryEngine.hasTierOrScreenConflict(query, title)) continue
+
+                    val score = SmartQueryEngine.fuzzyScore(query, title)
+                    val thumb = normalizeAbsoluteUrl(
+                        page.optJSONObject("thumbnail")?.optString("source", "").orEmpty(),
+                        "https://upload.wikimedia.org/"
+                    )
+                    val extract = page.optString("extract", "")
+                    val inches = WIKI_INCH_REGEX.find(extract)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+                        ?: DISPLAY_INCHES_REGEX.find(extract)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+                        ?: 0.0
+                    val isCurved = CURVED_OR_25D_REGEX.containsMatchIn(extract)
+
+                    val effectiveScore = score + (if (thumb.isNotBlank()) 0.10 else 0.0)
+                    if (score >= 0.42 && effectiveScore > bestScore) {
+                        bestScore = effectiveScore
+                        bestTitle = title
+                        bestThumb = thumb
+                        bestInches = inches
+                        bestCurved = isCurved
+                    }
+                }
+
+                if (bestTitle.isBlank() || (bestThumb.isBlank() && bestInches <= 4.0)) return null
+                val modelKey = SmartQueryEngine.normalizeModelKeyForMatch(bestTitle)
+                DeviceSpecEntity(
+                    modelKey = modelKey,
+                    model = bestTitle,
+                    brand = extractBrandFromModel(bestTitle),
+                    deviceType = DeviceSpecEntity.inferDeviceType(bestTitle, bestInches),
+                    displayInches = bestInches,
+                    isCurved = bestCurved,
+                    imageUrl = bestThumb,
+                    lastUpdated = System.currentTimeMillis(),
+                    isOfflineSeed = false
+                )
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Log.d(GSM_TAG, "Wikipedia cascade lookup skipped ($query): ${t.message}")
+            null
+        }
+    }
+
+    /**
+     * Source 5: Keyless Product Photo Fallback when Sources 1–4 lack an image URL.
+     * Parses the first valid HTTPS product photo (`murl` / `turl`) from Bing Images Async `.iusc` metadata.
+     */
+    private fun fetchBingOfficialPhonePhoto(brand: String, model: String): String? {
+        return try {
+            val cleanQuery = listOf(brand, model)
+                .filter { it.isNotBlank() }
+                .distinctBy { it.lowercase(Locale.ROOT) }
+                .joinToString(" ")
+                .trim()
+                .ifBlank { model }
+            val encoded = URLEncoder.encode("$cleanQuery official smartphone", "UTF-8")
+            val url = "$BING_IMAGES_ASYNC_URL?q=$encoded&first=0&count=3"
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", GSM_USER_AGENT)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .header("Referer", "https://www.bing.com/")
+                .build()
+
+            gsmDetailClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val html = resp.body?.string().orEmpty()
+                if (html.isBlank()) return null
+                val doc = Jsoup.parse(html)
+
+                for (el in doc.select("a.iusc, .iusc")) {
+                    val mJson = el.attr("m").trim()
+                    if (mJson.isNotBlank()) {
+                        try {
+                            val obj = JSONObject(mJson)
+                            val murl = normalizeAbsoluteUrl(obj.optString("murl", ""), "https://www.bing.com/")
+                            val turl = normalizeAbsoluteUrl(obj.optString("turl", ""), "https://www.bing.com/")
+                            val chosen = listOf(murl, turl).firstOrNull { candidate ->
+                                candidate.startsWith("https://", ignoreCase = true) &&
+                                    !candidate.contains(".svg", ignoreCase = true) &&
+                                    !candidate.contains("favicon", ignoreCase = true)
+                            }
+                            if (!chosen.isNullOrBlank()) return chosen
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+
+                // Fallback direct <img> thumbnail inside Bing async result container
+                for (img in doc.select("img.mimg, .mimg")) {
+                    val src = normalizeAbsoluteUrl(
+                        img.attr("src").ifBlank { img.attr("data-src") },
+                        "https://www.bing.com/"
+                    )
+                    if (src.startsWith("https://", ignoreCase = true) &&
+                        !src.startsWith("https://www.bing.com/rp/", ignoreCase = true)
+                    ) {
+                        return src
+                    }
+                }
+                null
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Log.d(GSM_TAG, "Bing photo fallback skipped ($model): ${t.message}")
+            null
+        }
+    }
+
+    private fun fetchHtmlDocument(url: String, referer: String): Document? {
+        return try {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", GSM_USER_AGENT)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .header("Referer", referer)
+                .build()
+            gsmDetailClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val html = resp.body?.string().orEmpty()
+                if (html.isBlank()) return null
+                val finalUrl = normalizeAbsoluteUrl(resp.request.url.toString(), referer)
+                Jsoup.parse(html, finalUrl.ifBlank { referer })
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Log.d(GSM_TAG, "HTML fetch skipped ($url): ${t.message}")
+            null
+        }
+    }
+
+    private fun extractNormalizedBodyDimensions(text: String, isTablet: Boolean): Pair<Double, Double> {
+        for (match in DIMENSIONS_MM_REGEX.findAll(text)) {
+            val a = match.groupValues.getOrNull(1)?.toDoubleOrNull() ?: continue
+            val b = match.groupValues.getOrNull(2)?.toDoubleOrNull() ?: continue
+            val high = maxOf(a, b)
+            val low = minOf(a, b)
+            val valid = if (isTablet) {
+                high in 180.0..360.0 && low in 110.0..260.0
+            } else {
+                high in 110.0..205.0 && low in 50.0..105.0
+            }
+            if (valid) return high to low
+        }
+        val hVal = Regex("""(?i)\bheight\b[^0-9]{0,20}(\d{2,3}(?:\.\d{1,2})?)\s*mm""").find(text)
+            ?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+        val wVal = Regex("""(?i)\bwidth\b[^0-9]{0,20}(\d{2,3}(?:\.\d{1,2})?)\s*mm""").find(text)
+            ?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+        if (hVal != null && wVal != null) {
+            val high = maxOf(hVal, wVal)
+            val low = minOf(hVal, wVal)
+            val valid = if (isTablet) {
+                high in 180.0..360.0 && low in 110.0..260.0
+            } else {
+                high in 110.0..205.0 && low in 50.0..105.0
+            }
+            if (valid) return high to low
+        }
+        return 0.0 to 0.0
     }
 
     suspend fun findBestLocalSpec(query: String, precomputedKey: String? = null): DeviceSpecEntity? =
@@ -773,7 +1481,11 @@ class GsmArenaRepository private constructor(context: Context) {
             purgeLegacyOfflineSeedsOnce()
             val key = precomputedKey ?: SmartQueryEngine.normalizeModelKeyForMatch(query)
             if (key.length < 2) return@withContext null
-            dao.getByKey(key)?.let { return@withContext it }
+            specLruCache.get(key)?.let { return@withContext it }
+            dao.getByKey(key)?.let {
+                specLruCache.put(key, it)
+                return@withContext it
+            }
 
             val candidates = dao.searchDevices(query = query.trim(), compactKey = key, limit = 10)
             if (candidates.isEmpty()) return@withContext null
@@ -792,8 +1504,27 @@ class GsmArenaRepository private constructor(context: Context) {
      * Resolves the closest matching GSMArena search hit for BOTH full Brand+Model queries
      * (`"Vivo Y04"`) and bare model-code queries (`"Y04"` -> `"vivo Y04"` over `"vivo Y04s"`).
      */
-    private suspend fun resolveBestGsmArenaItem(query: String): AutocompletePhoneItem? {
-        val hits = searchLiveAutocomplete(query, limit = 12)
+    private suspend fun resolveBestGsmArenaItem(
+        query: String,
+        gsmBlocked: AtomicBoolean
+    ): AutocompletePhoneItem? {
+        if (gsmBlocked.get()) return null
+        val cleaned = SmartQueryEngine.normalizeQueryForAi(query).coreQuery.ifBlank { query.trim() }
+        val progressive = buildProgressiveQueries(cleaned)
+        var hits: List<AutocompletePhoneItem> = emptyList()
+        for (cand in progressive) {
+            currentCoroutineContext().ensureActive()
+            if (gsmBlocked.get()) return null
+            hits = raceLiveGsmEndpoints(cand, limit = 12, gsmBlocked = gsmBlocked)
+            if (hits.isNotEmpty() || gsmBlocked.get()) break
+        }
+        return selectBestMatchingAutocompleteItem(query, hits)
+    }
+
+    private fun selectBestMatchingAutocompleteItem(
+        query: String,
+        hits: List<AutocompletePhoneItem>
+    ): AutocompletePhoneItem? {
         if (hits.isEmpty()) return null
         val targetKey = SmartQueryEngine.normalizeModelKeyForMatch(query)
         val noBrandQuery = SmartQueryEngine.stripBrand(query).ifBlank { query }
@@ -828,7 +1559,12 @@ class GsmArenaRepository private constructor(context: Context) {
         return if (bestFullScore >= 0.48 || bestStrippedScore >= 0.72) ranked else null
     }
 
-    private fun scrapeDeviceSpecPage(detailUrl: String, fallback: DeviceSpecEntity?): DeviceSpecEntity? {
+    private fun scrapeDeviceSpecPage(
+        detailUrl: String,
+        fallback: DeviceSpecEntity?,
+        gsmBlocked: AtomicBoolean? = null
+    ): DeviceSpecEntity? {
+        if (gsmBlocked?.get() == true) return null
         return try {
             val normalizedUrl = normalizeGsmUrl(detailUrl)
             val req = Request.Builder()
@@ -840,6 +1576,11 @@ class GsmArenaRepository private constructor(context: Context) {
                 .build()
 
             gsmDetailClient.newCall(req).execute().use { resp ->
+                if (resp.code == 403 || resp.code == 429) {
+                    gsmBlocked?.set(true)
+                    Log.w(GSM_TAG, "GSMArena HTTP ${resp.code} on $normalizedUrl — skipping immediately to Source 2")
+                    return null
+                }
                 if (!resp.isSuccessful) return null
                 val html = resp.body?.string().orEmpty()
                 if (html.isBlank()) return null
@@ -1252,12 +1993,13 @@ class GsmArenaRepository private constructor(context: Context) {
     suspend fun clearAllCachedSpecs() = withContext(Dispatchers.IO) {
         syncJob?.cancel()
         liveSearchCache.evictAll()
+        specLruCache.evictAll()
         dao.clearAll()
         _syncProgress.value = DeviceCacheSyncProgress(
             isRunning = false,
             completed = 0,
             total = 0,
-            statusMessage = "Cached GSMArena specs cleared"
+            statusMessage = "Cached device specs cleared"
         )
     }
 

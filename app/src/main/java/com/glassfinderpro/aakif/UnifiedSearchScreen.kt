@@ -400,7 +400,7 @@ fun UnifiedSearchScreen(
                 val activeTab = if (uiState.hasSearched) uiState.selectedCatalogTab else CatalogApiTab.MEIBO
 
                 val activeAiSuccessResp = (uiState.aiState as? AiResponseUiState.Success)?.response
-                val topSpec = uiState.activeDeviceSpec ?: activeAiSuccessResp?.heroSpec
+                val topSpec = uiState.selectedDeviceSpec ?: uiState.activeDeviceSpec ?: activeAiSuccessResp?.heroSpec
 
                 LazyColumn(
                     state = listState,
@@ -1256,10 +1256,10 @@ private fun CompactDeviceSpecHeaderCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Left: 58.dp × 78.dp rounded product photo in crisp white frame (tap to zoom)
+            // Left: 62.dp × 82.dp rounded product photo in crisp white frame (tap to zoom)
             Box(
                 modifier = Modifier
-                    .size(width = 58.dp, height = 78.dp)
+                    .size(width = 62.dp, height = 82.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(Color.White)
                     .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))

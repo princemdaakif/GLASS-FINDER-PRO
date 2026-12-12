@@ -31,10 +31,28 @@ private const val RETAIL_BROWSER_USER_AGENT =
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
 
 private val SLASH_SPLIT_REGEX = Regex("""(?:\s*[,/|;\r\n、，／]+\s*|\s+\+\s+(?!$)|(?<=\w)\+(?=\s+[A-Za-z0-9]))""")
-private val LEADING_SKU_PREFIX_REGEX = Regex("""^(?:w|ag|p|h|ne|m|t|g|s|x)-[a-z0-9\-]+\s*""", RegexOption.IGNORE_CASE)
+private val LEADING_SKU_PREFIX_REGEX = Regex("""^(?:[a-z]{1,3})-[a-z0-9\-]+\s+""", RegexOption.IGNORE_CASE)
+private val INTERNAL_MOLD_CODE_REGEX = Regex("""^[A-Z]{1,3}-[A-Z0-9]{2,8}$""", RegexOption.IGNORE_CASE)
 private val LEADING_FOR_NOISE_REGEX = Regex("""(?i)^(?:for|compatible\s+with|fits)\s+""")
 private val GLASS_NOISE_REGEX = Regex(
-    """(?i)\b(tempered|glass|screen|protector|guard|full\s*glue|glue|prince|hydrogel|soft|film|nano|anti[- ]?shock|original|premium|uv|5d|6d|9d|11d|21d|hd\s*clear|hd|matte|privacy|anti[- ]?glare|anti[- ]?spy|esd|super\s*d|super|og|borderless|clear|black\s*border|curved\s*glass|ceramic|0\.\d+\s*mm)\b"""
+    """(?i)\b(one\s*minute|ne[-\s]*minute|prince\s*glass|300c|bdl|ag\s*glass|hd\s*glass|uv\s*glass|3\s*in\s*1|2\s*in\s*1|5\s*in\s*1|tempered|glass|screen|protector|guard|full\s*glue|glue|prince|hydrogel|soft|film|nano|anti[- ]?shock|original|premium|uv|5d|6d|9d|11d|21d|hd\s*clear|hd|matte|privacy|anti[- ]?glare|anti[- ]?spy|esd|super\s*d|super|og|borderless|clear|black\s*border|curved\s*glass|ceramic|0\.\d+\s*mm)\b"""
+)
+private val NOISY_PACKAGING_TOKEN_REGEX = Regex(
+    """(?i)^(?:cla\d*|bdl\d*|300c\d*|one\s*minute(?:\s+\d+\s*in\s*\d+)?|prince(?:\s*glass)?|ag\s*glass|hd\s*glass|uv\s*glass|privacy|matte|kit\d*|pkg\d*|lot\d*|pcs\d*|\d+\s*in\s*\d+)$"""
+)
+private val KNOWN_NO_DIGIT_MODELS_REGEX = Regex(
+    """(?i)\b(?:iphone\s+(?:se|xr|xs|x|air)|galaxy\s+(?:z\s+)?(?:fold|flip)|pixel\s+fold|razr(?:\s+ultra|\s+plus)?)\b"""
+)
+private val GLUED_MID_BRAND_REGEX = Regex(
+    """(?i)(\d+[a-z]??|pro\+|pro|ultra|plus|lite|neo|max|mini|fe|se|gt|air|turbo|5g|4g|\))(vivo|iqoo|redmi|poco|xiaomi|realme|oppo|oneplus|samsung|honor|huawei|tecno|infinix|itel|nothing|motorola|iphone|ipad)(?=\s+[a-z0-9])"""
+)
+private val SPACED_MID_BRAND_REGEX = Regex(
+    """(?i)\s+(?=(vivo|iqoo|redmi|poco|xiaomi|realme|oppo|oneplus|samsung|honor|huawei|tecno|infinix|itel|nothing|motorola|moto|iphone|ipad)\s+[a-z0-9])"""
+)
+private val COMPOUND_BRAND_PREFIX_PAIRS = setOf(
+    "samsung galaxy", "xiaomi redmi", "xiaomi poco", "nothing cmf",
+    "oppo realme", "huawei honor", "vivo iqoo", "google pixel",
+    "motorola moto", "apple iphone", "apple ipad"
 )
 private val DISPLAY_INCH_REGEX = Regex("""(?i)\b([5-9]|1[0-5])\.\d{1,2}\s*(?:-?\s*inch(?:es)?|["”″])""")
 private val CURVED_HINT_REGEX = Regex("""(?i)\b(curved|3d\s+curved|quad[- ]?curved|waterfall|edge\s+display|dual[- ]?edge)\b""")
@@ -1530,20 +1548,64 @@ class AiResponseRepository(context: Context) {
 
     private fun splitCatalogEntry(raw: String): List<String> {
         if (raw.isBlank()) return emptyList()
-        return raw.split(SLASH_SPLIT_REGEX).map { it.trim() }.filter { it.length >= 2 }
+        val withGluedSplits = GLUED_MID_BRAND_REGEX.replace(raw) { match ->
+            "${match.groupValues[1]} / ${match.groupValues[2]}"
+        }
+        val baseParts = withGluedSplits.split(SLASH_SPLIT_REGEX)
+        val out = ArrayList<String>(baseParts.size)
+        for (part in baseParts) {
+            val trimmed = part.trim()
+            if (trimmed.length < 2) continue
+            splitSpacedConcatenatedBrands(trimmed, out)
+        }
+        return out
+    }
+
+    private fun splitSpacedConcatenatedBrands(text: String, out: MutableList<String>) {
+        var lastIndex = 0
+        for (match in SPACED_MID_BRAND_REGEX.findAll(text)) {
+            val splitAt = match.range.first
+            if (splitAt <= lastIndex) continue
+            val beforeChunk = text.substring(lastIndex, splitAt).trim()
+            val prevWord = beforeChunk.substringAfterLast(' ').lowercase(Locale.ROOT)
+            val nextBrand = match.groupValues[1].lowercase(Locale.ROOT)
+            if ("$prevWord $nextBrand" in COMPOUND_BRAND_PREFIX_PAIRS) {
+                continue
+            }
+            if (beforeChunk.length >= 3) {
+                out.add(beforeChunk)
+                lastIndex = match.range.last + 1
+            }
+        }
+        val tail = text.substring(lastIndex).trim()
+        if (tail.length >= 2) {
+            out.add(tail)
+        }
     }
 
     private fun cleanCatalogModelName(raw: String): String? {
+        val rawTrimmed = raw.trim()
+        if (rawTrimmed.length < 3) return null
+        if (INTERNAL_MOLD_CODE_REGEX.matches(rawTrimmed)) return null
+        if (NOISY_PACKAGING_TOKEN_REGEX.matches(rawTrimmed)) return null
+
         val withoutPrefix = LEADING_FOR_NOISE_REGEX.replace(
-            LEADING_SKU_PREFIX_REGEX.replace(raw.trim(), "").trim(),
+            LEADING_SKU_PREFIX_REGEX.replace(rawTrimmed, "").trim(),
             ""
-        )
+        ).trim()
+        if (withoutPrefix.isBlank() || INTERNAL_MOLD_CODE_REGEX.matches(withoutPrefix)) return null
+
         val translated = SmartQueryEngine.normalizeCatalogModelLabel(withoutPrefix)
         if (translated.isBlank()) return null
-        val noGlassNoise = GLASS_NOISE_REGEX.replace(translated, " ")
+        val noGlassNoise = GLASS_NOISE_REGEX.replace(translated, " ").trim()
         val canonical = SmartQueryEngine.normalizeCanonicalChipLabel(noGlassNoise)
-        if (canonical.length < 2 || canonical.length > 64) return null
+        if (canonical.length < 3 || canonical.length > 64) return null
+        if (INTERNAL_MOLD_CODE_REGEX.matches(canonical)) return null
+        if (NOISY_PACKAGING_TOKEN_REGEX.matches(canonical)) return null
         if (!canonical.any { it.isLetter() }) return null
+        if (!canonical.any { it.isDigit() } && !KNOWN_NO_DIGIT_MODELS_REGEX.containsMatchIn(canonical)) {
+            return null
+        }
         val lower = canonical.lowercase(Locale.ROOT)
         if (lower.startsWith("model code") ||
             lower.startsWith("special glue") ||
