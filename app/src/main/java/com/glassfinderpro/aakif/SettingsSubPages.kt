@@ -606,6 +606,10 @@ fun PerformanceAndDataSettingsPage(
     val showOfflineIndicator by themePreferences.showOfflineIndicator.collectAsState(initial = true)
     val aiModelPref by themePreferences.aiModelPreference.collectAsStateWithLifecycle(initialValue = AiModelPreference.AUTO)
     val aiAutoFetchOnTab by themePreferences.aiAutoFetchOnTab.collectAsStateWithLifecycle(initialValue = true)
+    val customAiProvider by themePreferences.customAiProvider.collectAsStateWithLifecycle(initialValue = "none")
+    val customAiApiKey by themePreferences.customAiApiKey.collectAsStateWithLifecycle(initialValue = "")
+    var selectedOverrideProvider by remember(customAiProvider) { mutableStateOf(customAiProvider) }
+    var apiKeyDraft by remember(customAiApiKey) { mutableStateOf(customAiApiKey) }
 
     val settingsContext = LocalContext.current
     val gsmArenaRepo = remember(settingsContext) { GsmArenaRepository.getInstance(settingsContext) }
@@ -831,6 +835,108 @@ fun PerformanceAndDataSettingsPage(
                     }
                 }
             )
+
+            Spacer(modifier = Modifier.height(14.dp))
+            NeoDivider()
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Text(
+                text = "ONLINE AI KEY OVERRIDE (OPTIONAL)",
+                style = NeoTextStyles.MonoSmall,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(bottom = 6.dp)
+            )
+            Text(
+                text = "Works out of the box with free keyless Online AI (Pollinations GPT/DeepSeek + Kilo Free Router). Optionally paste your own key for priority routing:",
+                style = NeoTextStyles.Subtitle,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(bottom = 10.dp)
+            )
+            val providerChoices = listOf(
+                "none" to "KEYLESS",
+                "gemini" to "GEMINI",
+                "groq" to "GROQ",
+                "openrouter" to "ROUTER"
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                providerChoices.forEach { (id, label) ->
+                    SegmentButton(
+                        label = label,
+                        isSelected = selectedOverrideProvider == id,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("ai_override_provider_$id")
+                    ) {
+                        selectedOverrideProvider = id
+                        if (id == "none") {
+                            apiKeyDraft = ""
+                            coroutineScope.launch {
+                                themePreferences.setCustomAiOverride("none", "")
+                                showSnackbar("Using free keyless Online AI cascade")
+                            }
+                        }
+                    }
+                }
+            }
+            if (selectedOverrideProvider != "none") {
+                Spacer(modifier = Modifier.height(10.dp))
+                NeoTextField(
+                    value = apiKeyDraft,
+                    onValueChange = { apiKeyDraft = it },
+                    label = when (selectedOverrideProvider) {
+                        "gemini" -> "Google Gemini AI Studio Key"
+                        "groq" -> "Groq API Key"
+                        else -> "OpenRouter API Key"
+                    },
+                    placeholder = "Paste your API key (optional)",
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.testTag("ai_override_key_input")
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    NeoSecondaryButton(
+                        text = "Use Keyless",
+                        onClick = {
+                            selectedOverrideProvider = "none"
+                            apiKeyDraft = ""
+                            coroutineScope.launch {
+                                themePreferences.setCustomAiOverride("none", "")
+                                showSnackbar("Key cleared • Back to keyless Online AI")
+                            }
+                        },
+                        backgroundColor = colors.secondaryCard,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("ai_override_clear_button")
+                    )
+                    NeoPrimaryButton(
+                        text = "Save Key",
+                        onClick = {
+                            val trimmedKey = apiKeyDraft.trim()
+                            coroutineScope.launch {
+                                if (trimmedKey.isEmpty()) {
+                                    selectedOverrideProvider = "none"
+                                    themePreferences.setCustomAiOverride("none", "")
+                                    showSnackbar("Empty key • Using free keyless Online AI")
+                                } else {
+                                    themePreferences.setCustomAiOverride(selectedOverrideProvider, trimmedKey)
+                                    showSnackbar("Custom AI override saved (${selectedOverrideProvider.uppercase()}) ✓")
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("ai_override_save_button")
+                    )
+                }
+            }
         }
 
         SettingsSectionCard(

@@ -465,6 +465,7 @@ fun UnifiedSearchScreen(
                                 item(key = "top_ai_output_card", contentType = "ai_output_card") {
                                     UnifiedAiOutputCard(
                                         response = resp,
+                                        heroSpec = topSpec,
                                         displayMode = aiDisplayMode,
                                         onToggleDisplayMode = {
                                             performConfiguredHaptic(view, uiConfig.hapticStrength)
@@ -486,7 +487,7 @@ fun UnifiedSearchScreen(
                                             val bullets = resp.rawText.ifBlank {
                                                 resp.matchedModels.joinToString("\n") { "- $it" }
                                             }
-                                            onCopyText(bullets.ifBlank { resp.normalizedQuery })
+                                            onCopyText(bullets.ifBlank { resp.exactFitHint ?: resp.normalizedQuery })
                                         },
                                         onWhatsApp = {
                                             performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
@@ -496,65 +497,16 @@ fun UnifiedSearchScreen(
                                             performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
                                             shareAiSystem(resp)
                                         },
+                                        onAskGemini = {
+                                            performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                            launchExternalAi("Gemini", "https://gemini.google.com/app?q=", resp.normalizedQuery)
+                                        },
+                                        onAskChatGpt = {
+                                            performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                            launchExternalAi("ChatGPT", "https://chatgpt.com/?q=", resp.normalizedQuery)
+                                        },
                                         cardRadius = cardRadius
                                     )
-                                }
-
-                                if (resp.isFuzzyFallback || resp.matchedModels.isEmpty()) {
-                                    item(key = "top_external_ai_fallback", contentType = "external_ai_card") {
-                                        NeoCard(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .testTag("ai_external_fallback_card"),
-                                            cornerRadius = cardRadius,
-                                            backgroundColor = colors.secondaryCard,
-                                            contentPadding = PaddingValues(14.dp)
-                                        ) {
-                                            Text(
-                                                text = "Need a second opinion for \"${resp.normalizedQuery}\"?",
-                                                style = NeoTextStyles.CardTitle.copy(fontSize = 14.sp),
-                                                color = colors.textPrimary
-                                            )
-                                            Spacer(modifier = Modifier.height(4.dp))
-                                            Text(
-                                                text = "Open Gemini or ChatGPT with a pre-filled tempered glass prompt.",
-                                                style = NeoTextStyles.Body.copy(fontSize = 12.5.sp),
-                                                color = colors.textSecondary
-                                            )
-                                            Spacer(modifier = Modifier.height(10.dp))
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                NeoSecondaryButton(
-                                                    text = "Ask Gemini",
-                                                    leadingIcon = Icons.AutoMirrored.Filled.OpenInNew,
-                                                    onClick = {
-                                                        performConfiguredHaptic(view, uiConfig.hapticStrength)
-                                                        launchExternalAi("Gemini", "https://gemini.google.com/app?q=", resp.normalizedQuery)
-                                                    },
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .height(44.dp)
-                                                        .testTag("ai_open_gemini_button"),
-                                                    contentPadding = PaddingValues(horizontal = 8.dp)
-                                                )
-                                                NeoSecondaryButton(
-                                                    text = "Ask ChatGPT",
-                                                    leadingIcon = Icons.AutoMirrored.Filled.OpenInNew,
-                                                    onClick = {
-                                                        performConfiguredHaptic(view, uiConfig.hapticStrength)
-                                                        launchExternalAi("ChatGPT", "https://chatgpt.com/?q=", resp.normalizedQuery)
-                                                    },
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .height(44.dp)
-                                                        .testTag("ai_open_chatgpt_button"),
-                                                    contentPadding = PaddingValues(horizontal = 8.dp)
-                                                )
-                                            }
-                                        }
-                                    }
                                 }
                             }
                         }
@@ -1410,6 +1362,7 @@ private fun CompactDeviceSpecHeaderCard(
 @Composable
 private fun UnifiedAiOutputCard(
     response: AiCompatibilityResponse,
+    heroSpec: DeviceSpecEntity?,
     displayMode: AiOutputDisplayMode,
     onToggleDisplayMode: () -> Unit,
     onRefreshAi: () -> Unit,
@@ -1417,14 +1370,17 @@ private fun UnifiedAiOutputCard(
     onCopyList: () -> Unit,
     onWhatsApp: () -> Unit,
     onShare: () -> Unit,
+    onAskGemini: () -> Unit,
+    onAskChatGpt: () -> Unit,
     cardRadius: androidx.compose.ui.unit.Dp
 ) {
     val colors = NeoTheme.colors
     val latencyLabel = formatUnifiedLatencyBadge(response.latencyMs, response.fromCache)
     val matchCount = response.matchedModels.size
-    val matchCountLabel = when (matchCount) {
-        0 -> "0 MATCHES"
-        1 -> "1 MATCH"
+    val isExactFitOnly = response.isExactFitOnly || matchCount == 0
+    val matchCountLabel = when {
+        isExactFitOnly -> "EXACT FIT"
+        matchCount == 1 -> "1 MATCH"
         else -> "$matchCount MATCHES"
     }
 
@@ -1436,7 +1392,7 @@ private fun UnifiedAiOutputCard(
         backgroundColor = colors.card,
         contentPadding = PaddingValues(16.dp)
     ) {
-        // Row 1: Sparkle icon + Glass Finder AI + concise engine subtitle + Chips/Bullets toggle pill
+        // Row 1: Sparkle icon + Glass Finder AI + exact responding AI name + Refresh + Chips/Bullets toggle
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -1507,44 +1463,46 @@ private fun UnifiedAiOutputCard(
                     modifier = Modifier.testTag("ai_refresh_button")
                 )
 
-                Surface(
-                    onClick = onToggleDisplayMode,
-                    shape = RoundedCornerShape(10.dp),
-                    color = colors.secondaryCard,
-                    border = BorderStroke(1.dp, colors.border),
-                    modifier = Modifier
-                        .heightIn(min = 36.dp)
-                        .testTag("ai_toggle_view_mode")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                if (!isExactFitOnly) {
+                    Surface(
+                        onClick = onToggleDisplayMode,
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.secondaryCard,
+                        border = BorderStroke(1.dp, colors.border),
+                        modifier = Modifier
+                            .heightIn(min = 36.dp)
+                            .testTag("ai_toggle_view_mode")
                     ) {
-                        Icon(
-                            imageVector = if (displayMode == AiOutputDisplayMode.CHIP_CLOUD) {
-                                Icons.AutoMirrored.Filled.FormatListBulleted
-                            } else {
-                                Icons.Default.GridView
-                            },
-                            contentDescription = if (displayMode == AiOutputDisplayMode.CHIP_CLOUD) {
-                                "Switch to bullet list"
-                            } else {
-                                "Switch to chips"
-                            },
-                            tint = colors.textPrimary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(
-                            text = if (displayMode == AiOutputDisplayMode.CHIP_CLOUD) "Bullets" else "Chips",
-                            style = NeoTextStyles.MonoSmall.copy(
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = colors.textPrimary,
-                            maxLines = 1,
-                            softWrap = false
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (displayMode == AiOutputDisplayMode.CHIP_CLOUD) {
+                                    Icons.AutoMirrored.Filled.FormatListBulleted
+                                } else {
+                                    Icons.Default.GridView
+                                },
+                                contentDescription = if (displayMode == AiOutputDisplayMode.CHIP_CLOUD) {
+                                    "Switch to bullet list"
+                                } else {
+                                    "Switch to chips"
+                                },
+                                tint = colors.textPrimary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = if (displayMode == AiOutputDisplayMode.CHIP_CLOUD) "Bullets" else "Chips",
+                                style = NeoTextStyles.MonoSmall.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
                 }
             }
@@ -1552,11 +1510,14 @@ private fun UnifiedAiOutputCard(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Row 2: Searched device banner (★ <DEVICE NAME>) + crisp MATCHES pill
+        // Row 2: Searched device banner (★ <DEVICE NAME>) + crisp MATCHES / EXACT FIT pill
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = colors.secondaryCard,
-            border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.25f)),
+            border = BorderStroke(
+                1.dp,
+                if (isExactFitOnly) AccentAmber.copy(alpha = 0.4f) else colors.accent.copy(alpha = 0.25f)
+            ),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("ai_primary_model_pill")
@@ -1571,7 +1532,7 @@ private fun UnifiedAiOutputCard(
                 Icon(
                     imageVector = Icons.Default.Star,
                     contentDescription = null,
-                    tint = colors.accent,
+                    tint = if (isExactFitOnly) AccentAmber else colors.accent,
                     modifier = Modifier.size(15.dp)
                 )
                 Text(
@@ -1588,7 +1549,7 @@ private fun UnifiedAiOutputCard(
                 )
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = colors.accentContainer
+                    color = if (isExactFitOnly) AccentAmber.copy(alpha = 0.16f) else colors.accentContainer
                 ) {
                     Text(
                         text = matchCountLabel,
@@ -1597,7 +1558,7 @@ private fun UnifiedAiOutputCard(
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 0.3.sp
                         ),
-                        color = colors.onAccentContainer,
+                        color = if (isExactFitOnly) AccentAmber else colors.onAccentContainer,
                         maxLines = 1,
                         softWrap = false,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -1608,13 +1569,83 @@ private fun UnifiedAiOutputCard(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Compatible Models Output (Chip Cloud or Bullet List)
-        if (response.matchedModels.isEmpty()) {
-            Text(
-                text = "No verified direct tempered glass twin found for \"${response.normalizedQuery}\". Switch between Meibo and NE-Minute tabs below.",
-                style = NeoTextStyles.Body.copy(fontSize = 13.5.sp),
-                color = colors.textSecondary
-            )
+        // Compatible Models Output OR Honest Exact Fit Only State
+        if (isExactFitOnly) {
+            val exactFitMessage = response.exactFitHint?.takeIf { it.isNotBlank() }
+                ?: AiResponseRepository.buildExactFitOnlyHint(response.normalizedQuery, heroSpec ?: response.heroSpec)
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = AccentAmber.copy(alpha = 0.08f),
+                border = BorderStroke(1.dp, AccentAmber.copy(alpha = 0.34f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("ai_exact_fit_only_card")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(13.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(7.dp),
+                        color = AccentAmber.copy(alpha = 0.18f),
+                        border = BorderStroke(0.8.dp, AccentAmber.copy(alpha = 0.42f))
+                    ) {
+                        Text(
+                            text = AiResponseRepository.STAGE_EXACT_FIT_ONLY,
+                            style = NeoTextStyles.MonoSmall.copy(
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 0.45.sp
+                            ),
+                            color = AccentAmber,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+
+                    Text(
+                        text = exactFitMessage,
+                        style = NeoTextStyles.Body.copy(
+                            fontSize = 13.5.sp,
+                            lineHeight = 19.sp
+                        ),
+                        color = colors.textPrimary
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // 1-tap Ask Gemini & Ask ChatGPT external verification buttons
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("ai_external_fallback_card"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                NeoSecondaryButton(
+                    text = "Ask Gemini",
+                    leadingIcon = Icons.AutoMirrored.Filled.OpenInNew,
+                    onClick = onAskGemini,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .testTag("ai_open_gemini_button"),
+                    contentPadding = PaddingValues(horizontal = 8.dp)
+                )
+                NeoSecondaryButton(
+                    text = "Ask ChatGPT",
+                    leadingIcon = Icons.AutoMirrored.Filled.OpenInNew,
+                    onClick = onAskChatGpt,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .testTag("ai_open_chatgpt_button"),
+                    contentPadding = PaddingValues(horizontal = 8.dp)
+                )
+            }
         } else if (displayMode == AiOutputDisplayMode.CHIP_CLOUD) {
             FlowRow(
                 modifier = Modifier
@@ -1624,8 +1655,7 @@ private fun UnifiedAiOutputCard(
                 verticalArrangement = Arrangement.spacedBy(9.dp)
             ) {
                 response.matchedModels.forEachIndexed { idx, modelName ->
-                    val isSearched = SmartQueryEngine.normalizeModelKeyForMatch(modelName) ==
-                        SmartQueryEngine.normalizeModelKeyForMatch(response.normalizedQuery)
+                    val isSearched = SmartQueryEngine.areExactSameModel(modelName, response.normalizedQuery)
                     Surface(
                         onClick = { onChipClick(modelName) },
                         shape = RoundedCornerShape(11.dp),
@@ -1700,45 +1730,47 @@ private fun UnifiedAiOutputCard(
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
-        NeoDivider()
-        Spacer(modifier = Modifier.height(10.dp))
+        if (!isExactFitOnly) {
+            Spacer(modifier = Modifier.height(14.dp))
+            NeoDivider()
+            Spacer(modifier = Modifier.height(10.dp))
 
-        // 1-Tap Copy List / WhatsApp / Share Action Row
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            NeoSecondaryButton(
-                text = "Copy List",
-                leadingIcon = Icons.Default.ContentCopy,
-                onClick = onCopyList,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(44.dp)
-                    .testTag("ai_copy_list_button"),
-                contentPadding = PaddingValues(horizontal = 6.dp)
-            )
-            NeoSecondaryButton(
-                text = "WhatsApp",
-                leadingIcon = Icons.Default.Share,
-                onClick = onWhatsApp,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(44.dp)
-                    .testTag("ai_whatsapp_button"),
-                contentPadding = PaddingValues(horizontal = 6.dp)
-            )
-            NeoSecondaryButton(
-                text = "Share",
-                leadingIcon = Icons.Default.Share,
-                onClick = onShare,
-                modifier = Modifier
-                    .weight(0.9f)
-                    .height(44.dp)
-                    .testTag("ai_share_button"),
-                contentPadding = PaddingValues(horizontal = 6.dp)
-            )
+            // 1-Tap Copy List / WhatsApp / Share Action Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                NeoSecondaryButton(
+                    text = "Copy List",
+                    leadingIcon = Icons.Default.ContentCopy,
+                    onClick = onCopyList,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .testTag("ai_copy_list_button"),
+                    contentPadding = PaddingValues(horizontal = 6.dp)
+                )
+                NeoSecondaryButton(
+                    text = "WhatsApp",
+                    leadingIcon = Icons.Default.Share,
+                    onClick = onWhatsApp,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .testTag("ai_whatsapp_button"),
+                    contentPadding = PaddingValues(horizontal = 6.dp)
+                )
+                NeoSecondaryButton(
+                    text = "Share",
+                    leadingIcon = Icons.Default.Share,
+                    onClick = onShare,
+                    modifier = Modifier
+                        .weight(0.9f)
+                        .height(44.dp)
+                        .testTag("ai_share_button"),
+                    contentPadding = PaddingValues(horizontal = 6.dp)
+                )
+            }
         }
     }
 }

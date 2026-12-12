@@ -261,7 +261,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                 state.copy(
                     autocompleteSuggestions = displayNow,
                     isLiveAutocompleteLoading = isOnline,
-                    showAutocompleteDropdown = displayNow.isNotEmpty() || isOnline
+                    showAutocompleteDropdown = true
                 )
             }
 
@@ -270,7 +270,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                     it.copy(
                         autocompleteSuggestions = cachedHits,
                         isLiveAutocompleteLoading = false,
-                        showAutocompleteDropdown = cachedHits.isNotEmpty()
+                        showAutocompleteDropdown = true
                     )
                 }
                 return@launch
@@ -312,7 +312,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                 it.copy(
                     autocompleteSuggestions = ranked,
                     isLiveAutocompleteLoading = false,
-                    showAutocompleteDropdown = ranked.isNotEmpty()
+                    showAutocompleteDropdown = true
                 )
             }
         }
@@ -569,22 +569,27 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         } catch (e: Exception) {
             Log.e(UNIFIED_VM_TAG, "AI compatibility lookup error for '$query'", e)
             val norm = SmartQueryEngine.normalizeQueryForAi(query)
-            val fallbackModels = SmartQueryEngine.findFuzzyLocalModels(query, limit = 8)
+            val cleanModel = norm.coreQuery.ifBlank { query }
+            val currentSpec = _uiState.value.activeDeviceSpec
             _uiState.update {
                 it.copy(
                     aiState = AiResponseUiState.Success(
                         AiCompatibilityResponse(
                             query = query,
-                            normalizedQuery = norm.coreQuery.ifBlank { query },
-                            respondingAiName = "Local Model Matcher",
-                            respondingModelId = "local-fuzzy-matcher",
-                            matchedModels = fallbackModels,
-                            rawText = fallbackModels.joinToString("\n") { "- $it" },
+                            normalizedQuery = cleanModel,
+                            respondingAiName = AiResponseRepository.AI_NAME_EXACT_FIT,
+                            respondingModelId = "exact-fit-lock",
+                            matchedModels = emptyList(),
+                            rawText = "",
                             latencyMs = 1L,
-                            stageTag = "STAGE 4 • FUZZY MATCH",
+                            stageTag = AiResponseRepository.STAGE_EXACT_FIT_ONLY,
                             wasTypoCorrected = norm.wasTypoCorrected,
-                            isFuzzyFallback = true,
-                            fromCache = false
+                            isFuzzyFallback = false,
+                            fromCache = false,
+                            heroSpec = currentSpec,
+                            masterModelName = cleanModel,
+                            isExactFitOnly = true,
+                            exactFitHint = AiResponseRepository.buildExactFitOnlyHint(cleanModel, currentSpec)
                         )
                     )
                 )

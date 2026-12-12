@@ -109,6 +109,8 @@ class ThemePreferences(private val context: Context) {
         // AI Response Engine
         val AI_MODEL_PREF_KEY = stringPreferencesKey("ai_model_preference")
         val AI_AUTO_FETCH_KEY = booleanPreferencesKey("ai_auto_fetch_on_tab")
+        val AI_CUSTOM_PROVIDER_KEY = stringPreferencesKey("ai_custom_provider")
+        val AI_CUSTOM_API_KEY = stringPreferencesKey("ai_custom_api_key")
     }
 
     private val bootPrefs: SharedPreferences by lazy {
@@ -975,6 +977,21 @@ class ThemePreferences(private val context: Context) {
         prefs[AI_AUTO_FETCH_KEY] ?: true
     }
 
+    val customAiProvider: Flow<String> = context.dataStore.data.map { prefs ->
+        prefs[AI_CUSTOM_PROVIDER_KEY] ?: "none"
+    }
+
+    val customAiApiKey: Flow<String> = context.dataStore.data.map { prefs ->
+        prefs[AI_CUSTOM_API_KEY] ?: ""
+    }
+
+    suspend fun getCustomAiOverride(): Pair<String, String> {
+        val prefs = context.dataStore.data.first()
+        val provider = (prefs[AI_CUSTOM_PROVIDER_KEY] ?: "none").trim().lowercase()
+        val key = (prefs[AI_CUSTOM_API_KEY] ?: "").trim()
+        return provider to key
+    }
+
     suspend fun setAiModelPreference(preference: AiModelPreference) {
         context.dataStore.edit { prefs ->
             prefs[AI_MODEL_PREF_KEY] = preference.key
@@ -984,6 +1001,13 @@ class ThemePreferences(private val context: Context) {
     suspend fun setAiAutoFetchOnTab(enabled: Boolean) {
         context.dataStore.edit { prefs ->
             prefs[AI_AUTO_FETCH_KEY] = enabled
+        }
+    }
+
+    suspend fun setCustomAiOverride(provider: String, apiKey: String) {
+        context.dataStore.edit { prefs ->
+            prefs[AI_CUSTOM_PROVIDER_KEY] = provider.trim().lowercase().ifBlank { "none" }
+            prefs[AI_CUSTOM_API_KEY] = apiKey.trim()
         }
     }
 }
