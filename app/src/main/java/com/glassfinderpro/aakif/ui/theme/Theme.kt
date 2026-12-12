@@ -122,7 +122,7 @@ enum class HapticStrength(val key: String, val label: String) {
 }
 
 enum class ImageLoadMode(val key: String, val label: String, val description: String) {
-    AUTO_HD("auto_hd", "Standard HD", "Crisp cached product thumbnails"),
+    AUTO_HD("auto_hd", "Ultra HD", "Hardware ARGB_8888 razor-sharp photos"),
     FAST_LIGHT("fast_light", "Data Saver", "Compact thumbnails for rapid scroll"),
     TEXT_ONLY_TURBO("text_only_turbo", "Text Turbo", "Skips images for instant loading");
 

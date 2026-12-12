@@ -19,16 +19,18 @@ class GlassFinderApp : Application(), ImageLoaderFactory {
         val builder = ImageLoader.Builder(this)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.25)
+                    .maxSizePercent(0.30)
                     .build()
             }
-            .bitmapConfig(Bitmap.Config.RGB_565)
+            .bitmapConfig(Bitmap.Config.ARGB_8888)
+            .allowHardware(true)
+            .allowRgb565(false)
             .crossfade(false)
             .respectCacheHeaders(false)
             .diskCache {
                 DiskCache.Builder()
                     .directory(File(cacheDir, "image_cache"))
-                    .maxSizeBytes(100L * 1024L * 1024L)
+                    .maxSizeBytes(150L * 1024L * 1024L)
                     .build()
             }
             .okHttpClient {

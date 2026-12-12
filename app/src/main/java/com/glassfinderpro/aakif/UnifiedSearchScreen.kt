@@ -1,6 +1,7 @@
 package com.glassfinderpro.aakif
 
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -40,7 +41,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Refresh
@@ -59,7 +59,6 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -69,6 +68,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -80,9 +80,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
+import coil.size.Precision
 import com.glassfinderpro.aakif.ui.NeoCard
 import com.glassfinderpro.aakif.ui.NeoDivider
 import com.glassfinderpro.aakif.ui.NeoHomeReadyCard
@@ -138,9 +139,6 @@ fun UnifiedSearchScreen(
     onSearchQuery: (String) -> Unit,
     onRefreshAll: () -> Unit,
     onRetryAi: () -> Unit,
-    onSelectAiTabMode: (AiTabMode) -> Unit = {},
-    onVerifyAndSaveGeminiKey: (suspend (String) -> GeminiKeyVerifyResult)? = null,
-    onRemoveGeminiKey: () -> Unit = {},
     onRetryMeibo: () -> Unit,
     onRetryNEMinute: () -> Unit,
     onSelectCatalogTab: (CatalogApiTab) -> Unit,
@@ -171,7 +169,6 @@ fun UnifiedSearchScreen(
     val navBarBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     var aiDisplayMode by rememberSaveable { mutableStateOf(AiOutputDisplayMode.CHIP_CLOUD) }
     var lightboxTarget by remember { mutableStateOf<Triple<String, String, String>?>(null) }
-    var showGeminiKeyDialog by remember { mutableStateOf(false) }
 
     val showScrollToTop by remember {
         derivedStateOf { listState.firstVisibleItemIndex >= 2 }
@@ -401,13 +398,7 @@ fun UnifiedSearchScreen(
                 }
                 val activeTab = if (uiState.hasSearched) uiState.selectedCatalogTab else CatalogApiTab.MEIBO
 
-                val successAiResp = (uiState.aiState as? AiResponseUiState.Success)?.response
-                val successGeminiResp = (uiState.geminiState as? AiResponseUiState.Success)?.response
-                val activeAiSuccessResp = if (uiState.aiTabMode == AiTabMode.GEMINI_REALTIME) {
-                    successGeminiResp ?: successAiResp
-                } else {
-                    successAiResp ?: successGeminiResp
-                }
+                val activeAiSuccessResp = (uiState.aiState as? AiResponseUiState.Success)?.response
                 val topSpec = uiState.activeDeviceSpec ?: activeAiSuccessResp?.heroSpec
 
                 LazyColumn(
@@ -445,98 +436,33 @@ fun UnifiedSearchScreen(
                             )
                         }
 
-                        item(key = "top_ai_mode_switcher", contentType = "ai_mode_switcher") {
-                            AiModeSegmentedBar(
-                                selectedMode = uiState.aiTabMode,
-                                hasGeminiKey = uiState.hasGeminiKey,
-                                isServerLoading = uiState.aiState is AiResponseUiState.Loading,
-                                isGeminiLoading = uiState.geminiState is AiResponseUiState.Loading,
-                                onSelectMode = { mode ->
-                                    performConfiguredHaptic(view, uiConfig.hapticStrength)
-                                    onSelectAiTabMode(mode)
-                                },
-                                onManageKeyClick = {
-                                    performConfiguredHaptic(view, uiConfig.hapticStrength)
-                                    showGeminiKeyDialog = true
+                        when (val aiState = uiState.aiState) {
+                            is AiResponseUiState.Idle -> Unit
+
+                            is AiResponseUiState.Loading -> {
+                                item(key = "top_ai_loading_banner", contentType = "ai_loading") {
+                                    AiResponseLoadingCard(
+                                        query = aiState.query.ifBlank { uiState.activeQuery },
+                                        subtitle = aiState.stageSubtitle,
+                                        cardRadius = cardRadius
+                                    )
                                 }
-                            )
-                        }
-
-                        val displayedAiState = if (uiState.aiTabMode == AiTabMode.GEMINI_REALTIME) {
-                            uiState.geminiState
-                        } else {
-                            uiState.aiState
-                        }
-
-                        if (uiState.aiTabMode == AiTabMode.GEMINI_REALTIME && !uiState.hasGeminiKey) {
-                            item(key = "top_gemini_setup_card", contentType = "gemini_setup") {
-                                NeoCard(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    cornerRadius = cardRadius,
-                                    backgroundColor = colors.card,
-                                    contentPadding = PaddingValues(14.dp)
-                                ) {
-                                    if (onVerifyAndSaveGeminiKey != null) {
-                                        GeminiSetupCard(
-                                            initialApiKey = uiState.savedGeminiKey,
-                                            isKeyConfigured = uiState.hasGeminiKey,
-                                            onVerifyAndSaveKey = onVerifyAndSaveGeminiKey,
-                                            onRemoveKey = onRemoveGeminiKey,
-                                            showHeaderBanner = true,
-                                            showSnackbar = showSnackbar
-                                        )
-                                    } else {
-                                        Text(
-                                            text = "Configure your free Gemini API key in Settings → Smart Search to enable Gemini Real-Time.",
-                                            style = NeoTextStyles.Body,
-                                            color = colors.textSecondary
-                                        )
-                                    }
+                                item(key = "top_ai_loading_shimmer", contentType = "shimmer") {
+                                    val shimmerProgress = rememberNeoShimmerProgress()
+                                    NeoSkeletonShimmerCard(shimmerProgress = shimmerProgress)
                                 }
                             }
-                        } else {
-                            when (val aiState = displayedAiState) {
-                                is AiResponseUiState.Idle -> {
-                                    if (uiState.aiTabMode == AiTabMode.GEMINI_REALTIME) {
-                                        item(key = "top_gemini_idle", contentType = "ai_idle") {
-                                            UnifiedSectionEmptyOrErrorCard(
-                                                title = "Gemini Real-Time Ready",
-                                                subtitle = "Fetch live Google Search tempered glass matches for \"${uiState.activeQuery}\".",
-                                                retryLabel = "Run Gemini",
-                                                onRetry = onRetryAi
-                                            )
-                                        }
-                                    }
-                                }
 
-                                is AiResponseUiState.Loading -> {
-                                    item(key = "top_ai_loading_banner", contentType = "ai_loading") {
-                                        AiResponseLoadingCard(
-                                            query = aiState.query.ifBlank { uiState.activeQuery },
-                                            subtitle = aiState.stageSubtitle,
-                                            cardRadius = cardRadius
-                                        )
-                                    }
-                                    item(key = "top_ai_loading_shimmer", contentType = "shimmer") {
-                                        val shimmerProgress = rememberNeoShimmerProgress()
-                                        NeoSkeletonShimmerCard(shimmerProgress = shimmerProgress)
-                                    }
+                            is AiResponseUiState.Error -> {
+                                item(key = "top_ai_error", contentType = "error_card") {
+                                    UnifiedSectionEmptyOrErrorCard(
+                                        title = "AI lookup paused",
+                                        subtitle = aiState.message,
+                                        retryLabel = "Retry AI",
+                                        onRetry = onRetryAi
+                                    )
                                 }
-
-                                is AiResponseUiState.Error -> {
-                                    item(key = "top_ai_error", contentType = "error_card") {
-                                        UnifiedSectionEmptyOrErrorCard(
-                                            title = if (uiState.aiTabMode == AiTabMode.GEMINI_REALTIME) {
-                                                "Gemini Real-Time paused"
-                                            } else {
-                                                "AI lookup paused"
-                                            },
-                                            subtitle = aiState.message,
-                                            retryLabel = "Retry AI",
-                                            onRetry = onRetryAi
-                                        )
-                                    }
-                                }
+                            }
 
                                 is AiResponseUiState.Success -> {
                                     val resp = aiState.response
@@ -637,7 +563,6 @@ fun UnifiedSearchScreen(
                                     }
                                 }
                             }
-                        }
                     }
 
                     // ==============================================================
@@ -901,117 +826,6 @@ fun UnifiedSearchScreen(
             subtitle = subtitle,
             onDismiss = { lightboxTarget = null }
         )
-    }
-
-    if (showGeminiKeyDialog && onVerifyAndSaveGeminiKey != null) {
-        GeminiKeyManageDialog(
-            currentApiKey = uiState.savedGeminiKey,
-            isKeyConfigured = uiState.hasGeminiKey,
-            onVerifyAndSaveKey = onVerifyAndSaveGeminiKey,
-            onRemoveKey = onRemoveGeminiKey,
-            onDismiss = { showGeminiKeyDialog = false },
-            showSnackbar = showSnackbar
-        )
-    }
-}
-
-@Composable
-private fun AiModeSegmentedBar(
-    selectedMode: AiTabMode,
-    hasGeminiKey: Boolean,
-    isServerLoading: Boolean,
-    isGeminiLoading: Boolean,
-    onSelectMode: (AiTabMode) -> Unit,
-    onManageKeyClick: () -> Unit
-) {
-    val colors = NeoTheme.colors
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("ai_mode_segmented_bar"),
-        shape = RoundedCornerShape(13.dp),
-        color = colors.secondaryCard,
-        border = BorderStroke(1.dp, colors.border)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            AiTabMode.entries.forEach { mode ->
-                val isSelected = selectedMode == mode
-                val isLoading = if (mode == AiTabMode.SERVER_MERGE) isServerLoading else isGeminiLoading
-                val containerColor by animateColorAsState(
-                    targetValue = if (isSelected) colors.card else Color.Transparent,
-                    animationSpec = tween(160),
-                    label = "aiModeContainer"
-                )
-                val borderColor by animateColorAsState(
-                    targetValue = if (isSelected) colors.accent.copy(alpha = 0.45f) else Color.Transparent,
-                    animationSpec = tween(160),
-                    label = "aiModeBorder"
-                )
-                Surface(
-                    onClick = { onSelectMode(mode) },
-                    shape = RoundedCornerShape(10.dp),
-                    color = containerColor,
-                    border = BorderStroke(1.dp, borderColor),
-                    shadowElevation = if (isSelected) 1.5.dp else 0.dp,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 38.dp)
-                        .testTag("ai_mode_tab_${mode.key}")
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
-                    ) {
-                        if (isLoading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(13.dp),
-                                strokeWidth = 1.8.dp,
-                                color = colors.accent
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Default.AutoAwesome,
-                                contentDescription = null,
-                                tint = if (isSelected) colors.accent else colors.textSecondary,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                        Text(
-                            text = mode.label,
-                            style = NeoTextStyles.Body.copy(
-                                fontFamily = SpaceGroteskFontFamily,
-                                fontSize = 12.5.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold
-                            ),
-                            color = if (isSelected) colors.textPrimary else colors.textSecondary,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-
-            if (selectedMode == AiTabMode.GEMINI_REALTIME || hasGeminiKey) {
-                NeoIconButton(
-                    icon = Icons.Default.Key,
-                    contentDescription = "Manage Gemini API Key",
-                    onClick = onManageKeyClick,
-                    size = 36.dp,
-                    iconSize = 16.dp,
-                    modifier = Modifier.testTag("ai_manage_gemini_key_button")
-                )
-            }
-        }
     }
 }
 
@@ -1459,42 +1273,39 @@ private fun CompactDeviceSpecHeaderCard(
                     .testTag("spec_header_photo"),
                 contentAlignment = Alignment.Center
             ) {
-                if (photoUrl.isNotBlank()) {
-                    key(photoUrl) {
-                        SubcomposeAsyncImage(
-                            model = ImageRequest.Builder(context)
-                                .data(photoUrl)
-                                .diskCachePolicy(CachePolicy.ENABLED)
-                                .memoryCachePolicy(CachePolicy.ENABLED)
-                                .crossfade(true)
-                                .build(),
-                            contentDescription = displayTitle,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize(),
-                            loading = {
-                                Icon(
-                                    imageVector = placeholderIcon,
-                                    contentDescription = null,
-                                    tint = Color(0xFF94A3B8),
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            },
-                            error = {
-                                Icon(
-                                    imageVector = placeholderIcon,
-                                    contentDescription = null,
-                                    tint = Color(0xFF94A3B8),
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
-                        )
-                    }
-                } else {
+                var isPhotoLoaded by remember(photoUrl) { mutableStateOf(false) }
+                var isPhotoError by remember(photoUrl) { mutableStateOf(false) }
+
+                if (!isPhotoLoaded || isPhotoError || photoUrl.isBlank()) {
                     Icon(
                         imageVector = placeholderIcon,
                         contentDescription = null,
                         tint = Color(0xFF94A3B8),
                         modifier = Modifier.size(24.dp)
+                    )
+                }
+
+                if (photoUrl.isNotBlank() && !isPhotoError) {
+                    val headerImageRequest = remember(photoUrl, context) {
+                        ImageRequest.Builder(context)
+                            .data(photoUrl)
+                            .bitmapConfig(Bitmap.Config.ARGB_8888)
+                            .allowHardware(true)
+                            .precision(Precision.INEXACT)
+                            .size(480, 640)
+                            .diskCachePolicy(CachePolicy.ENABLED)
+                            .memoryCachePolicy(CachePolicy.ENABLED)
+                            .crossfade(140)
+                            .build()
+                    }
+                    AsyncImage(
+                        model = headerImageRequest,
+                        contentDescription = displayTitle,
+                        contentScale = ContentScale.Fit,
+                        filterQuality = FilterQuality.High,
+                        onSuccess = { isPhotoLoaded = true },
+                        onError = { isPhotoError = true },
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
             }

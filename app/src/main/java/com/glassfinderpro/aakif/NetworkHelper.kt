@@ -3,6 +3,7 @@ package com.glassfinderpro.aakif
 import android.content.Context
 import okhttp3.Cache
 import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import java.io.File
 import java.security.SecureRandom
@@ -14,15 +15,30 @@ import javax.net.ssl.X509TrustManager
 
 /**
  * Provides a shared, lazy-initialized OkHttpClient singleton with:
- * - Lazy ConnectionPool & SSL context so zero work runs on cold app start
- * - 20 MB OkHttp disk Cache for fast repeat responses
+ * - Lazy ConnectionPool (16 connections) & SSL context so zero work runs on cold app start
+ * - High-concurrency Dispatchers for parallel GSMArena + Meibo + NE-Minute + Ultra HD images
+ * - 24 MB OkHttp disk Cache for fast repeat responses
  * - Tuned connect/read/write timeouts
  */
 object NetworkHelper {
-    private const val HTTP_CACHE_SIZE_BYTES = 20L * 1024L * 1024L // 20 MB
+    private const val HTTP_CACHE_SIZE_BYTES = 24L * 1024L * 1024L // 24 MB
 
     private val sharedConnectionPool by lazy {
-        ConnectionPool(5, 5, TimeUnit.MINUTES)
+        ConnectionPool(16, 5, TimeUnit.MINUTES)
+    }
+
+    private val sharedApiDispatcher by lazy {
+        Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 12
+        }
+    }
+
+    private val sharedImageDispatcher by lazy {
+        Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 16
+        }
     }
 
     private val trustAllCerts: Array<TrustManager> by lazy {
@@ -64,6 +80,7 @@ object NetworkHelper {
                     if (cacheDir.canWrite()) {
                         diskCache = Cache(cacheDir, HTTP_CACHE_SIZE_BYTES)
                         cachedResilientClient = null
+                        cachedImageClient = null
                     }
                 } catch (_: Throwable) {
                     diskCache = null
@@ -92,11 +109,13 @@ object NetworkHelper {
         return synchronized(this) {
             cachedImageClient ?: OkHttpClient.Builder()
                 .connectionPool(sharedConnectionPool)
+                .dispatcher(sharedImageDispatcher)
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(15, TimeUnit.SECONDS)
                 .writeTimeout(15, TimeUnit.SECONDS)
                 .retryOnConnectionFailure(true)
                 .apply {
+                    diskCache?.let { cache(it) }
                     try {
                         sslSocketFactory(sslSocketFactory, trustAllCerts[0] as X509TrustManager)
                         hostnameVerifier { _, _ -> true }
@@ -155,6 +174,7 @@ object NetworkHelper {
             .writeTimeout(timeoutSeconds, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .connectionPool(connectionPool ?: sharedConnectionPool)
+            .dispatcher(sharedApiDispatcher)
 
         if (cache != null) {
             builder.cache(cache)

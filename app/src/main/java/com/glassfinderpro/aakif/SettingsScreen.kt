@@ -71,8 +71,6 @@ fun SettingsScreen(
     val appLockEnabled by themePreferences.appLockEnabled.collectAsState(initial = false)
     val customAiProvider by themePreferences.customAiProvider.collectAsStateWithLifecycle(initialValue = "none")
     val customAiApiKey by themePreferences.customAiApiKey.collectAsStateWithLifecycle(initialValue = "")
-    val geminiApiKey by themePreferences.geminiApiKey.collectAsStateWithLifecycle(initialValue = "")
-    val defaultAiTabMode by themePreferences.defaultAiTabMode.collectAsStateWithLifecycle(initialValue = AiTabMode.SERVER_MERGE)
 
     var storageDisplaySize by remember { mutableStateOf("Calculating...") }
 
@@ -143,8 +141,6 @@ fun SettingsScreen(
                         highRefreshRate = uiConfig.highRefreshRate,
                         storageDisplaySize = storageDisplaySize,
                         appLockEnabled = appLockEnabled,
-                        defaultAiTabMode = defaultAiTabMode,
-                        hasGeminiKey = geminiApiKey.isNotBlank(),
                         customAiProvider = customAiProvider,
                         hasCustomAiKey = customAiApiKey.isNotBlank(),
                         onBackClick = onBackClick,
@@ -246,8 +242,6 @@ private fun SettingsHomePage(
     highRefreshRate: Boolean,
     storageDisplaySize: String,
     appLockEnabled: Boolean,
-    defaultAiTabMode: AiTabMode,
-    hasGeminiKey: Boolean,
     customAiProvider: String,
     hasCustomAiKey: Boolean,
     onBackClick: (() -> Unit)?,
@@ -258,13 +252,11 @@ private fun SettingsHomePage(
     val accentLabel = NeoAccent.fromKey(currentAccentColor).displayName
     val shareLabel = if (shareMethod == "whatsapp") "WhatsApp" else "System Sheet"
     val hzTag = if (highRefreshRate) " · 120Hz" else ""
-    val modeLabel = if (defaultAiTabMode == AiTabMode.GEMINI_REALTIME) "Gemini Real-Time" else "Server Merge"
-    val keyLabel = when {
-        hasGeminiKey -> "Gemini Key Connected"
-        hasCustomAiKey && customAiProvider == "groq" -> "Groq Key Active"
-        else -> "Gemini Key Not Set"
+    val smartSearchSubtitle = if (hasCustomAiKey && customAiProvider == "groq") {
+        "Server Merge · Groq Fallback Active"
+    } else {
+        "Free Keyless Server Merge AI"
     }
-    val smartSearchSubtitle = "$modeLabel · $keyLabel"
 
     SettingsPageScaffold(
         title = "Settings",

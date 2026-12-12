@@ -135,14 +135,10 @@ class MainActivity : ComponentActivity() {
             val pinnedIds by pinnedStorage.pinnedIds.collectAsStateWithLifecycle(initialValue = emptySet())
             val recentScans by themePreferences.scanHistory.collectAsStateWithLifecycle(initialValue = emptyList())
             val aiModelPref by themePreferences.aiModelPreference.collectAsStateWithLifecycle(initialValue = AiModelPreference.AUTO)
-            val defaultAiTabMode by themePreferences.defaultAiTabMode.collectAsStateWithLifecycle(initialValue = AiTabMode.SERVER_MERGE)
             val unifiedUiState by unifiedSearchViewModel.uiState.collectAsStateWithLifecycle()
 
             LaunchedEffect(aiModelPref) {
                 unifiedSearchViewModel.setAiModelPreference(aiModelPref)
-            }
-            LaunchedEffect(defaultAiTabMode) {
-                unifiedSearchViewModel.applyDefaultAiTabMode(defaultAiTabMode)
             }
 
             val reduceAnimations = appUiConfig.animationsDisabled
@@ -871,18 +867,6 @@ class MainActivity : ComponentActivity() {
                                                 }
                                             },
                                             onRetryAi = { unifiedSearchViewModel.retryAi() },
-                                            onSelectAiTabMode = { mode ->
-                                                unifiedSearchViewModel.selectAiTabMode(mode)
-                                            },
-                                            onVerifyAndSaveGeminiKey = { key ->
-                                                unifiedSearchViewModel.verifyAndSaveGeminiKey(key)
-                                            },
-                                            onRemoveGeminiKey = {
-                                                unifiedSearchViewModel.removeGeminiKey()
-                                                scope.launch {
-                                                    snackbarHostState.showSnackbar("Gemini API key removed")
-                                                }
-                                            },
                                             onRetryMeibo = { unifiedSearchViewModel.retryMeibo() },
                                             onRetryNEMinute = { unifiedSearchViewModel.retryNEMinute() },
                                             onSelectCatalogTab = { tab ->

@@ -1,5 +1,6 @@
 package com.glassfinderpro.aakif
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,11 +31,15 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -42,9 +47,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
+import coil.size.Precision
 import com.glassfinderpro.aakif.ui.theme.AccentEmerald
 import com.glassfinderpro.aakif.ui.theme.NeoTextStyles
 import com.glassfinderpro.aakif.ui.theme.NeoTheme
@@ -204,7 +210,7 @@ fun SearchAutocompleteDropdown(
                                 .testTag("autocomplete_item_$index"),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // 42.dp x 54.dp Real GSMArena Product Photo Thumbnail
+                            // 42.dp x 54.dp Ultra HD GSMArena Product Photo Thumbnail (zero subcomposition)
                             Box(
                                 modifier = Modifier
                                     .size(width = 42.dp, height = 54.dp)
@@ -213,40 +219,39 @@ fun SearchAutocompleteDropdown(
                                     .padding(2.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (item.imageUrl.isNotBlank()) {
-                                    SubcomposeAsyncImage(
-                                        model = ImageRequest.Builder(context)
-                                            .data(item.imageUrl)
-                                            .diskCachePolicy(CachePolicy.ENABLED)
-                                            .memoryCachePolicy(CachePolicy.ENABLED)
-                                            .crossfade(false)
-                                            .build(),
-                                        contentDescription = item.model,
-                                        contentScale = ContentScale.Fit,
-                                        modifier = Modifier.fillMaxSize(),
-                                        loading = {
-                                            Icon(
-                                                imageVector = placeholderIcon,
-                                                contentDescription = null,
-                                                tint = Color(0xFF94A3B8),
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        },
-                                        error = {
-                                            Icon(
-                                                imageVector = placeholderIcon,
-                                                contentDescription = null,
-                                                tint = Color(0xFF94A3B8),
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        }
-                                    )
-                                } else {
+                                var isLoaded by remember(item.imageUrl) { mutableStateOf(false) }
+                                var isError by remember(item.imageUrl) { mutableStateOf(false) }
+
+                                if (!isLoaded || isError || item.imageUrl.isBlank()) {
                                     Icon(
                                         imageVector = placeholderIcon,
                                         contentDescription = null,
                                         tint = Color(0xFF94A3B8),
                                         modifier = Modifier.size(20.dp)
+                                    )
+                                }
+
+                                if (item.imageUrl.isNotBlank() && !isError) {
+                                    val rowImageRequest = remember(item.imageUrl, context) {
+                                        ImageRequest.Builder(context)
+                                            .data(item.imageUrl)
+                                            .bitmapConfig(Bitmap.Config.ARGB_8888)
+                                            .allowHardware(true)
+                                            .precision(Precision.INEXACT)
+                                            .size(220, 280)
+                                            .diskCachePolicy(CachePolicy.ENABLED)
+                                            .memoryCachePolicy(CachePolicy.ENABLED)
+                                            .crossfade(false)
+                                            .build()
+                                    }
+                                    AsyncImage(
+                                        model = rowImageRequest,
+                                        contentDescription = item.model,
+                                        contentScale = ContentScale.Fit,
+                                        filterQuality = FilterQuality.High,
+                                        onSuccess = { isLoaded = true },
+                                        onError = { isError = true },
+                                        modifier = Modifier.fillMaxSize()
                                     )
                                 }
                             }

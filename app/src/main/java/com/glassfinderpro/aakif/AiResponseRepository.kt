@@ -77,22 +77,6 @@ enum class AiModelPreference(
     }
 }
 
-enum class AiTabMode(val key: String, val label: String) {
-    SERVER_MERGE("server_merge", "Server Merge"),
-    GEMINI_REALTIME("gemini_realtime", "Gemini Real-Time");
-
-    companion object {
-        fun fromKey(raw: String?): AiTabMode =
-            entries.firstOrNull { it.key.equals(raw?.trim(), ignoreCase = true) } ?: SERVER_MERGE
-    }
-}
-
-@Immutable
-data class GeminiKeyVerifyResult(
-    val isSuccess: Boolean,
-    val message: String
-)
-
 @Immutable
 data class MatchedPhoneItem(
     val modelKey: String,
@@ -127,8 +111,7 @@ data class AiCompatibilityResponse(
     val excludedCount: Int = 0,
     val activeSources: List<String> = emptyList(),
     val isExactFitOnly: Boolean = false,
-    val exactFitHint: String? = null,
-    val aiTabMode: AiTabMode = AiTabMode.SERVER_MERGE
+    val exactFitHint: String? = null
 )
 
 private enum class DisplayCutoutType(val label: String) {
@@ -175,11 +158,8 @@ class AiResponseRepository(context: Context) {
         const val AI_NAME_DISPLAY_SPEC = "Glass Finder AI • Display Spec Matcher"
         const val AI_NAME_FUZZY_MATCHER = "Glass Finder AI • Fuzzy Model Matcher"
         const val AI_NAME_EXACT_FIT = "Glass Finder AI • Exact Fit Only"
-        const val AI_NAME_GEMINI_REALTIME = "Gemini 2.5 Flash • Google Search"
         const val STAGE_EXACT_FIT_ONLY = "EXACT FIT"
 
-        private const val GEMINI_API_ENDPOINT =
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
         private const val DISPLAY_MATCH_SUFFIX = " (Display Size Match • Verify Cutout)"
 
         fun buildExactFitOnlyHint(modelName: String, spec: DeviceSpecEntity?): String {
@@ -335,7 +315,6 @@ class AiResponseRepository(context: Context) {
     private val neMinuteScraper by lazy { NEMinuteScraper(appContext) }
     private val gsmArenaRepository by lazy { GsmArenaRepository.getInstance(appContext) }
     private val responseCache = object : LruCache<String, AiCompatibilityResponse>(64) {}
-    private val geminiCache = object : LruCache<String, AiCompatibilityResponse>(48) {}
     private val displaySpecCache = object : LruCache<String, DisplaySpecProfile>(64) {}
     private val retailConsensusCache = object : LruCache<String, List<String>>(64) {}
 
@@ -353,225 +332,8 @@ class AiResponseRepository(context: Context) {
 
     fun clearCache() {
         responseCache.evictAll()
-        geminiCache.evictAll()
         displaySpecCache.evictAll()
         retailConsensusCache.evictAll()
-    }
-
-    fun clearGeminiCache() {
-        geminiCache.evictAll()
-    }
-
-    suspend fun verifyGeminiApiKey(apiKey: String): GeminiKeyVerifyResult = withContext(Dispatchers.IO) {
-        val trimmed = apiKey.trim()
-        if (trimmed.length < 20 || !trimmed.startsWith("AIza")) {
-            return@withContext GeminiKeyVerifyResult(
-                isSuccess = false,
-                message = "Enter a valid Gemini API key starting with AIza..."
-            )
-        }
-        try {
-            val client = NetworkHelper.createShortTimeoutClient(timeoutSeconds = 12L)
-            val payload = JSONObject().apply {
-                put(
-                    "contents",
-                    JSONArray().put(
-                        JSONObject().put(
-                            "parts",
-                            JSONArray().put(JSONObject().put("text", "Reply OK"))
-                        )
-                    )
-                )
-                put(
-                    "generationConfig",
-                    JSONObject().put("maxOutputTokens", 8).put("temperature", 0.0)
-                )
-            }
-            val url = "$GEMINI_API_ENDPOINT?key=${URLEncoder.encode(trimmed, "UTF-8")}"
-            val req = Request.Builder()
-                .url(url)
-                .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .header("Accept", "application/json")
-                .build()
-
-            client.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    GeminiKeyVerifyResult(
-                        isSuccess = true,
-                        message = "Connected • Gemini 2.5 Flash Ready"
-                    )
-                } else {
-                    val errBody = resp.body?.string().orEmpty()
-                    val apiMsg = try {
-                        JSONObject(errBody).optJSONObject("error")?.optString("message").orEmpty()
-                    } catch (_: Throwable) {
-                        ""
-                    }
-                    val reason = when (resp.code) {
-                        400, 401, 403 -> apiMsg.ifBlank { "Invalid or restricted API key (HTTP ${resp.code})" }
-                        429 -> "Rate limit / quota exceeded (HTTP 429)"
-                        else -> apiMsg.ifBlank { "HTTP ${resp.code} from Gemini API" }
-                    }
-                    GeminiKeyVerifyResult(isSuccess = false, message = reason)
-                }
-            }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (t: Throwable) {
-            GeminiKeyVerifyResult(
-                isSuccess = false,
-                message = "Network error: ${t.localizedMessage ?: "Check connection"}"
-            )
-        }
-    }
-
-    suspend fun fetchGeminiRealTimeResponse(
-        phoneModel: String,
-        apiKey: String,
-        bypassCache: Boolean = false,
-        existingHeroSpec: DeviceSpecEntity? = null
-    ): AiCompatibilityResponse = withContext(Dispatchers.IO) {
-        val rawInput = phoneModel.trim()
-        val trimmedKey = apiKey.trim()
-        val normalized = SmartQueryEngine.normalizeQueryForAi(rawInput)
-        val displayTarget = existingHeroSpec?.model?.takeIf { it.isNotBlank() }
-            ?: normalized.coreQuery.ifBlank { normalized.correctedQuery.ifBlank { rawInput } }
-        val gCacheKey = SmartQueryEngine.normalizeModelKeyForMatch(displayTarget)
-
-        if (!bypassCache && gCacheKey.isNotEmpty()) {
-            geminiCache.get(gCacheKey)?.let { cached ->
-                return@withContext cached.copy(fromCache = true)
-            }
-        }
-
-        val startMs = System.currentTimeMillis()
-        val heroSpec = existingHeroSpec ?: gsmArenaRepository.getDeviceSpec(displayTarget)
-        val effectiveModel = heroSpec?.model?.takeIf { it.isNotBlank() } ?: displayTarget
-
-        val prompt = buildString {
-            appendLine("You are a tempered glass compatibility expert for mobile repair shops.")
-            appendLine("Target phone: $effectiveModel")
-            appendLine("Find ALL confirmed phone models that use the EXACT same front tempered glass screen protector size & cutout.")
-            appendLine("Rules:")
-            appendLine("- Return ONLY a bullet list formatted as `- Brand Model` (one per line).")
-            appendLine("- Include regional rebrands, identical-screen siblings, and confirmed universal-fit models.")
-            appendLine("- Do NOT include explanations, warnings, or extra commentary.")
-        }
-
-        val payload = JSONObject().apply {
-            put(
-                "contents",
-                JSONArray().put(
-                    JSONObject().put(
-                        "parts",
-                        JSONArray().put(JSONObject().put("text", prompt))
-                    )
-                )
-            )
-            put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
-            put("generationConfig", JSONObject().put("temperature", 0.1).put("maxOutputTokens", 1024))
-        }
-
-        val client = NetworkHelper.createShortTimeoutClient(timeoutSeconds = 20L)
-        val url = "$GEMINI_API_ENDPOINT?key=${URLEncoder.encode(trimmedKey, "UTF-8")}"
-        val req = Request.Builder()
-            .url(url)
-            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .header("Accept", "application/json")
-            .build()
-
-        val rawModelText = client.newCall(req).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                val errMsg = try {
-                    JSONObject(body).optJSONObject("error")?.optString("message").orEmpty()
-                } catch (_: Throwable) {
-                    ""
-                }
-                throw IllegalStateException(errMsg.ifBlank { "Gemini API HTTP ${resp.code}" })
-            }
-            val root = JSONObject(body)
-            val candidates = root.optJSONArray("candidates")
-            val contentObj = candidates?.optJSONObject(0)?.optJSONObject("content")
-            val parts = contentObj?.optJSONArray("parts")
-            buildString {
-                if (parts != null) {
-                    for (i in 0 until parts.length()) {
-                        val txt = parts.optJSONObject(i)?.optString("text").orEmpty()
-                        if (txt.isNotBlank()) {
-                            if (isNotEmpty()) append('\n')
-                            append(txt)
-                        }
-                    }
-                }
-            }
-        }
-
-        val selfKeys = setOfNotNull(
-            SmartQueryEngine.normalizeModelKeyForMatch(rawInput),
-            SmartQueryEngine.normalizeModelKeyForMatch(effectiveModel),
-            SmartQueryEngine.normalizeModelKeyForMatch(SmartQueryEngine.stripBrand(effectiveModel))
-        ).filter { it.isNotEmpty() }.toSet()
-
-        val parsedModels = ArrayList<String>()
-        val seenKeys = HashSet<String>()
-        rawModelText.lines().forEach { line ->
-            val trimmedLine = line.trim()
-                .removePrefix("-")
-                .removePrefix("*")
-                .removePrefix("•")
-                .trim()
-                .replace(Regex("""^\d+[.)]\s*"""), "")
-                .trim()
-            if (trimmedLine.length < 2) return@forEach
-            splitCatalogEntry(trimmedLine).forEach { part ->
-                val cleaned = cleanCatalogModelName(part) ?: return@forEach
-                val key = SmartQueryEngine.normalizeModelKeyForMatch(cleaned)
-                if (key.length >= 2 && key !in selfKeys && seenKeys.add(key)) {
-                    parsedModels.add(cleaned)
-                }
-            }
-        }
-
-        val finalModels = parsedModels.take(80)
-        val matchedItems = buildFallbackMatchedItems(effectiveModel, finalModels, "Gemini")
-        val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-        val specSummary = heroSpec?.let { spec ->
-            val edge = if (spec.isCurved) "Curved" else "Flat"
-            val sizePart = if (spec.displayInches > 4.0) {
-                String.format(Locale.US, "%.2f\"", spec.displayInches).replace(".00\"", "\"")
-            } else {
-                ""
-            }
-            listOf(sizePart, edge, spec.formattedCutoutLabel()).filter { it.isNotBlank() }.joinToString(" • ")
-        }
-
-        val resp = AiCompatibilityResponse(
-            query = rawInput,
-            normalizedQuery = effectiveModel,
-            respondingAiName = AI_NAME_GEMINI_REALTIME,
-            respondingModelId = "gemini-2.5-flash-search",
-            matchedModels = finalModels,
-            rawText = formatBulletList(finalModels),
-            latencyMs = latency,
-            stageTag = "GEMINI REAL-TIME",
-            specSummary = specSummary,
-            wasTypoCorrected = normalized.wasTypoCorrected,
-            isFuzzyFallback = false,
-            fromCache = false,
-            heroSpec = heroSpec,
-            masterModelName = effectiveModel,
-            masterImageUrl = heroSpec?.imageUrl.orEmpty(),
-            matchedItems = matchedItems,
-            activeSources = listOf("Gemini", "Google Search"),
-            isExactFitOnly = finalModels.isEmpty(),
-            exactFitHint = if (finalModels.isEmpty()) buildExactFitOnlyHint(effectiveModel, heroSpec) else null,
-            aiTabMode = AiTabMode.GEMINI_REALTIME
-        )
-        if (gCacheKey.isNotEmpty() && finalModels.isNotEmpty()) {
-            geminiCache.put(gCacheKey, resp)
-        }
-        resp
     }
 
     private fun cacheKey(query: String, preference: AiModelPreference): String {

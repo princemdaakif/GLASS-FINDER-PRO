@@ -36,6 +36,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -61,6 +62,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
+import coil.size.Precision
 import com.glassfinderpro.aakif.ui.*
 import com.glassfinderpro.aakif.ui.theme.*
 import kotlinx.coroutines.delay
@@ -1903,10 +1905,10 @@ fun ItemImage(
         val context = LocalContext.current
         val density = LocalDensity.current
         val targetPx = remember(sizeDp, imageLoadMode, density) {
-            val rawPx = with(density) { sizeDp.roundToPx() }.coerceIn(48, 256)
+            val rawPx = with(density) { sizeDp.roundToPx() }.coerceAtLeast(64)
             when (imageLoadMode) {
-                ImageLoadMode.FAST_LIGHT -> rawPx.coerceAtMost(144)
-                ImageLoadMode.AUTO_HD -> rawPx.coerceAtMost(256)
+                ImageLoadMode.FAST_LIGHT -> rawPx.coerceIn(144, 420)
+                ImageLoadMode.AUTO_HD -> (rawPx * 2).coerceIn(240, 768)
                 ImageLoadMode.TEXT_ONLY_TURBO -> 64
             }
         }
@@ -1915,7 +1917,9 @@ fun ItemImage(
             ImageRequest.Builder(context)
                 .data(imageUrl)
                 .crossfade(false)
-                .bitmapConfig(Bitmap.Config.RGB_565)
+                .bitmapConfig(Bitmap.Config.ARGB_8888)
+                .allowHardware(true)
+                .precision(Precision.INEXACT)
                 .size(targetPx, targetPx)
                 .memoryCachePolicy(CachePolicy.ENABLED)
                 .diskCachePolicy(CachePolicy.ENABLED)
@@ -1931,6 +1935,7 @@ fun ItemImage(
                         .fillMaxSize()
                         .background(colors.secondaryCard),
                     contentScale = ContentScale.Crop,
+                    filterQuality = FilterQuality.High,
                     onError = { isError = true }
                 )
                 if (onClick != null) {

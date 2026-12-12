@@ -1,5 +1,6 @@
 package com.glassfinderpro.aakif
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -18,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -31,6 +33,7 @@ import androidx.compose.ui.window.DialogProperties
 import coil.compose.SubcomposeAsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
+import coil.size.Size
 import com.glassfinderpro.aakif.ui.NeoIconButton
 import com.glassfinderpro.aakif.ui.NeoStickerLabel
 import com.glassfinderpro.aakif.ui.theme.NeoTextStyles
@@ -56,7 +59,10 @@ fun ImageLightboxDialog(
     val imageRequest = remember(imageUrl, context) {
         ImageRequest.Builder(context)
             .data(imageUrl)
-            .crossfade(true)
+            .size(Size.ORIGINAL)
+            .bitmapConfig(Bitmap.Config.ARGB_8888)
+            .allowHardware(true)
+            .crossfade(160)
             .memoryCachePolicy(CachePolicy.ENABLED)
             .diskCachePolicy(CachePolicy.ENABLED)
             .build()
@@ -110,6 +116,7 @@ fun ImageLightboxDialog(
                     model = imageRequest,
                     contentDescription = title,
                     contentScale = ContentScale.Fit,
+                    filterQuality = FilterQuality.High,
                     loading = {
                         CircularProgressIndicator(
                             color = colors.accent,
