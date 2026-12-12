@@ -506,7 +506,7 @@ fun UnifiedSearchScreen(
                                             contentPadding = PaddingValues(14.dp)
                                         ) {
                                             Text(
-                                                text = "No match found",
+                                                text = "No exact match found",
                                                 style = NeoTextStyles.Body.copy(
                                                     fontSize = 14.sp,
                                                     fontWeight = FontWeight.Medium
@@ -557,7 +557,7 @@ fun UnifiedSearchScreen(
                                             val bullets = resp.rawText.ifBlank {
                                                 resp.matchedModels.joinToString("\n") { "- $it" }
                                             }
-                                            onCopyText(bullets.ifBlank { "No match found" })
+                                            onCopyText(bullets.ifBlank { "No exact match found" })
                                         },
                                         onWhatsApp = {
                                             performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
@@ -713,9 +713,9 @@ fun UnifiedSearchScreen(
                             uiState.meiboProducts.isEmpty() -> {
                                 item(key = "tab_meibo_empty", contentType = "empty_card") {
                                     UnifiedSectionEmptyOrErrorCard(
-                                        title = "No Meibo entry found",
+                                        title = "No exact match found",
                                         subtitle = if (uiState.activeQuery.isNotBlank()) {
-                                            "No tempered glass matched \"${uiState.activeQuery}\" in Meibo Catalog."
+                                            "No exact match found for \"${uiState.activeQuery}\" in Meibo Catalog."
                                         } else {
                                             "No items found in this Meibo category."
                                         },
@@ -798,8 +798,8 @@ fun UnifiedSearchScreen(
                             uiState.neMinuteItems.isEmpty() -> {
                                 item(key = "tab_neminute_empty", contentType = "empty_card") {
                                     UnifiedSectionEmptyOrErrorCard(
-                                        title = "No NE-Minute entry found",
-                                        subtitle = "No tempered glass matched \"${uiState.activeQuery}\" in NE-Minute Catalog.",
+                                        title = "No exact match found",
+                                        subtitle = "No exact match found for \"${uiState.activeQuery}\" in NE-Minute Catalog.",
                                         retryLabel = "Retry NE-Minute",
                                         onRetry = onRetryNEMinute,
                                         modifier = Modifier.padding(bottom = 12.dp)
@@ -1830,9 +1830,9 @@ private fun CompatibleModelLazyChipRow(
     ) {
         models.forEachIndexed { offset, modelName ->
             val idx = baseIndex + offset
-            val isSearched = BrandNormalization.isExactMatch(
-                BrandNormalization.parseIdentity(modelName),
-                BrandNormalization.parseIdentity(searchedNormalized)
+            val isSearched = ExactModelMatcher.isExactMatch(
+                candidateRaw = modelName,
+                queryRaw = searchedNormalized
             )
             Surface(
                 onClick = { onChipClick(modelName) },

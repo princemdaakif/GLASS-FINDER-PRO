@@ -159,7 +159,7 @@ fun NEMinuteScreen(
                             AirplaneModeAlertCard(onRetry = onRefresh)
                         } else if (searchQuery.trim().isNotEmpty()) {
                             EmptyStateView(
-                                message = "No screen guards found for \"$searchQuery\" on NE-Minute"
+                                message = "No exact match found"
                             )
                         } else if (inputText.trim().isEmpty()) {
                             NeoHomeReadyCard(

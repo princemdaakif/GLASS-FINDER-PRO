@@ -353,7 +353,8 @@ class WeilitelRepository {
     }
 
     /**
-     * Multi-way progressive fallback search for Meibo using SmartQueryEngine.
+     * Exact-only Meibo search using the single shared [ExactModelMatcher].
+     * Never uses contains, startsWith, regex partial match, similarity score, or nearby-model fallback.
      */
     suspend fun searchProductsSmart(
         context: Context,
@@ -374,94 +375,42 @@ class WeilitelRepository {
             )
         }
 
-        return SmartQueryEngine.resolveSearch(
-            scopeTag = "meibo_$categoryId",
-            originalQuery = trimmed,
-            bypassCache = bypassCache,
-            fetcher = { candidate ->
-                currentCoroutineContext().ensureActive()
-                val rawProducts = fetchProducts(
-                    categoryId = categoryId,
-                    keyword = candidate,
-                    pageIndex = 1,
-                    context = context,
-                    bypassCache = bypassCache
-                )
-                filterAndRankProducts(rawProducts, candidate)
-            },
-            offlineFuzzyFallback = { cleanedQuery ->
-                try {
-                    val snapshot = loadProductsSnapshotFromDisk(context)
-                    fuzzyMatchCachedProducts(snapshot, cleanedQuery)
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Exception) {
-                    emptyList()
-                }
+        val apiKeyword = ExactModelMatcher.buildApiKeyword(trimmed)
+        currentCoroutineContext().ensureActive()
+        val matchedItems = try {
+            val rawProducts = fetchProducts(
+                categoryId = categoryId,
+                keyword = apiKeyword,
+                pageIndex = 1,
+                context = context,
+                bypassCache = bypassCache
+            )
+            filterAndRankProducts(rawProducts, trimmed)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            val snapshot = loadProductsSnapshotFromDisk(context)
+            val localExact = filterAndRankProducts(snapshot, trimmed)
+            if (localExact.isNotEmpty()) {
+                localExact
+            } else {
+                throw e
             }
+        }
+
+        return SearchResolutionResult(
+            items = matchedItems,
+            originalQuery = trimmed,
+            matchedQuery = trimmed,
+            fallbackReason = null,
+            triedQueries = listOf(apiKeyword),
+            aliasSuggestions = emptyList()
         )
     }
 
     fun filterAndRankProducts(products: List<ProductItem>, query: String): List<ProductItem> {
         val q = query.trim()
         if (q.isEmpty()) return products
-
-        val qLower = q.lowercase(Locale.ROOT)
-        val qClean = SmartQueryEngine.normalizeAlphanumeric(qLower)
-        val terms = qLower.split(WHITESPACE_REGEX).filter { it.length >= 2 }
-
-        val matching = products.filter { product ->
-            val titleLower = product.title.lowercase(Locale.ROOT)
-            val titleClean = SmartQueryEngine.normalizeAlphanumeric(titleLower)
-            val titleMatches = titleLower.contains(qLower) || (qClean.isNotEmpty() && titleClean.contains(qClean))
-
-            val mobileMatches = product.mobiles.any { mob ->
-                val mobLower = mob.lowercase(Locale.ROOT)
-                val mobClean = SmartQueryEngine.normalizeAlphanumeric(mobLower)
-                mobLower.contains(qLower) || (qClean.isNotEmpty() && mobClean.contains(qClean)) ||
-                        (terms.isNotEmpty() && terms.all { mobLower.contains(it) })
-            }
-
-            val termsMatch = terms.isNotEmpty() && terms.all { term ->
-                titleLower.contains(term) || product.mobiles.any { it.lowercase(Locale.ROOT).contains(term) }
-            }
-
-            titleMatches || mobileMatches || termsMatch
-        }
-
-        return matching.sortedByDescending { product ->
-            var score = 0
-            val titleLower = product.title.lowercase(Locale.ROOT)
-            val titleClean = SmartQueryEngine.normalizeAlphanumeric(titleLower)
-
-            if (titleLower == qLower || (qClean.isNotEmpty() && titleClean == qClean)) score += 100
-            else if (titleLower.contains(qLower) || (qClean.isNotEmpty() && titleClean.contains(qClean))) score += 50
-
-            val exactMobileMatch = product.mobiles.any {
-                it.lowercase(Locale.ROOT) == qLower || (qClean.isNotEmpty() && SmartQueryEngine.normalizeAlphanumeric(it) == qClean)
-            }
-            if (exactMobileMatch) score += 80
-            else if (product.mobiles.any { it.lowercase(Locale.ROOT).contains(qLower) }) score += 40
-
-            terms.forEach { term ->
-                if (titleLower.contains(term)) score += 5
-                if (product.mobiles.any { it.lowercase(Locale.ROOT).contains(term) }) score += 5
-            }
-            score
-        }
-    }
-
-    private fun fuzzyMatchCachedProducts(snapshot: List<ProductItem>, query: String): List<ProductItem> {
-        if (snapshot.isEmpty() || query.isBlank()) return emptyList()
-        val exactish = filterAndRankProducts(snapshot, query)
-        if (exactish.isNotEmpty()) return exactish
-
-        val scored = snapshot.mapNotNull { product ->
-            val bestMobScore = product.mobiles.maxOfOrNull { SmartQueryEngine.fuzzyScore(query, it) } ?: 0.0
-            val titleScore = SmartQueryEngine.fuzzyScore(query, product.title)
-            val best = maxOf(bestMobScore, titleScore)
-            if (best >= 0.68) product to best else null
-        }
-        return scored.sortedByDescending { it.second }.map { it.first }.take(20)
+        return ExactModelMatcher.filterMeiboProducts(products, q)
     }
 }

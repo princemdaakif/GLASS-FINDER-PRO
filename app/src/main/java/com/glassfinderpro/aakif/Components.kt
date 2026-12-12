@@ -2003,30 +2003,23 @@ fun DeviceChips(
     val colors = NeoTheme.colors
     val uiConfig = NeoTheme.uiConfig
 
-    // Partition matched (starred) models at top and remaining compatible models below
+    // Partition exact matched (starred) models at top and remaining compatible models below
     val partitioned = remember(devices, searchHighlight) {
-        val q = SmartQueryEngine.normalizeAlphanumeric(searchHighlight)
-        if (q.isEmpty()) {
+        val qKey = ExactModelMatcher.parseKey(searchHighlight)
+        if (!qKey.isValid) {
             emptyList<String>() to devices
         } else {
-            val matched = ArrayList<Pair<String, Int>>()
+            val clearGroupBrand = ExactModelMatcher.inferClearSingleBrand(devices)
+            val matched = ArrayList<String>()
             val others = ArrayList<String>()
             for (dev in devices) {
-                val devClean = SmartQueryEngine.normalizeAlphanumeric(dev)
-                val rank = when {
-                    devClean == q -> 3
-                    devClean.startsWith(q) -> 2
-                    devClean.contains(q) -> 1
-                    else -> 0
-                }
-                if (rank > 0) {
-                    matched.add(dev to rank)
+                if (ExactModelMatcher.doesEntryLineMatchQuery(dev, searchHighlight, clearGroupBrand)) {
+                    matched.add(dev)
                 } else {
                     others.add(dev)
                 }
             }
-            matched.sortByDescending { it.second }
-            matched.map { it.first } to others
+            matched to others
         }
     }
 

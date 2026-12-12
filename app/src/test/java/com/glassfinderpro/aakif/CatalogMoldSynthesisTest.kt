@@ -104,9 +104,9 @@ class CatalogMoldSynthesisTest {
                 title = "NE-M-01",
                 type = "HD",
                 imageUrl = "",
-                compatibleDevices = listOf("vivo y 04", "Y04", "Poco C71"),
+                compatibleDevices = listOf("vivo y04 5G", "Y04", "Poco C71"),
                 deviceGroups = listOf(
-                    DeviceGroup(groupName = "Group 1", devices = listOf("vivo y 04", "Y04", "Poco C71"))
+                    DeviceGroup(groupName = "Group 1", devices = listOf("vivo y04 5G", "Y04", "Poco C71"))
                 )
             ),
             NEMinuteItem(

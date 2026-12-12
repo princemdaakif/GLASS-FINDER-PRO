@@ -21,21 +21,16 @@ import java.util.Locale
 
 private const val CATALOG_INDEX_TAG = "CatalogIndexRepo"
 
-internal data class IndexedModelEntry(
-    val displayLabel: String,
-    val identity: BrandNormalization.ModelIdentity
-)
-
 internal data class IndexedMeiboMold(
     val product: ProductItem,
-    val entries: List<IndexedModelEntry>
+    val entries: List<ExactModelMatcher.ParsedModel>
 )
 
 internal data class IndexedNeMinuteMold(
     val itemIndex: Int,
     val item: NEMinuteItem,
     val group: DeviceGroup,
-    val entries: List<IndexedModelEntry>
+    val entries: List<ExactModelMatcher.ParsedModel>
 )
 
 internal data class CatalogSearchOutcome(
@@ -50,20 +45,16 @@ internal data class CatalogSearchOutcome(
 )
 
 /**
- * Immutable pre-normalized index of BOTH full catalogs (Meibo + NE-Minute).
- * Constructed ONCE off the main thread on Dispatchers.Default so every user search
- * resolves in O(1) hash lookups with zero per-search string cleaning or regex scanning.
+ * Immutable pre-normalized index of BOTH full catalogs (Meibo + NE-Minute) backed
+ * strictly by [ExactModelMatcher]. Built ONCE off the main thread on [Dispatchers.Default]
+ * so every search resolves via exact key equality in O(1) with zero partial/fuzzy matching.
  */
 internal class CatalogSearchIndex private constructor(
     val meiboProducts: List<ProductItem>,
     val neMinuteItems: List<NEMinuteItem>,
     val allCleanLabels: Set<String>,
-    private val meiboByFullKey: Map<String, List<IndexedMeiboMold>>,
-    private val meiboBySubBrandKey: Map<String, List<IndexedMeiboMold>>,
-    private val meiboByStrippedKey: Map<String, List<IndexedMeiboMold>>,
-    private val neMinuteByFullKey: Map<String, List<IndexedNeMinuteMold>>,
-    private val neMinuteBySubBrandKey: Map<String, List<IndexedNeMinuteMold>>,
-    private val neMinuteByStrippedKey: Map<String, List<IndexedNeMinuteMold>>
+    private val meiboByModelKey: Map<String, List<IndexedMeiboMold>>,
+    private val neMinuteByModelKey: Map<String, List<IndexedNeMinuteMold>>
 ) {
     val isEmpty: Boolean
         get() = meiboProducts.isEmpty() && neMinuteItems.isEmpty()
@@ -74,9 +65,9 @@ internal class CatalogSearchIndex private constructor(
     }
 
     /**
-     * Searches the pre-built index in O(1) for the exact model (ignoring case, spaces,
-     * and brand prefixes while preserving variants like V80 / V80 FE / V80 Lite).
-     * Never adds, guesses, or expands models outside matched Meibo and NE-Minute molds.
+     * Exact-only catalog search using [ExactModelMatcher].
+     * A glass group is returned ONLY if at least one of its parsed keys is an exact match
+     * for the searched model key (model == model, and brand == brand when both are known).
      */
     fun search(rawQuery: String, meiboCategoryId: String = ""): CatalogSearchOutcome {
         val startNs = System.nanoTime()
@@ -99,22 +90,29 @@ internal class CatalogSearchIndex private constructor(
             )
         }
 
-        val qCleaned = CatalogModelCleaner.cleanQueryForLookup(trimmed).ifBlank { trimmed }
-        val qId = BrandNormalization.parseIdentity(qCleaned)
-        val qNoNetwork = CatalogModelCleaner.stripNetworkAndFillerOnly(qCleaned)
-        val qAltId = if (!qNoNetwork.equals(qCleaned, ignoreCase = true) && qNoNetwork.length >= 2) {
-            BrandNormalization.parseIdentity(qNoNetwork)
-        } else {
-            null
+        val queryKey = ExactModelMatcher.parseKey(trimmed)
+        if (!queryKey.isValid) {
+            return CatalogSearchOutcome(
+                query = trimmed,
+                matchedModels = emptyList(),
+                meiboProducts = emptyList(),
+                neMinuteItems = emptyList(),
+                fromMeiboCount = 0,
+                fromNeMinuteCount = 0,
+                latencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L),
+                hasCatalogData = !isEmpty
+            )
         }
 
-        val matchedMeiboMolds = findMatchingMeiboMolds(qId)
-            .ifEmpty { if (qAltId != null) findMatchingMeiboMolds(qAltId) else emptyList() }
-        val matchedNeMinuteMolds = findMatchingNeMinuteMolds(qId)
-            .ifEmpty { if (qAltId != null) findMatchingNeMinuteMolds(qAltId) else emptyList() }
+        val matchedMeiboMolds = meiboByModelKey[queryKey.model].orEmpty().filter { mold ->
+            mold.entries.any { ExactModelMatcher.isExactMatch(it.key, queryKey) }
+        }
+        val matchedNeMinuteMolds = neMinuteByModelKey[queryKey.model].orEmpty().filter { mold ->
+            mold.entries.any { ExactModelMatcher.isExactMatch(it.key, queryKey) }
+        }
 
         val mergedModels = mergeAndDeduplicateModels(
-            queryId = qId,
+            queryKey = queryKey,
             meiboMolds = matchedMeiboMolds,
             neMinuteMolds = matchedNeMinuteMolds
         )
@@ -138,32 +136,6 @@ internal class CatalogSearchIndex private constructor(
             latencyMs = elapsedMs,
             hasCatalogData = !isEmpty
         )
-    }
-
-    private fun findMatchingMeiboMolds(qId: BrandNormalization.ModelIdentity): List<IndexedMeiboMold> {
-        if (qId.fullCompact.isEmpty()) return emptyList()
-        val candidates = LinkedHashSet<IndexedMeiboMold>()
-        meiboByFullKey[qId.fullCompact]?.let(candidates::addAll)
-        meiboBySubBrandKey[qId.subBrandCompact]?.let(candidates::addAll)
-        meiboByStrippedKey[qId.strippedCompact]?.let(candidates::addAll)
-        if (candidates.isEmpty()) return emptyList()
-
-        return candidates.filter { mold ->
-            mold.entries.any { BrandNormalization.isExactMatch(qId, it.identity) }
-        }
-    }
-
-    private fun findMatchingNeMinuteMolds(qId: BrandNormalization.ModelIdentity): List<IndexedNeMinuteMold> {
-        if (qId.fullCompact.isEmpty()) return emptyList()
-        val candidates = LinkedHashSet<IndexedNeMinuteMold>()
-        neMinuteByFullKey[qId.fullCompact]?.let(candidates::addAll)
-        neMinuteBySubBrandKey[qId.subBrandCompact]?.let(candidates::addAll)
-        neMinuteByStrippedKey[qId.strippedCompact]?.let(candidates::addAll)
-        if (candidates.isEmpty()) return emptyList()
-
-        return candidates.filter { mold ->
-            mold.entries.any { BrandNormalization.isExactMatch(qId, it.identity) }
-        }
     }
 
     private fun buildMatchedNeMinuteItems(molds: List<IndexedNeMinuteMold>): List<NEMinuteItem> {
@@ -190,50 +162,32 @@ internal class CatalogSearchIndex private constructor(
             meiboProducts = emptyList(),
             neMinuteItems = emptyList(),
             allCleanLabels = emptySet(),
-            meiboByFullKey = emptyMap(),
-            meiboBySubBrandKey = emptyMap(),
-            meiboByStrippedKey = emptyMap(),
-            neMinuteByFullKey = emptyMap(),
-            neMinuteBySubBrandKey = emptyMap(),
-            neMinuteByStrippedKey = emptyMap()
+            meiboByModelKey = emptyMap(),
+            neMinuteByModelKey = emptyMap()
         )
 
         /**
-         * Builds the normalized search index ONCE off the main thread.
+         * Builds the normalized exact-key search index ONCE off the main thread.
          */
         fun build(
             meiboProducts: List<ProductItem>,
             neMinuteItems: List<NEMinuteItem>
         ): CatalogSearchIndex {
-            val mFull = HashMap<String, MutableList<IndexedMeiboMold>>(2048)
-            val mSub = HashMap<String, MutableList<IndexedMeiboMold>>(2048)
-            val mStripped = HashMap<String, MutableList<IndexedMeiboMold>>(2048)
-            val nFull = HashMap<String, MutableList<IndexedNeMinuteMold>>(4096)
-            val nSub = HashMap<String, MutableList<IndexedNeMinuteMold>>(4096)
-            val nStripped = HashMap<String, MutableList<IndexedNeMinuteMold>>(4096)
+            val mByModel = HashMap<String, MutableList<IndexedMeiboMold>>(2048)
+            val nByModel = HashMap<String, MutableList<IndexedNeMinuteMold>>(4096)
             val allLabels = LinkedHashSet<String>(4096)
 
             for (product in meiboProducts) {
-                val entries = CatalogModelCleaner.extractEntriesForCard(
-                    rawLines = product.mobiles,
-                    cardTitle = product.title
-                )
+                val entries = ExactModelMatcher.extractMeiboGroupModels(product)
                 if (entries.isEmpty()) continue
                 val mold = IndexedMeiboMold(product = product, entries = entries)
-                val addedFull = HashSet<String>()
-                val addedSub = HashSet<String>()
-                val addedStripped = HashSet<String>()
+                val addedModels = HashSet<String>()
                 for (entry in entries) {
-                    allLabels.add(entry.displayLabel)
-                    val id = entry.identity
-                    if (id.fullCompact.isNotEmpty() && addedFull.add(id.fullCompact)) {
-                        mFull.getOrPut(id.fullCompact) { ArrayList(2) }.add(mold)
+                    if (entry.displayName.isNotEmpty()) {
+                        allLabels.add(entry.displayName)
                     }
-                    if (id.subBrandCompact.isNotEmpty() && addedSub.add(id.subBrandCompact)) {
-                        mSub.getOrPut(id.subBrandCompact) { ArrayList(2) }.add(mold)
-                    }
-                    if (id.strippedCompact.length >= 2 && addedStripped.add(id.strippedCompact)) {
-                        mStripped.getOrPut(id.strippedCompact) { ArrayList(2) }.add(mold)
+                    if (entry.key.isValid && addedModels.add(entry.key.model)) {
+                        mByModel.getOrPut(entry.key.model) { ArrayList(2) }.add(mold)
                     }
                 }
             }
@@ -247,10 +201,7 @@ internal class CatalogSearchIndex private constructor(
                     emptyList()
                 }
                 for (group in groups) {
-                    val entries = CatalogModelCleaner.extractEntriesForCard(
-                        rawLines = group.devices,
-                        cardTitle = item.title
-                    )
+                    val entries = ExactModelMatcher.extractNeMinuteGroupModels(group)
                     if (entries.isEmpty()) continue
                     val mold = IndexedNeMinuteMold(
                         itemIndex = itemIndex,
@@ -258,20 +209,13 @@ internal class CatalogSearchIndex private constructor(
                         group = group,
                         entries = entries
                     )
-                    val addedFull = HashSet<String>()
-                    val addedSub = HashSet<String>()
-                    val addedStripped = HashSet<String>()
+                    val addedModels = HashSet<String>()
                     for (entry in entries) {
-                        allLabels.add(entry.displayLabel)
-                        val id = entry.identity
-                        if (id.fullCompact.isNotEmpty() && addedFull.add(id.fullCompact)) {
-                            nFull.getOrPut(id.fullCompact) { ArrayList(2) }.add(mold)
+                        if (entry.displayName.isNotEmpty()) {
+                            allLabels.add(entry.displayName)
                         }
-                        if (id.subBrandCompact.isNotEmpty() && addedSub.add(id.subBrandCompact)) {
-                            nSub.getOrPut(id.subBrandCompact) { ArrayList(2) }.add(mold)
-                        }
-                        if (id.strippedCompact.length >= 2 && addedStripped.add(id.strippedCompact)) {
-                            nStripped.getOrPut(id.strippedCompact) { ArrayList(2) }.add(mold)
+                        if (entry.key.isValid && addedModels.add(entry.key.model)) {
+                            nByModel.getOrPut(entry.key.model) { ArrayList(2) }.add(mold)
                         }
                     }
                 }
@@ -281,22 +225,17 @@ internal class CatalogSearchIndex private constructor(
                 meiboProducts = meiboProducts,
                 neMinuteItems = neMinuteItems,
                 allCleanLabels = allLabels,
-                meiboByFullKey = mFull,
-                meiboBySubBrandKey = mSub,
-                meiboByStrippedKey = mStripped,
-                neMinuteByFullKey = nFull,
-                neMinuteBySubBrandKey = nSub,
-                neMinuteByStrippedKey = nStripped
+                meiboByModelKey = mByModel,
+                neMinuteByModelKey = nByModel
             )
         }
 
         /**
-         * Merges compatible models from matched Meibo + NE-Minute molds and removes duplicates
-         * ignoring case, spaces, and brand prefixes, while keeping variants (V80, V80 FE, V80 Lite)
-         * and conflicting explicit brands (Samsung A55 vs vivo A55) strictly separate.
+         * Merges compatible models strictly from matched Meibo + NE-Minute glass groups and
+         * deduplicates by exact [ExactModelMatcher.ModelKey].
          */
         internal fun mergeAndDeduplicateModels(
-            queryId: BrandNormalization.ModelIdentity,
+            queryKey: ExactModelMatcher.ModelKey,
             meiboMolds: List<IndexedMeiboMold>,
             neMinuteMolds: List<IndexedNeMinuteMold>
         ): List<String> {
@@ -304,35 +243,31 @@ internal class CatalogSearchIndex private constructor(
 
             data class CandidateSlot(
                 val label: String,
-                val identity: BrandNormalization.ModelIdentity,
+                val key: ExactModelMatcher.ModelKey,
                 val sourcesMask: Int,
                 val count: Int,
                 val order: Int
             )
 
             var seq = 0
-            // Group by (strippedCompact -> mutable list of brand buckets) so unbranded entries collapse cleanly
-            val byStripped = LinkedHashMap<String, MutableMap<String?, CandidateSlot>>()
+            val byModel = LinkedHashMap<String, MutableMap<String?, CandidateSlot>>()
 
-            fun record(entry: IndexedModelEntry, sourceBit: Int) {
-                val id = entry.identity
-                val coreKey = id.strippedCompact.ifBlank { id.fullCompact }
-                if (coreKey.length < 2) return
-
-                val brandMap = byStripped.getOrPut(coreKey) { LinkedHashMap() }
-                val brandKey = id.brand // null if unbranded
-                val existing = brandMap[brandKey]
+            fun record(entry: ExactModelMatcher.ParsedModel, sourceBit: Int) {
+                val key = entry.key
+                if (!key.isValid) return
+                val brandMap = byModel.getOrPut(key.model) { LinkedHashMap() }
+                val existing = brandMap[key.brand]
                 if (existing == null) {
-                    brandMap[brandKey] = CandidateSlot(
-                        label = entry.displayLabel,
-                        identity = id,
+                    brandMap[key.brand] = CandidateSlot(
+                        label = entry.displayName,
+                        key = key,
                         sourcesMask = sourceBit,
                         count = 1,
                         order = seq++
                     )
                 } else {
-                    brandMap[brandKey] = existing.copy(
-                        label = choosePreferredLabel(existing.label, entry.displayLabel),
+                    brandMap[key.brand] = existing.copy(
+                        label = choosePreferredLabel(existing.label, entry.displayName),
                         sourcesMask = existing.sourcesMask or sourceBit,
                         count = existing.count + 1
                     )
@@ -350,12 +285,11 @@ internal class CatalogSearchIndex private constructor(
                 }
             }
 
-            val mergedSlots = ArrayList<CandidateSlot>(byStripped.size)
-            for (brandMap in byStripped.values) {
+            val mergedSlots = ArrayList<CandidateSlot>(byModel.size)
+            for (brandMap in byModel.values) {
                 val unbranded = brandMap[null]
                 val brandedEntries = brandMap.entries.filter { it.key != null }
                 if (unbranded != null && brandedEntries.size == 1) {
-                    // Collapse unbranded duplicate (e.g. "Y04") into its single branded form (e.g. "Vivo Y04")
                     val onlyBranded = brandedEntries.first().value
                     mergedSlots.add(
                         onlyBranded.copy(
@@ -364,12 +298,12 @@ internal class CatalogSearchIndex private constructor(
                             order = minOf(onlyBranded.order, unbranded.order)
                         )
                     )
-                } else if (unbranded != null && brandedEntries.size > 1 && queryId.brand != null) {
-                    val targetSlot = brandMap[queryId.brand]
+                } else if (unbranded != null && brandedEntries.size > 1 && queryKey.brand != null) {
+                    val targetSlot = brandMap[queryKey.brand]
                     if (targetSlot != null) {
                         for ((bKey, slot) in brandMap) {
                             if (bKey == null) continue
-                            if (bKey == queryId.brand) {
+                            if (bKey == queryKey.brand) {
                                 mergedSlots.add(
                                     slot.copy(
                                         sourcesMask = slot.sourcesMask or unbranded.sourcesMask,
@@ -398,208 +332,12 @@ internal class CatalogSearchIndex private constructor(
         }
 
         private fun choosePreferredLabel(existing: String, candidate: String): String {
-            val exHasBrand = BrandNormalization.parseIdentity(existing).brand != null
-            val candHasBrand = BrandNormalization.parseIdentity(candidate).brand != null
+            val exHasBrand = ExactModelMatcher.parseKey(existing).brand != null
+            val candHasBrand = ExactModelMatcher.parseKey(candidate).brand != null
             if (candHasBrand && !exHasBrand) return candidate
             if (exHasBrand && !candHasBrand) return existing
-
-            val exParen = existing.contains('(')
-            val candParen = candidate.contains('(')
-            if (exParen && !candParen) return candidate
-            if (!exParen && candParen) return existing
-
-            val exCompound = existing.startsWith("Vivo iQOO", ignoreCase = true) ||
-                existing.startsWith("Xiaomi Redmi", ignoreCase = true) ||
-                existing.startsWith("Xiaomi POCO", ignoreCase = true)
-            val candCompound = candidate.startsWith("Vivo iQOO", ignoreCase = true) ||
-                candidate.startsWith("Xiaomi Redmi", ignoreCase = true) ||
-                candidate.startsWith("Xiaomi POCO", ignoreCase = true)
-            if (exCompound && !candCompound) return candidate
-            if (!exCompound && candCompound) return existing
-
-            return if (candidate.length in 4 until existing.length) candidate else existing
+            return if (candidate.length in 3 until existing.length) candidate else existing
         }
-    }
-}
-
-/**
- * Cleans raw catalog model strings ONCE when building [CatalogSearchIndex].
- */
-internal object CatalogModelCleaner {
-    private val SLASH_SPLIT_REGEX = Regex(
-        """(?:\s*[,/|;\r\n、，／]+\s*|\s+\+\s+(?!$)|(?<=\w)\+(?=\s+[A-Za-z0-9]))"""
-    )
-    private val LEADING_SKU_PREFIX_REGEX = Regex("""^(?:[a-z]{1,3})-[a-z0-9\-]+\s+""", RegexOption.IGNORE_CASE)
-    private val INTERNAL_MOLD_CODE_REGEX = Regex("""^[A-Z]{1,4}(?:-[A-Z0-9]{1,8}){1,3}$""", RegexOption.IGNORE_CASE)
-    private val LEADING_FOR_NOISE_REGEX = Regex("""(?i)^(?:for|compatible\s+with|fits)\s+""")
-    private val GLASS_NOISE_REGEX = Regex(
-        """(?i)\b(one\s*minute|ne[-\s]*minute|prince\s*glass|300c|bdl|ag\s*glass|hd\s*glass|uv\s*glass|3\s*in\s*1|2\s*in\s*1|5\s*in\s*1|tempered|glass|screen|protector|guard|full\s*glue|glue|prince|hydrogel|soft|film|nano|anti[- ]?shock|original|premium|uv|5d|6d|9d|11d|21d|hd\s*clear|hd|matte|privacy|anti[- ]?glare|anti[- ]?spy|esd|super\s*d|super|og|borderless|clear|black\s*border|curved\s*glass|ceramic|0\.\d+\s*mm)\b"""
-    )
-    private val NOISY_PACKAGING_TOKEN_REGEX = Regex(
-        """(?i)^(?:cla\d*|bdl\d*|300c\d*|one\s*minute(?:\s+\d+\s*in\s*\d+)?|prince(?:\s*glass)?|ag\s*glass|hd\s*glass|uv\s*glass|privacy|matte|kit\d*|pkg\d*|lot\d*|pcs\d*|\d+\s*in\s*\d+)$"""
-    )
-    private val KNOWN_NO_DIGIT_MODELS_REGEX = Regex(
-        """(?i)\b(?:iphone\s+(?:se|xr|xs|x|air)|galaxy\s+(?:z\s+)?(?:fold|flip)|pixel\s+fold|razr(?:\s+ultra|\s+plus)?)\b"""
-    )
-    private val GLUED_MID_BRAND_REGEX = Regex(
-        """(?i)(\d+[a-z]??|pro\+|pro|ultra|plus|lite|neo|max|mini|fe|se|gt|air|turbo|5g|4g|\))(vivo|iqoo|redmi|poco|xiaomi|realme|oppo|oneplus|samsung|honor|huawei|tecno|infinix|itel|nothing|motorola|iphone|ipad)(?=\s+[a-z0-9])"""
-    )
-    private val SPACED_MID_BRAND_REGEX = Regex(
-        """(?i)\s+(?=(vivo|iqoo|redmi|poco|xiaomi|realme|oppo|oneplus|samsung|honor|huawei|tecno|infinix|itel|nothing|motorola|moto|iphone|ipad)\s+[a-z0-9])"""
-    )
-    private val COMPOUND_BRAND_PREFIX_PAIRS = setOf(
-        "samsung galaxy", "xiaomi redmi", "xiaomi poco", "nothing cmf",
-        "oppo realme", "huawei honor", "vivo iqoo", "google pixel",
-        "motorola moto", "apple iphone", "apple ipad"
-    )
-    private val NETWORK_AND_FILLER_ONLY_REGEX = Regex(
-        """(?i)\b(5g|4g|lte|nfc|tempered|glass|screen|guard|protector)\b"""
-    )
-    private val MULTI_SPACE_REGEX = Regex("""\s+""")
-
-    fun cleanQueryForLookup(rawQuery: String): String {
-        val trimmed = MULTI_SPACE_REGEX.replace(rawQuery.trim(), " ")
-        if (trimmed.isEmpty()) return ""
-        val cleaned = SmartQueryEngine.normalizeCanonicalChipLabel(trimmed)
-        return cleaned.ifBlank { trimmed }
-    }
-
-    fun stripNetworkAndFillerOnly(query: String): String {
-        val stripped = NETWORK_AND_FILLER_ONLY_REGEX.replace(query, " ")
-        return MULTI_SPACE_REGEX.replace(stripped, " ").trim()
-    }
-
-    fun extractEntriesForCard(
-        rawLines: List<String>,
-        cardTitle: String
-    ): List<IndexedModelEntry> {
-        val cleanedTitle = LEADING_SKU_PREFIX_REGEX.replace(cardTitle, "").trim()
-        val splitParts = ArrayList<String>(rawLines.size + 4)
-        for (raw in rawLines) {
-            splitCatalogEntry(raw, splitParts)
-        }
-        if (cleanedTitle.isNotBlank()) {
-            splitCatalogEntry(cleanedTitle, splitParts)
-        }
-
-        val cleanedModels = ArrayList<String>(splitParts.size)
-        val distinctBrands = HashSet<String>()
-        for (part in splitParts) {
-            val cleaned = cleanCatalogModelName(part) ?: continue
-            cleanedModels.add(cleaned)
-            BrandNormalization.parseIdentity(cleaned).brand?.let { distinctBrands.add(it) }
-        }
-
-        val titleBrand = BrandNormalization.parseIdentity(
-            SmartQueryEngine.normalizeCatalogModelLabel(cleanedTitle)
-        ).brand
-        val inferredBrand = if (distinctBrands.size <= 1) titleBrand else null
-
-        val result = ArrayList<IndexedModelEntry>(cleanedModels.size)
-        val seenKeys = HashSet<String>()
-        for (cleaned in cleanedModels) {
-            val id = BrandNormalization.parseIdentity(cleaned)
-            val labeled = if (inferredBrand != null &&
-                id.brand == null &&
-                cleaned.any(Char::isDigit) &&
-                cleaned.length <= 10 &&
-                !containsKnownBrandWord(cleaned)
-            ) {
-                val brandDisplay = inferredBrand.replaceFirstChar { it.uppercase(Locale.ROOT) }
-                SmartQueryEngine.normalizeCanonicalChipLabel("$brandDisplay $cleaned").ifBlank { cleaned }
-            } else {
-                cleaned
-            }
-            val finalId = BrandNormalization.parseIdentity(labeled)
-            val dedupKey = "${finalId.brand.orEmpty()}|${finalId.strippedCompact}"
-            if (finalId.strippedCompact.length >= 2 && seenKeys.add(dedupKey)) {
-                result.add(IndexedModelEntry(displayLabel = labeled, identity = finalId))
-            }
-        }
-        return result
-    }
-
-    private fun containsKnownBrandWord(label: String): Boolean {
-        val tokens = label.lowercase(Locale.ROOT).split(Regex("""[\s\-/+]+"""))
-        val brandWords = setOf(
-            "iqoo", "nothing", "cmf", "phone", "moto", "motorola", "mt", "redmi", "poco",
-            "xiaomi", "realme", "narzo", "oppo", "reno", "find", "oneplus", "nord",
-            "samsung", "galaxy", "honor", "huawei", "mate", "nova", "iphone", "ipad",
-            "apple", "google", "pixel", "tecno", "spark", "camon", "pova", "infinix",
-            "itel", "nokia", "hmd", "lava", "sony", "xperia", "asus", "rog", "lenovo",
-            "nubia", "zte", "meizu", "vivo"
-        )
-        return tokens.any { it in brandWords }
-    }
-
-    private fun splitCatalogEntry(raw: String, out: MutableList<String>) {
-        if (raw.isBlank()) return
-        val withGluedSplits = GLUED_MID_BRAND_REGEX.replace(raw) { match ->
-            "${match.groupValues[1]} / ${match.groupValues[2]}"
-        }
-        val baseParts = withGluedSplits.split(SLASH_SPLIT_REGEX)
-        for (part in baseParts) {
-            val trimmed = part.trim()
-            if (trimmed.length < 2) continue
-            var lastIndex = 0
-            for (match in SPACED_MID_BRAND_REGEX.findAll(trimmed)) {
-                val splitAt = match.range.first
-                if (splitAt <= lastIndex) continue
-                val beforeChunk = trimmed.substring(lastIndex, splitAt).trim()
-                val prevWord = beforeChunk.substringAfterLast(' ').lowercase(Locale.ROOT)
-                val nextBrand = match.groupValues[1].lowercase(Locale.ROOT)
-                if ("$prevWord $nextBrand" in COMPOUND_BRAND_PREFIX_PAIRS) {
-                    continue
-                }
-                if (beforeChunk.length >= 3) {
-                    out.add(beforeChunk)
-                    lastIndex = match.range.last + 1
-                }
-            }
-            val tail = trimmed.substring(lastIndex).trim()
-            if (tail.length >= 2) {
-                out.add(tail)
-            }
-        }
-    }
-
-    fun cleanCatalogModelName(raw: String): String? {
-        val rawTrimmed = raw.trim()
-        if (rawTrimmed.length < 3) return null
-        if (INTERNAL_MOLD_CODE_REGEX.matches(rawTrimmed)) return null
-        if (NOISY_PACKAGING_TOKEN_REGEX.matches(rawTrimmed)) return null
-
-        val withoutPrefix = LEADING_FOR_NOISE_REGEX.replace(
-            LEADING_SKU_PREFIX_REGEX.replace(rawTrimmed, "").trim(),
-            ""
-        ).trim()
-        if (withoutPrefix.isBlank() || INTERNAL_MOLD_CODE_REGEX.matches(withoutPrefix)) return null
-
-        val translated = SmartQueryEngine.normalizeCatalogModelLabel(withoutPrefix)
-        if (translated.isBlank()) return null
-        val noGlassNoise = GLASS_NOISE_REGEX.replace(translated, " ").trim()
-        val canonical = SmartQueryEngine.normalizeCanonicalChipLabel(noGlassNoise)
-        if (canonical.length < 3 || canonical.length > 64) return null
-        if (INTERNAL_MOLD_CODE_REGEX.matches(canonical)) return null
-        if (NOISY_PACKAGING_TOKEN_REGEX.matches(canonical)) return null
-        if (!canonical.any { it.isLetter() }) return null
-        if (!canonical.any { it.isDigit() } && !KNOWN_NO_DIGIT_MODELS_REGEX.containsMatchIn(canonical)) {
-            return null
-        }
-        val lower = canonical.lowercase(Locale.ROOT)
-        if (lower.startsWith("model code") ||
-            lower.startsWith("special glue") ||
-            lower == "general" ||
-            lower == "universal" ||
-            lower == "universal notch" ||
-            lower == "notch" ||
-            lower == "glass" ||
-            lower == "prince" ||
-            lower == "for"
-        ) {
-            return null
-        }
-        return canonical
     }
 }
 

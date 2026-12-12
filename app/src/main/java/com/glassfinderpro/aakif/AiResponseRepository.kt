@@ -87,11 +87,11 @@ class AiResponseRepository(context: Context) {
         const val AI_NAME_DUAL_CATALOG = "Meibo + NE-Minute"
         const val AI_NAME_DISPLAY_SPEC = "Meibo + NE-Minute"
         const val AI_NAME_FUZZY_MATCHER = "Meibo + NE-Minute"
-        const val AI_NAME_EXACT_FIT = "No match found"
+        const val AI_NAME_EXACT_FIT = "No exact match found"
         const val STAGE_EXACT_FIT_ONLY = "NO MATCH"
 
         fun buildExactFitOnlyHint(modelName: String, spec: DeviceSpecEntity?): String =
-            "No match found"
+            "No exact match found"
     }
 
     private val appContext = context.applicationContext
@@ -108,8 +108,8 @@ class AiResponseRepository(context: Context) {
     }
 
     private fun cacheKey(query: String): String {
-        val id = BrandNormalization.parseIdentity(CatalogModelCleaner.cleanQueryForLookup(query).ifBlank { query })
-        return "${id.brand.orEmpty()}|${id.strippedCompact}"
+        val k = ExactModelMatcher.parseKey(query)
+        return "${k.brand.orEmpty()}|${k.model}"
     }
 
     private fun formatBulletList(models: List<String>): String =
@@ -166,7 +166,8 @@ class AiResponseRepository(context: Context) {
         startMs: Long = System.currentTimeMillis(),
         existingHeroSpec: DeviceSpecEntity? = null
     ): AiCompatibilityResponse {
-        val cleanDisplay = CatalogModelCleaner.cleanQueryForLookup(rawInput).ifBlank { rawInput }
+        val cleanDisplay = rawInput.trim()
+        val queryKey = ExactModelMatcher.parseKey(cleanDisplay)
         val matched = outcome.matchedModels
         val sources = buildList {
             if (outcome.fromMeiboCount > 0) add("Meibo")
@@ -180,16 +181,13 @@ class AiResponseRepository(context: Context) {
         }
         val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(outcome.latencyMs.coerceAtLeast(1L))
         val items = matched.map { modelName ->
-            val id = BrandNormalization.parseIdentity(modelName)
+            val k = ExactModelMatcher.parseKey(modelName)
             MatchedPhoneItem(
-                modelKey = id.fullCompact.ifBlank { modelName.lowercase(Locale.ROOT) },
+                modelKey = "${k.brand.orEmpty()}|${k.model}",
                 model = modelName,
-                brand = BrandNormalization.formatBrandDisplay(id),
+                brand = ExactModelMatcher.formatBrandDisplay(k.brand),
                 sourceTag = sourceSubtitle,
-                isSearched = BrandNormalization.isExactMatch(
-                    BrandNormalization.parseIdentity(cleanDisplay),
-                    id
-                )
+                isSearched = ExactModelMatcher.isExactMatch(k, queryKey)
             )
         }
 
@@ -211,7 +209,7 @@ class AiResponseRepository(context: Context) {
             matchedItems = items,
             activeSources = sources,
             isExactFitOnly = matched.isEmpty(),
-            exactFitHint = if (matched.isEmpty()) "No match found" else null
+            exactFitHint = if (matched.isEmpty()) "No exact match found" else null
         )
     }
 }

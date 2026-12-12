@@ -120,11 +120,10 @@ class AiResponseViewModel(application: Application) : AndroidViewModel(applicati
                 throw ce
             } catch (e: Exception) {
                 Log.e(AI_VM_TAG, "Unexpected catalog compatibility lookup error for '$q'", e)
-                val cleanModel = CatalogModelCleaner.cleanQueryForLookup(q).ifBlank { q }
                 _uiState.value = AiResponseUiState.Success(
                     AiCompatibilityResponse(
                         query = q,
-                        normalizedQuery = cleanModel,
+                        normalizedQuery = q,
                         respondingAiName = "Meibo + NE-Minute",
                         respondingModelId = "meibo-neminute-index",
                         matchedModels = emptyList(),
@@ -134,9 +133,9 @@ class AiResponseViewModel(application: Application) : AndroidViewModel(applicati
                         wasTypoCorrected = false,
                         isFuzzyFallback = false,
                         fromCache = false,
-                        masterModelName = cleanModel,
+                        masterModelName = q,
                         isExactFitOnly = true,
-                        exactFitHint = "No match found"
+                        exactFitHint = "No exact match found"
                     )
                 )
             }
