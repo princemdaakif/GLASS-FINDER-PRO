@@ -795,12 +795,12 @@ class MainActivity : ComponentActivity() {
                                         )
 
                                         AnimatedVisibility(
-                                            visible = unifiedUiState.showAutocompleteDropdown && searchInputText.trim().length >= 2,
+                                            visible = unifiedUiState.showAutocompleteDropdown &&
+                                                (unifiedUiState.autocompleteSuggestions.isNotEmpty() || unifiedUiState.isLiveAutocompleteLoading),
                                             enter = fadeIn(tween(140)) + expandVertically(tween(160)),
                                             exit = fadeOut(tween(100)) + shrinkVertically(tween(120))
                                         ) {
                                             SearchAutocompleteDropdown(
-                                                query = searchInputText,
                                                 suggestions = unifiedUiState.autocompleteSuggestions,
                                                 selectedFilter = unifiedUiState.autocompleteDeviceFilter,
                                                 onFilterChange = { filter ->
@@ -810,10 +810,6 @@ class MainActivity : ComponentActivity() {
                                                 onSelect = { selectedItem ->
                                                     didYouMeanSuggestions = emptyList()
                                                     handleAutocompleteSelected(selectedItem)
-                                                },
-                                                onSearchDirect = { directQuery ->
-                                                    didYouMeanSuggestions = emptyList()
-                                                    executeUnifiedSearch(directQuery)
                                                 },
                                                 onDismiss = {
                                                     unifiedSearchViewModel.dismissAutocomplete()

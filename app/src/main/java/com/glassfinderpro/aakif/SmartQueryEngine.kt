@@ -130,9 +130,6 @@ object SmartQueryEngine {
 
     private val CHINESE_GLASS_TERM_RULES: List<Pair<Regex, String>> = listOf(
         Regex("""[(（\[]?\s*0\.\d+\s*(?:mm)?\s*玻璃\s*[)）\]]?""", RegexOption.IGNORE_CASE) to " ",
-        Regex("""[(（\[]?\s*开槽通用款\s*[)）\]]?""") to " (Universal Notch) ",
-        Regex("""[(（\[]?\s*通用款\s*[)）\]]?""") to " (Universal) ",
-        Regex("""[(（\[]?\s*开槽\s*[)）\]]?""") to " (Notch) ",
         Regex("""[(（\[]?\s*曲屏\s*[)）\]]?""") to " (Curved) ",
         Regex("""[(（\[]?\s*直屏\s*[)）\]]?""") to " (Flat) ",
         Regex("""[(（\[]?\s*全胶\s*[)）\]]?""") to " (Full Glue) ",
@@ -147,16 +144,13 @@ object SmartQueryEngine {
     private val CJK_RESIDUE_REGEX = Regex("""[\u4E00-\u9FFF\u3400-\u4DBF\u3000-\u303F]+""")
     private val OCR_1ITE_REGEX = Regex("""(?i)(\d)[1Il|]ite\b""")
     private val OCR_MERGED_TIER_AFTER_DIGIT_REGEX = Regex(
-        """(?i)(\d)(lite|pro\s*max|pro\+|pro\s*plus|pro|ultra|plus|smart|play|neo|mini|max|air|prime|turbo|edge|note|core|active|fe|se)\b"""
+        """(?i)(\d)(lite|pro\s*max|pro\+|pro\s*plus|pro|ultra|plus|smart|play|neo|mini|max|air|prime|turbo|edge|note)\b"""
     )
     private val BRAND_MERGED_MODEL_REGEX = Regex(
         """(?i)\b(HONOR|XIAOMI|REDMI|HUAWEI|ONEPLUS|REALME|SAMSUNG|IPHONE|MEIZU|NUBIA|MOTOROLA|NOKIA|ZTE|LENOVO|OPPO|VIVO|POCO|TECNO|INFINIX|IQOO|ITEL)(\d|[A-Z]\d)"""
     )
     private val PAREN_SPEC_TAG_REGEX = Regex(
         """(?i)\s*\((?:curved|flat|full\s*glue|clear|privacy|glass|0\.\d+\s*mm?|uv|hd|matte|china|global|india|indian|intl|international|cn|in|eu|us|4g|5g|lte|nfc|dual\s*sim|display\s*size\s*match[^)]*)\)\s*"""
-    )
-    private val PAREN_NOTCH_KEY_STRIP_REGEX = Regex(
-        """(?i)\s*\((?:universal\s+notch|universal|notch)\)\s*"""
     )
     private val EMPTY_PARENS_REGEX = Regex("""\(\s*\)""")
     private val UPPERCASE_MODEL_CODE_TOKEN_REGEX = Regex("""(?i)^[a-z]\d+[a-z]{0,2}$|^\d+[a-z]{1,2}$""")
@@ -168,7 +162,6 @@ object SmartQueryEngine {
         Regex("""(?i)\bnothing\s+cmf\b""") to "CMF",
         Regex("""(?i)\boppo\s+realme\b""") to "Realme",
         Regex("""(?i)\bhuawei\s+honor\b""") to "Honor",
-        Regex("""(?i)\brm\s+([a-z]?\d+[a-z]?)\b""") to "Redmi $1",
         Regex("""(?i)\b(?:vivo|oppo|realme|xiaomi|redmi|samsung|honor)\s+(iqoo|nothing|cmf|poco|redmi|realme|oppo|oneplus|samsung|honor|moto|motorola|tecno|infinix|itel|pixel|iphone|ipad)\b""") to "$1",
         Regex("""(?i)\b(?:vivo|oppo|realme|xiaomi|redmi|samsung|honor)\s+phone\s+(\d+[a-z]?(?:\s+(?:pro|plus|lite|mini))?)\b""") to "Nothing Phone $1",
         Regex("""(?i)\b(?:vivo|oppo|realme|xiaomi|redmi|samsung|honor)\s+mt\s+([a-z]?\d+[a-z]?)\b""") to "Motorola $1",
@@ -184,10 +177,9 @@ object SmartQueryEngine {
     private val VARIANT_WORD_SET = setOf(
         "pro", "ultra", "plus", "lite", "play", "neo", "mini", "max",
         "fe", "se", "turbo", "air", "prime", "power", "smart", "edge",
-        "fusion", "go", "youth", "elite", "gt", "ce", "core", "active",
-        "fan", "fold", "flip", "s", "x", "e", "c", "i", "r", "a", "t", "v", "k"
+        "fusion", "go", "youth", "elite", "gt", "ce", "s", "x", "e", "c", "i", "r"
     )
-    private val SERIES_TOKEN_WITH_LETTER_VARIANT_REGEX = Regex("""^([a-z]*\d+)([a-z])$""")
+    private val SERIES_TOKEN_WITH_LETTER_VARIANT_REGEX = Regex("""^([a-z]*\d+)([xseciar])$""")
 
     // Tier/Screen Conflict Guard regexes
     private val FLAT_BUDGET_TIER_REGEX = Regex(
@@ -413,8 +405,7 @@ object SmartQueryEngine {
     fun normalizeModelKeyForMatch(raw: String): String {
         if (raw.isBlank()) return ""
         val canonical = normalizeCanonicalChipLabel(raw)
-        val noNotchTag = PAREN_NOTCH_KEY_STRIP_REGEX.replace(canonical, " ").trim().ifEmpty { canonical }
-        val noFillers = stripFillerWords(noNotchTag).ifEmpty { noNotchTag }
+        val noFillers = stripFillerWords(canonical).ifEmpty { canonical }
         val noSuffix = stripNetworkAndEditionSuffixes(noFillers).ifEmpty { noFillers }
         return normalizeAlphanumeric(noSuffix)
     }
@@ -486,93 +477,12 @@ object SmartQueryEngine {
     }
 
     /**
-     * Returns all strict brand-equivalent normalized keys for an exact model (NEVER adds suffix
-     * variants): e.g. "Samsung M01" and "Samsung Galaxy M01" both emit
-     * {"samsungm01", "samsunggalaxym01", "galaxym01"}, while "Samsung M01s" emits
-     * {"samsungm01s", "samsunggalaxym01s", "galaxym01s"} — zero overlap.
-     */
-    fun equivalentModelKeys(raw: String): Set<String> {
-        val canonical = normalizeCanonicalChipLabel(raw)
-        if (canonical.isBlank()) return emptySet()
-        val keys = LinkedHashSet<String>(4)
-        val primary = normalizeModelKeyForMatch(canonical)
-        if (primary.isNotEmpty()) keys.add(primary)
-
-        val lower = canonical.lowercase(Locale.ROOT)
-        when {
-            lower.startsWith("samsung galaxy ") -> {
-                val rest = lower.removePrefix("samsung galaxy ").trim()
-                if (rest.isNotEmpty()) {
-                    keys.add(normalizeModelKeyForMatch("samsung $rest"))
-                    keys.add(normalizeModelKeyForMatch("galaxy $rest"))
-                }
-            }
-            lower.startsWith("samsung ") -> {
-                val rest = lower.removePrefix("samsung ").trim()
-                if (rest.isNotEmpty() && !rest.startsWith("galaxy ")) {
-                    keys.add(normalizeModelKeyForMatch("samsung galaxy $rest"))
-                    keys.add(normalizeModelKeyForMatch("galaxy $rest"))
-                }
-            }
-            lower.startsWith("galaxy ") -> {
-                val rest = lower.removePrefix("galaxy ").trim()
-                if (rest.isNotEmpty()) {
-                    keys.add(normalizeModelKeyForMatch("samsung galaxy $rest"))
-                    keys.add(normalizeModelKeyForMatch("samsung $rest"))
-                }
-            }
-            lower.startsWith("motorola moto ") -> {
-                val rest = lower.removePrefix("motorola moto ").trim()
-                if (rest.isNotEmpty()) {
-                    keys.add(normalizeModelKeyForMatch("motorola $rest"))
-                    keys.add(normalizeModelKeyForMatch("moto $rest"))
-                }
-            }
-            lower.startsWith("motorola ") -> {
-                val rest = lower.removePrefix("motorola ").trim()
-                if (rest.isNotEmpty()) {
-                    keys.add(normalizeModelKeyForMatch("moto $rest"))
-                    keys.add(normalizeModelKeyForMatch("motorola moto $rest"))
-                }
-            }
-            lower.startsWith("moto ") -> {
-                val rest = lower.removePrefix("moto ").trim()
-                if (rest.isNotEmpty()) {
-                    keys.add(normalizeModelKeyForMatch("motorola $rest"))
-                    keys.add(normalizeModelKeyForMatch("motorola moto $rest"))
-                }
-            }
-            lower.startsWith("apple ") -> {
-                val rest = lower.removePrefix("apple ").trim()
-                if (rest.isNotEmpty()) keys.add(normalizeModelKeyForMatch(rest))
-            }
-            lower.startsWith("google ") -> {
-                val rest = lower.removePrefix("google ").trim()
-                if (rest.isNotEmpty()) keys.add(normalizeModelKeyForMatch(rest))
-            }
-        }
-        return keys
-    }
-
-    /**
-     * Strict whole-model normalized token equality (zero substring/prefix leakage):
-     * "Samsung M01" == "Samsung Galaxy M01", but "Samsung M01" != "Samsung M01s" and "T5" != "T5x".
-     */
-    fun areExactSameModel(modelA: String, modelB: String): Boolean {
-        val keysA = equivalentModelKeys(modelA)
-        val keysB = equivalentModelKeys(modelB)
-        if (keysA.isEmpty() || keysB.isEmpty()) return false
-        return keysA.any { it in keysB }
-    }
-
-    /**
-     * Strict Suffix & Variant Isolation (`M01` vs `M01s` vs `M01 Core`, `T5` vs `T5 Pro` vs `T5x`,
-     * `A10` vs `A10s`, `Note 13` vs `Note 13 Pro`):
-     * Returns true when two models share the same series base within the same brand family
-     * (or brandless) yet belong to DIFFERENT variants.
+     * Strict Suffix & Variant Isolation (`T5` vs `T5 Pro` vs `T5x` vs `T5e` vs `T5 Lite` vs `T5 Ultra`):
+     * Returns true when two models share the same series base (e.g. `t5`, `z11`, `note14`, `x200`)
+     * within the same brand family (or brandless) yet belong to DIFFERENT variants (`base` vs `pro`
+     * vs `pro_plus` vs `x` vs `e` vs `lite` vs `play` vs `neo` vs `ultra` vs `mini` vs `s`).
      */
     fun hasSeriesVariantConflict(searchedModel: String, candidateModel: String): Boolean {
-        if (areExactSameModel(searchedModel, candidateModel)) return false
         val sigA = extractSeriesSignature(searchedModel) ?: return false
         val sigB = extractSeriesSignature(candidateModel) ?: return false
         if (sigA.seriesBase != sigB.seriesBase) return false
@@ -586,9 +496,8 @@ object SmartQueryEngine {
     }
 
     /**
-     * Word-boundary model matcher for web retail snippets so `"Samsung M01"` matches
-     * `"Samsung Galaxy M01"` but NEVER matches `"Samsung M01s"` or `"Samsung M01 Core"`,
-     * and `"Vivo T5"` NEVER matches `"Vivo T5 Pro"` or `"Vivo T5x"`.
+     * Word-boundary model matcher for web retail snippets so `"Vivo T5"` never matches
+     * `"Vivo T5 Pro"` or `"Vivo T5x"`, and `"Vivo T5 Pro"` never matches `"Vivo T5 Pro+"`.
      */
     fun containsExactModelWordBoundary(text: String, model: String): Boolean {
         val canonical = normalizeCanonicalChipLabel(model)
@@ -602,21 +511,12 @@ object SmartQueryEngine {
                 .filter { it.isNotBlank() }
             if (tokens.isEmpty()) return false
             val body = tokens.joinToString("""[\s\-]*""") { Regex.escape(it) }
-            val trailingGuard = """(?![a-z0-9+])(?!\s*(?:pro\s*max|pro\+|pro\s*plus|pro\b|ultra\b|plus\b|lite\b|play\b|neo\b|mini\b|max\b|fe\b|se\b|core\b|active\b|turbo\b|edge\b|air\b|prime\b|smart\b|fold\b|flip\b|s\b|x\b|e\b|c\b))"""
+            val trailingGuard = """(?![a-z0-9+])(?!\s*(?:pro\s*max|pro\+|pro\s*plus|pro\b|ultra\b|plus\b|lite\b|play\b|neo\b|mini\b|max\b|fe\b|se\b|turbo\b|edge\b|air\b|prime\b|smart\b))"""
             val regex = Regex("""(?i)(?<![a-z0-9])$body$trailingGuard""")
             return regex.containsMatchIn(cleanText)
         }
 
         if (matchesExactPhrase(canonical)) return true
-
-        val lower = canonical.lowercase(Locale.ROOT)
-        if (lower.startsWith("samsung ") && !lower.startsWith("samsung galaxy ")) {
-            val withGalaxy = "Samsung Galaxy " + canonical.substring("samsung ".length).trim()
-            if (matchesExactPhrase(withGalaxy)) return true
-        } else if (lower.startsWith("samsung galaxy ")) {
-            val withoutGalaxy = "Samsung " + canonical.substring("samsung galaxy ".length).trim()
-            if (matchesExactPhrase(withoutGalaxy)) return true
-        }
 
         val noBrand = dropLeadingBrand(canonical)
         val firstWord = canonical.substringBefore(' ').lowercase(Locale.ROOT)
@@ -628,92 +528,11 @@ object SmartQueryEngine {
         return false
     }
 
-    fun brandFamilyGroup(brandToken: String?): String? {
-        return when (brandToken?.trim()?.lowercase(Locale.ROOT)) {
-            "redmi", "xiaomi", "mi", "poco", "rm" -> "xiaomi_group"
-            "vivo", "iqoo" -> "vivo_group"
-            "oppo", "realme", "oneplus" -> "oppo_group"
-            "tecno", "infinix", "itel" -> "transsion_group"
-            "huawei", "honor" -> "huawei_group"
-            "samsung", "galaxy" -> "samsung_group"
-            "motorola", "moto", "mt" -> "motorola_group"
-            "nothing", "cmf" -> "nothing_group"
-            "apple", "iphone", "ipad" -> "apple_group"
-            "google", "pixel" -> "google_group"
-            null, "" -> null
-            else -> brandToken.trim().lowercase(Locale.ROOT)
-        }
-    }
-
-    fun extractBrandTokenOrNull(model: String): String? {
-        val canonical = normalizeCanonicalChipLabel(model)
-        if (canonical.isBlank()) return null
-        val first = canonical.substringBefore(' ').lowercase(Locale.ROOT)
-        return when (first) {
-            in BRAND_SINGLE_TOKENS, "rm", "mt" -> first
-            else -> null
-        }
-    }
-
-    /**
-     * Strict Factory-Mold Entry Match against BOTH full normalized query (e.g. "REDMI NOTE 5"),
-     * brand-stripped canonical query ("NOTE 5"), and GSMArena "Known as" aliases:
-     * - "NOTE 5" matches "NOTE 5" or "NOTE 5 AI DUAL CAMERA" (exact whole-model boundary).
-     * - Still blocks "NOTE 50", "NOTE 15", "NOTE 5 PRO", "M01s", "T5x" from falsely claiming ownership.
-     */
-    fun matchesWholeModelOrStrippedForMold(
-        entryText: String,
-        fullModel: String,
-        aliases: List<String> = emptyList(),
-        cardMentionsCompatibleBrand: Boolean = false
-    ): Boolean {
-        val cleanEntry = normalizeCanonicalChipLabel(entryText)
-        if (cleanEntry.isBlank()) return false
-
-        // 1. Exact full-model or GSMArena alias match
-        if (areExactSameModel(fullModel, cleanEntry)) return true
-        if (aliases.any { areExactSameModel(it, cleanEntry) }) return true
-
-        // 2. Check brand-stripped exact whole-model match (e.g. "Note 5" for "Redmi Note 5")
-        val fullClean = normalizeCanonicalChipLabel(fullModel)
-        val stripped = dropLeadingBrand(fullClean).trim()
-        if (stripped.length < 2 || !stripped.any(Char::isDigit)) return false
-
-        val fullFamily = brandFamilyGroup(extractBrandTokenOrNull(fullClean))
-        val entryBrand = extractBrandTokenOrNull(cleanEntry)
-        val entryFamily = brandFamilyGroup(entryBrand)
-
-        // Block conflicting explicit brands (e.g. Samsung Galaxy Note 5 must NOT match Redmi Note 5)
-        if (entryFamily != null && fullFamily != null && entryFamily != fullFamily) {
-            return false
-        }
-
-        // If entry itself carries a compatible brand prefix (or card context mentions compatible brand,
-        // or the entry is brandless like "NOTE 5" / "NOTE 5 AI DUAL CAMERA"), test whole stripped model!
-        val candidateWithoutBrand = dropLeadingBrand(cleanEntry).trim()
-        if (entryFamily == null || entryFamily == fullFamily || cardMentionsCompatibleBrand) {
-            if (areExactSameModel(stripped, candidateWithoutBrand)) return true
-
-            val strippedTokens = stripped.lowercase(Locale.ROOT)
-                .split(MULTI_SPACE_REGEX)
-                .filter { it.isNotBlank() }
-            if (strippedTokens.isNotEmpty()) {
-                val body = strippedTokens.joinToString("""[\s\-]*""") { Regex.escape(it) }
-                val trailingGuard =
-                    """(?![a-z0-9+])(?!\s*(?:pro\s*max|pro\+|pro\s*plus|pro\b|ultra\b|plus\b|lite\b|play\b|neo\b|mini\b|max\b|fe\b|se\b|core\b|active\b|turbo\b|edge\b|air\b|prime\b|smart\b|fold\b|flip\b|s\b|x\b|e\b|c\b|r\b|i\b))"""
-                val regex = Regex("""(?i)(?<![a-z0-9])$body$trailingGuard""")
-                if (regex.containsMatchIn(cleanEntry)) return true
-            }
-        }
-        return false
-    }
-
     /**
      * Tier/Screen Conflict Guard:
-     * Prevents pairing a flat/budget model (Lite, Play, Smart, Core, C, A, E) with a curved flagship
-     * (Pro, Pro+, Ultra, Edge, Curved) AND strictly isolates same-series variants (`M01` vs `M01s`,
-     * `T5` vs `T5 Pro` vs `T5x`, `A10` vs `A10s`, `Note 13` vs `Note 13 Pro`) unless explicitly
-     * verified together in a factory mold or rebrand.
+     * Prevents pairing a flat/budget model (Lite, Play, Smart, C, A, E) with a curved flagship
+     * (Pro, Pro+, Ultra, Edge, Curved) AND strictly isolates same-series variants (`T5` vs `T5 Pro`
+     * vs `T5x` vs `T5e` vs `T5 Lite`) unless explicitly verified together in a factory mold or rebrand.
      */
     fun hasTierOrScreenConflict(searchedModel: String, candidateModel: String): Boolean {
         val searchedClean = normalizeCatalogModelLabel(searchedModel)
@@ -740,13 +559,12 @@ object SmartQueryEngine {
      * Returns true if two models are explicitly listed together in the verified model_aliases.json database.
      */
     fun areVerifiedTwins(modelA: String, modelB: String): Boolean {
-        if (areExactSameModel(modelA, modelB)) return true
-        val keysB = equivalentModelKeys(modelB)
-        if (keysB.isEmpty()) return false
+        val keyA = normalizeModelKeyForMatch(modelA)
+        val keyB = normalizeModelKeyForMatch(modelB)
+        if (keyA.isEmpty() || keyB.isEmpty()) return false
+        if (keyA == keyB) return true
         val twins = getAliasGroupModels(modelA, limit = 24)
-        return twins.any { twin ->
-            equivalentModelKeys(twin).any { it in keysB }
-        }
+        return twins.any { normalizeModelKeyForMatch(it) == keyB }
     }
 
     /**
@@ -1007,23 +825,18 @@ object SmartQueryEngine {
             }
         }
 
-        // Pass 2: Strict brand-prefix match ONLY when user omitted brand (e.g. "Spark 5 Pro" -> "Tecno Spark 5 Pro").
-        // Never allow arbitrary substring/suffix leakage (e.g. M01 != M01s).
-        if (matchedRaw.isEmpty() && noBrandAlpha.length >= 4 && normalized.equals(noBrand, ignoreCase = true)) {
-            val allowedKeys = HashSet<String>(BRAND_PREFIXES.size + 1).apply {
-                add(noBrandAlpha)
-                BRAND_PREFIXES.forEach { brand ->
-                    add(normalizeAlphanumeric(brand) + noBrandAlpha)
-                }
-            }
-            for (allowedKey in allowedKeys) {
-                dynamicAliasMap[allowedKey]?.forEach { alias ->
-                    val aliasKey = normalizeAlphanumeric(alias)
-                    if (aliasKey.isNotEmpty() && !matchedRaw.containsKey(aliasKey)) {
-                        matchedRaw[aliasKey] = formatDisplayModel(alias)
+        // Pass 2: Suffix match when user omitted brand (e.g. "Spark 5 Pro" -> "Tecno Spark 5 Pro")
+        if (matchedRaw.isEmpty() && noBrandAlpha.length >= 4) {
+            for ((mapKey, aliases) in dynamicAliasMap) {
+                if (mapKey == noBrandAlpha || mapKey.endsWith(noBrandAlpha)) {
+                    aliases.forEach { alias ->
+                        val aliasKey = normalizeAlphanumeric(alias)
+                        if (aliasKey.isNotEmpty() && !matchedRaw.containsKey(aliasKey)) {
+                            matchedRaw[aliasKey] = formatDisplayModel(alias)
+                        }
                     }
+                    if (matchedRaw.size >= limit) break
                 }
-                if (matchedRaw.size >= limit) break
             }
         }
 
@@ -1031,7 +844,9 @@ object SmartQueryEngine {
         val deduped = ArrayList<String>(matchedRaw.size)
         val seenCore = HashSet<String>()
         for (model in matchedRaw.values) {
-            if (areExactSameModel(stripped, model)) continue
+            val alpha = normalizeAlphanumeric(model)
+            // Skip duplicate copy of the exact searched model (displayed in the ★ top pill)
+            if (alpha == queryAlpha) continue
             val canonicalCore = normalizeAlphanumeric(
                 model.lowercase(Locale.ROOT)
                     .removePrefix("samsung ")
@@ -1053,40 +868,78 @@ object SmartQueryEngine {
      */
     fun getAliasSuggestions(rawQuery: String): List<String> = getAliasGroupModels(rawQuery, limit = 6)
 
-    fun formatDisplayModel(raw: String): String {
-        return MULTI_SPACE_REGEX.replace(raw.trim(), " ").split(" ").joinToString(" ") { rawWord ->
-            val openMatch = Regex("""^([(\[]+)(.*)$""").matchEntire(rawWord)
-            val prefix = openMatch?.groupValues?.get(1).orEmpty()
-            val afterOpen = openMatch?.groupValues?.get(2) ?: rawWord
-            val closeMatch = Regex("""^(.*?)([)\]]+)$""").matchEntire(afterOpen)
-            val core = closeMatch?.groupValues?.get(1) ?: afterOpen
-            val suffix = closeMatch?.groupValues?.get(2).orEmpty()
-            if (core.isEmpty()) {
-                rawWord
+    /**
+     * Stage 4 — Local Fuzzy Model Matcher across all 160+ alias groups, ModelCodeMapper, and cached catalog items.
+     */
+    fun findFuzzyLocalModels(
+        rawQuery: String,
+        extraCatalogModels: Collection<String> = emptyList(),
+        limit: Int = 8
+    ): List<String> {
+        val norm = normalizeQueryForAi(rawQuery)
+        val target = norm.coreQuery.ifBlank { norm.correctedQuery }
+        if (target.length < 2) return emptyList()
+
+        val targetLower = target.lowercase(Locale.ROOT)
+        val targetTokens = targetLower.split(MULTI_SPACE_REGEX).filter { it.length >= 2 }
+        val pool = LinkedHashSet<String>()
+        pool.addAll(getKnownAliasModelsSnapshot())
+        pool.addAll(ModelCodeMapper.getKnownMarketingNamesSnapshot())
+        pool.addAll(extraCatalogModels)
+
+        val scored = ArrayList<Pair<String, Double>>()
+        for (candidate in pool) {
+            val cleanCand = normalizeCatalogModelLabel(candidate)
+            if (cleanCand.length < 3) continue
+            if (hasTierOrScreenConflict(target, cleanCand) && !areVerifiedTwins(target, cleanCand)) {
+                continue
+            }
+            val baseScore = fuzzyScore(target, cleanCand)
+            val candLower = cleanCand.lowercase(Locale.ROOT)
+            val tokenOverlap = if (targetTokens.isNotEmpty()) {
+                targetTokens.count { tok -> candLower.contains(tok) }.toDouble() / targetTokens.size
             } else {
-                val variantMatch = MODEL_CODE_TRAILING_VARIANT_REGEX.matchEntire(core)
-                val formattedCore = when {
-                    core.equals("iqoo", ignoreCase = true) -> "iQOO"
-                    core.equals("iphone", ignoreCase = true) -> "iPhone"
-                    core.equals("ipad", ignoreCase = true) -> "iPad"
-                    core.equals("oneplus", ignoreCase = true) -> "OnePlus"
-                    core.equals("cmf", ignoreCase = true) -> "CMF"
-                    core.equals("poco", ignoreCase = true) -> "POCO"
-                    core.equals("oppo", ignoreCase = true) -> "OPPO"
-                    core.equals("hmd", ignoreCase = true) -> "HMD"
-                    core.equals("zte", ignoreCase = true) -> "ZTE"
-                    core.equals("ai", ignoreCase = true) -> "AI"
-                    core.lowercase(Locale.ROOT) in setOf("fe", "se", "gt", "ce", "xr", "xs", "xl", "nfc", "lte", "5g", "4g") ->
-                        core.uppercase(Locale.ROOT)
-                    variantMatch != null -> {
-                        val p = variantMatch.groupValues[1].uppercase(Locale.ROOT)
-                        val t = variantMatch.groupValues[2].lowercase(Locale.ROOT)
-                        "$p$t"
-                    }
-                    UPPERCASE_MODEL_CODE_TOKEN_REGEX.matches(core) -> core.uppercase(Locale.ROOT)
-                    else -> core.lowercase(Locale.ROOT).replaceFirstChar { it.titlecase(Locale.ROOT) }
+                0.0
+            }
+            val combined = (baseScore * 0.65) + (tokenOverlap * 0.35)
+            if (combined >= 0.45) {
+                scored.add(cleanCand to combined)
+            }
+        }
+
+        val seen = HashSet<String>()
+        val targetAlpha = normalizeModelKeyForMatch(target)
+        return scored
+            .sortedByDescending { it.second }
+            .mapNotNull { (model, _) ->
+                val alpha = normalizeModelKeyForMatch(model)
+                if (alpha.isEmpty() || alpha == targetAlpha || !seen.add(alpha)) null else model
+            }
+            .take(limit)
+    }
+
+    fun formatDisplayModel(raw: String): String {
+        return MULTI_SPACE_REGEX.replace(raw.trim(), " ").split(" ").joinToString(" ") { word ->
+            val variantMatch = MODEL_CODE_TRAILING_VARIANT_REGEX.matchEntire(word)
+            when {
+                word.equals("iqoo", ignoreCase = true) -> "iQOO"
+                word.equals("iphone", ignoreCase = true) -> "iPhone"
+                word.equals("ipad", ignoreCase = true) -> "iPad"
+                word.equals("oneplus", ignoreCase = true) -> "OnePlus"
+                word.equals("cmf", ignoreCase = true) -> "CMF"
+                word.equals("poco", ignoreCase = true) -> "POCO"
+                word.equals("oppo", ignoreCase = true) -> "OPPO"
+                word.equals("hmd", ignoreCase = true) -> "HMD"
+                word.equals("zte", ignoreCase = true) -> "ZTE"
+                word.lowercase(Locale.ROOT) in setOf("fe", "se", "gt", "ce", "xr", "xs", "xl", "nfc", "lte", "5g", "4g") ->
+                    word.uppercase(Locale.ROOT)
+                variantMatch != null -> {
+                    val prefix = variantMatch.groupValues[1].uppercase(Locale.ROOT)
+                    val trailing = variantMatch.groupValues[2].lowercase(Locale.ROOT)
+                    "$prefix$trailing"
                 }
-                "$prefix$formattedCore$suffix"
+                UPPERCASE_MODEL_CODE_TOKEN_REGEX.matches(word) -> word.uppercase(Locale.ROOT)
+                else -> word.lowercase(Locale.ROOT).replaceFirstChar { it.titlecase(Locale.ROOT) }
             }
         }
     }

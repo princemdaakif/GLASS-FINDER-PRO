@@ -37,13 +37,11 @@ private const val GSM_BASE_URL = "https://www.gsmarena.com/"
 private const val GSM_BIGPIC_BASE_URL = "https://fdn2.gsmarena.com/vv/bigpic/"
 private const val GSM_USER_AGENT =
     "Mozilla/5.0 (Linux; Android 15; Pixel 9 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-private const val GSM_SEARCH_TIMEOUT_MS = 2_500L
+private const val GSM_SEARCH_TIMEOUT_MS = 2_200L
 private const val GSM_DETAIL_TIMEOUT_MS = 4_200L
 private const val HEIGHT_TOLERANCE_MM = 0.20
 private const val WIDTH_TOLERANCE_MM = 0.15
 private const val DISPLAY_INCHES_TOLERANCE = 0.03
-private const val ONLINE_AI_DISPLAY_TOLERANCE = 0.04
-private const val ONLINE_AI_DIM_TOLERANCE_MM = 0.25
 
 private val BR_TAG_REGEX = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
 private val MULTI_WHITESPACE_REGEX = Regex("""\s+""")
@@ -144,7 +142,7 @@ class GsmArenaRepository private constructor(context: Context) {
     @Volatile
     private var legacySeedsPurged = false
 
-    /** Fast 2500ms client for live GSMArena autocomplete search. */
+    /** Fast 3000ms client for live GSMArena autocomplete search. */
     private val gsmSearchClient: OkHttpClient by lazy {
         NetworkHelper.sharedClient(appContext).newBuilder()
             .connectTimeout(GSM_SEARCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
@@ -359,26 +357,17 @@ class GsmArenaRepository private constructor(context: Context) {
     }
 
     /**
-     * Builds progressively trimmed + brand-normalized queries so queries like `"Samsung M01"`
-     * immediately match GSMArena's `"Samsung Galaxy M01"` and in-progress queries return real devices.
+     * Builds progressively trimmed queries so unrecognized or in-progress multi-word queries
+     * continuously return real selectable GSMArena devices:
+     * - "vivo X200 Pro Ultra" -> ["vivo X200 Pro Ultra", "vivo X200 Pro", "vivo X200"]
+     * - "vivo X500" -> ["vivo X500", "vivo X50", "vivo X"]
      */
     private fun buildProgressiveQueries(cleanedQuery: String): List<String> {
         val tokens = cleanedQuery.trim().split(MULTI_WHITESPACE_REGEX).filter { it.isNotBlank() }
         if (tokens.isEmpty()) return emptyList()
 
         val out = LinkedHashSet<String>()
-        val joined = tokens.joinToString(" ")
-        val lowerJoined = joined.lowercase(Locale.ROOT)
-
-        // GSMArena indexes Samsung phones as "Samsung Galaxy <Model>" — expand "Samsung M01" -> "Samsung Galaxy M01"
-        if (lowerJoined.startsWith("samsung ") && !lowerJoined.startsWith("samsung galaxy ") && tokens.size >= 2) {
-            out.add("Samsung Galaxy ${tokens.drop(1).joinToString(" ")}")
-        }
-        out.add(joined)
-
-        if (lowerJoined.startsWith("moto ") && tokens.size >= 2) {
-            out.add("Motorola ${tokens.drop(1).joinToString(" ")}")
-        }
+        out.add(tokens.joinToString(" "))
 
         // Progressive trailing word trimming (e.g., "vivo X200 Pro Ultra" -> "vivo X200 Pro" -> "vivo X200")
         for (len in (tokens.size - 1) downTo 1) {
@@ -386,7 +375,7 @@ class GsmArenaRepository private constructor(context: Context) {
             if (candidate.length >= 2) {
                 out.add(candidate)
             }
-            if (out.size >= 5) break
+            if (out.size >= 4) break
         }
 
         // Smart series-prefix trim on last alphanumeric model token (e.g. "vivo X500" -> "vivo X")
@@ -408,11 +397,11 @@ class GsmArenaRepository private constructor(context: Context) {
     /**
      * 100% Dynamic Fast Parallel Live GSMArena Autocomplete:
      * 1. Checks 200-entry LruCache for instant repeat hits.
-     * 2. Races GSMArena's `res.php3?sSearch=` and `results.php3?sQuickSearch=yes&sName=` endpoints
-     *    in parallel (2500ms timeout, full mobile Chrome headers + Referer), merging or taking the
-     *    first non-empty valid `div.makers` hit.
-     * 3. Expands brand shorthands (`"Samsung M01"` -> `"Samsung Galaxy M01"`) and progressively trims
-     *    trailing words/digits when a full query returns 0 hits so users always see live devices.
+     * 2. Races GSMArena's `results.php3?sQuickSearch=yes&sName=` and `res.php3?sSearch=` endpoints
+     *    in parallel (2200ms timeout, full mobile Chrome headers), taking whichever responds first
+     *    with valid `div.makers` items.
+     * 3. Progressively trims trailing words/digits (e.g., `"VIVO T5 PRO"` -> `"VIVO T5"` -> `"VIVO"`)
+     *    when a full query returns 0 hits so users always get a live selectable list while typing.
      */
     suspend fun searchLiveAutocomplete(query: String, limit: Int = 25): List<AutocompletePhoneItem> =
         withContext(Dispatchers.IO) {
@@ -420,12 +409,12 @@ class GsmArenaRepository private constructor(context: Context) {
             if (cleaned.length < 2) return@withContext emptyList()
 
             val fullCacheKey = SmartQueryEngine.normalizeModelKeyForMatch(cleaned)
-            liveSearchCache.get(fullCacheKey)?.takeIf { it.isNotEmpty() }?.let { cached ->
+            liveSearchCache.get(fullCacheKey)?.let { cached ->
                 return@withContext rankAutocompleteItems(cached, cleaned, limit)
             }
 
             val progressiveQueries = buildProgressiveQueries(cleaned)
-            val resolved = withTimeoutOrNull(5_200L) {
+            val resolved = withTimeoutOrNull(4_500L) {
                 for (candidate in progressiveQueries) {
                     currentCoroutineContext().ensureActive()
                     val candKey = SmartQueryEngine.normalizeModelKeyForMatch(candidate)
@@ -454,22 +443,22 @@ class GsmArenaRepository private constructor(context: Context) {
         }
 
     /**
-     * Queries GSMArena's `res.php3?sSearch=` and `results.php3?sQuickSearch=yes&sName=` endpoints
-     * concurrently via coroutineScope { async }, returning immediately on the first valid response.
+     * Queries GSMArena's sQuickSearch and res.php3 endpoints concurrently via coroutineScope { async },
+     * returning immediately as soon as either responds with valid device items.
      */
     private suspend fun raceLiveGsmEndpoints(
         candidate: String,
         limit: Int
     ): List<AutocompletePhoneItem> = coroutineScope {
         val encoded = URLEncoder.encode(candidate, "UTF-8")
-        val fullSearchUrl = "${GSM_BASE_URL}res.php3?sSearch=$encoded"
         val quickUrl = "${GSM_BASE_URL}results.php3?sQuickSearch=yes&sName=$encoded"
+        val fullSearchUrl = "${GSM_BASE_URL}res.php3?sSearch=$encoded"
 
         val firstNonEmpty = CompletableDeferred<List<AutocompletePhoneItem>>()
         val remaining = AtomicInteger(2)
 
-        val fullJob = async(Dispatchers.IO) {
-            val hits = fetchSearchListFromUrl(fullSearchUrl, limit)
+        val quickJob = async(Dispatchers.IO) {
+            val hits = fetchSearchListFromUrl(quickUrl, limit)
             if (hits.isNotEmpty()) {
                 firstNonEmpty.complete(hits)
             } else if (remaining.decrementAndGet() == 0) {
@@ -478,8 +467,8 @@ class GsmArenaRepository private constructor(context: Context) {
             hits
         }
 
-        val quickJob = async(Dispatchers.IO) {
-            val hits = fetchSearchListFromUrl(quickUrl, limit)
+        val fullJob = async(Dispatchers.IO) {
+            val hits = fetchSearchListFromUrl(fullSearchUrl, limit)
             if (hits.isNotEmpty()) {
                 firstNonEmpty.complete(hits)
             } else if (remaining.decrementAndGet() == 0) {
@@ -492,25 +481,24 @@ class GsmArenaRepository private constructor(context: Context) {
             firstNonEmpty.await()
         }.orEmpty()
 
-        fullJob.cancel()
         quickJob.cancel()
+        fullJob.cancel()
         winner
     }
 
     /**
-     * Parses both GSMArena `res.php3?sSearch=...` (`<strong><span>Model</span></strong>`) and
-     * `results.php3?sQuickSearch=yes&sName=...` (`<span>Brand<br>Model</span>`) HTML structures
-     * cleanly by replacing `<br>` tags with a single space before extracting text.
+     * Parses both GSMArena `results.php3?sQuickSearch=yes&sName=...` (`<span>Brand<br>Model</span>`)
+     * and `res.php3?sSearch=...` (`<strong><span>Model</span></strong>`) HTML cleanly by replacing
+     * `<br>` tags with a single space before extracting text.
      */
     private fun fetchSearchListFromUrl(url: String, limit: Int): List<AutocompletePhoneItem> {
         return try {
             val req = Request.Builder()
                 .url(url)
                 .header("User-Agent", GSM_USER_AGENT)
-                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8")
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                 .header("Accept-Language", "en-US,en;q=0.9")
                 .header("Referer", GSM_BASE_URL)
-                .header("Upgrade-Insecure-Requests", "1")
                 .build()
 
             gsmSearchClient.newCall(req).execute().use { resp ->
@@ -522,20 +510,20 @@ class GsmArenaRepository private constructor(context: Context) {
                 val items = ArrayList<AutocompletePhoneItem>(limit)
                 val seen = HashSet<String>()
 
-                val anchors = doc.select("div.makers ul li a, div.makers a, .section-body ul li a")
+                val anchors = doc.select("div.makers ul li a, div.makers a")
                 for (a in anchors) {
                     val href = a.attr("href").trim()
                     if (href.isBlank() || href.startsWith("#") || !href.contains(".php")) continue
                     if (NON_DEVICE_HREF_REGEX.containsMatchIn(href)) continue
 
-                    // Handle both <strong><span>Model</span></strong> and <span>Brand<br>Model</span> cleanly
-                    val labelElement = a.selectFirst("strong > span")
-                        ?: a.selectFirst("strong span")
+                    // Critical <br> parser fix: GSMArena sQuickSearch uses <span>Brand<br>Model Name</span>
+                    // while res.php3 uses <strong><span>Model Name</span></strong>
+                    val labelElement = a.selectFirst("strong span")
                         ?: a.selectFirst("span")
                         ?: a.selectFirst("strong")
                         ?: a
                     val rawLabelHtml = labelElement.html()
-                    val normalizedName = Jsoup.parseBodyFragment(rawLabelHtml.replace(BR_TAG_REGEX, " "))
+                    val normalizedName = Jsoup.parse(rawLabelHtml.replace(BR_TAG_REGEX, " "))
                         .text()
                         .replace(MULTI_WHITESPACE_REGEX, " ")
                         .trim()
@@ -669,41 +657,30 @@ class GsmArenaRepository private constructor(context: Context) {
             if (key.length < 2) return@withContext null
             dao.getByKey(key)?.let { return@withContext it }
 
-            // Check strict brand-equivalent keys ("Samsung M01" <-> "Samsung Galaxy M01") with zero suffix leakage
-            for (equivKey in SmartQueryEngine.equivalentModelKeys(query)) {
-                if (equivKey != key && equivKey.length >= 2) {
-                    dao.getByKey(equivKey)?.let { return@withContext it }
-                }
-            }
-
-            val candidates = dao.searchDevices(query = query.trim(), compactKey = key, limit = 12)
+            val candidates = dao.searchDevices(query = query.trim(), compactKey = key, limit = 10)
             if (candidates.isEmpty()) return@withContext null
 
             candidates.firstOrNull { cand ->
-                SmartQueryEngine.areExactSameModel(query, cand.model) ||
-                    cand.knownAsList().any { SmartQueryEngine.areExactSameModel(query, it) }
+                cand.knownAsList().any { SmartQueryEngine.normalizeModelKeyForMatch(it) == key }
             }?.let { return@withContext it }
 
-            val nonConflicting = candidates.filterNot { SmartQueryEngine.hasSeriesVariantConflict(query, it.model) }
-            val best = nonConflicting.maxByOrNull { SmartQueryEngine.fuzzyScore(query, it.model) }
-                ?: return@withContext null
+            val best = candidates.maxByOrNull { SmartQueryEngine.fuzzyScore(query, it.model) } ?: return@withContext null
             val score = SmartQueryEngine.fuzzyScore(query, best.model)
             val conflict = SmartQueryEngine.hasTierOrScreenConflict(query, best.model)
-            if (score >= 0.88 && !conflict) best else null
+            if (score >= 0.86 && !conflict) best else null
         }
 
     private suspend fun resolveBestGsmArenaUrl(query: String): String? {
-        val hits = searchLiveAutocomplete(query, limit = 12)
+        val hits = searchLiveAutocomplete(query, limit = 10)
         if (hits.isEmpty()) return null
-        // Strict whole-model match first ("Samsung M01" -> "Samsung Galaxy M01", NEVER "M01s")
-        hits.firstOrNull { SmartQueryEngine.areExactSameModel(query, it.model) }?.let { return it.gsmArenaUrl }
-        val nonConflicting = hits.filterNot { SmartQueryEngine.hasSeriesVariantConflict(query, it.model) }
-        val ranked = nonConflicting
+        val targetKey = SmartQueryEngine.normalizeModelKeyForMatch(query)
+        hits.firstOrNull { it.modelKey == targetKey }?.let { return it.gsmArenaUrl }
+        val ranked = hits
             .filterNot { SmartQueryEngine.hasTierOrScreenConflict(query, it.model) }
             .maxByOrNull { SmartQueryEngine.fuzzyScore(query, it.model) }
-            ?: nonConflicting.firstOrNull()
+            ?: hits.firstOrNull()
         val score = ranked?.let { SmartQueryEngine.fuzzyScore(query, it.model) } ?: 0.0
-        return if (score >= 0.65) ranked?.gsmArenaUrl else null
+        return if (score >= 0.50) ranked?.gsmArenaUrl else null
     }
 
     private fun scrapeDeviceSpecPage(detailUrl: String, fallback: DeviceSpecEntity?): DeviceSpecEntity? {
@@ -856,52 +833,6 @@ class GsmArenaRepository private constructor(context: Context) {
             }
         }
         return true
-    }
-
-    /**
-     * Mandatory GSMArena Physical Guardrail for all Online AI suggestions:
-     * - Rejects suffix/variant conflicts (`M01` vs `M01s`, `T5` vs `T5x`).
-     * - When GSMArena specs are available for both hero and candidate (checking Room cache first,
-     *   then fast live GSMArena lookup), rejects any candidate whose display diagonal differs by
-     *   > 0.04", body height or width differs by > 0.25mm, or Flat/Curved profile differs.
-     */
-    suspend fun verifyOnlineAiCandidateCompatibility(
-        hero: DeviceSpecEntity?,
-        searchedModel: String,
-        candidateModel: String
-    ): Boolean = withContext(Dispatchers.IO) {
-        if (SmartQueryEngine.areExactSameModel(searchedModel, candidateModel)) return@withContext false
-        if (SmartQueryEngine.hasSeriesVariantConflict(searchedModel, candidateModel)) return@withContext false
-        if (SmartQueryEngine.hasTierOrScreenConflict(searchedModel, candidateModel) &&
-            !SmartQueryEngine.areVerifiedTwins(searchedModel, candidateModel)
-        ) {
-            return@withContext false
-        }
-        if (hero == null) return@withContext true
-
-        val candSpec = findBestLocalSpec(candidateModel)
-            ?: withTimeoutOrNull(3_000L) { getDeviceSpec(candidateModel) }
-            ?: return@withContext true
-
-        if (SmartQueryEngine.areExactSameModel(hero.model, candSpec.model)) return@withContext false
-        if (hero.isTablet() != candSpec.isTablet()) return@withContext false
-        if (hero.isCurved != candSpec.isCurved) return@withContext false
-
-        val inchTol = if (hero.isTablet()) 0.12 else ONLINE_AI_DISPLAY_TOLERANCE
-        if (hero.displayInches > 4.0 && candSpec.displayInches > 4.0) {
-            if (abs(hero.displayInches - candSpec.displayInches) > inchTol) {
-                return@withContext false
-            }
-        }
-        val dimTol = if (hero.isTablet()) 0.60 else ONLINE_AI_DIM_TOLERANCE_MM
-        if (hero.hasValidDimensions() && candSpec.hasValidDimensions()) {
-            if (abs(hero.heightMm - candSpec.heightMm) > dimTol ||
-                abs(hero.widthMm - candSpec.widthMm) > dimTol
-            ) {
-                return@withContext false
-            }
-        }
-        true
     }
 
     suspend fun isModelPhysicallyCompatibleWithHero(
@@ -1195,8 +1126,6 @@ class GsmArenaRepository private constructor(context: Context) {
                 lower.startsWith("iphone ") -> "apple-$lower"
                 lower.startsWith("ipad ") -> "apple-$lower"
                 lower.startsWith("galaxy ") -> "samsung-$lower"
-                lower.startsWith("samsung ") && !lower.startsWith("samsung galaxy ") ->
-                    "samsung-galaxy-${lower.removePrefix("samsung ").trim()}"
                 lower.startsWith("redmi ") -> "xiaomi-$lower"
                 lower.startsWith("poco ") -> "xiaomi-$lower"
                 lower.startsWith("iqoo ") -> "vivo-$lower"

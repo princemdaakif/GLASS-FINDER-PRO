@@ -39,7 +39,6 @@ import java.util.Locale
 enum class SettingsPage {
     HOME,
     APPEARANCE,
-    SMART_SEARCH,
     COPY_AND_SHARE,
     SCANNER_AND_VOICE,
     PERFORMANCE_AND_DATA,
@@ -69,8 +68,6 @@ fun SettingsScreen(
     val voiceSearchEnabled by themePreferences.voiceSearchEnabled.collectAsState(initial = true)
     val fastModeEnabled by themePreferences.fastMode.collectAsState(initial = true)
     val appLockEnabled by themePreferences.appLockEnabled.collectAsState(initial = false)
-    val customAiProvider by themePreferences.customAiProvider.collectAsStateWithLifecycle(initialValue = "none")
-    val customAiApiKey by themePreferences.customAiApiKey.collectAsStateWithLifecycle(initialValue = "")
 
     var storageDisplaySize by remember { mutableStateOf("Calculating...") }
 
@@ -141,8 +138,6 @@ fun SettingsScreen(
                         highRefreshRate = uiConfig.highRefreshRate,
                         storageDisplaySize = storageDisplaySize,
                         appLockEnabled = appLockEnabled,
-                        customAiProvider = customAiProvider,
-                        hasCustomAiKey = customAiApiKey.isNotBlank(),
                         onBackClick = onBackClick,
                         onOpenPage = { target ->
                             performConfiguredHaptic(view, uiConfig.hapticStrength)
@@ -153,14 +148,6 @@ fun SettingsScreen(
 
                 SettingsPage.APPEARANCE -> {
                     AppearanceSettingsPage(
-                        themePreferences = themePreferences,
-                        showSnackbar = showSnackbar,
-                        onBackClick = { currentPage = SettingsPage.HOME }
-                    )
-                }
-
-                SettingsPage.SMART_SEARCH -> {
-                    SmartSearchSettingsPage(
                         themePreferences = themePreferences,
                         showSnackbar = showSnackbar,
                         onBackClick = { currentPage = SettingsPage.HOME }
@@ -242,8 +229,6 @@ private fun SettingsHomePage(
     highRefreshRate: Boolean,
     storageDisplaySize: String,
     appLockEnabled: Boolean,
-    customAiProvider: String,
-    hasCustomAiKey: Boolean,
     onBackClick: (() -> Unit)?,
     onOpenPage: (SettingsPage) -> Unit
 ) {
@@ -252,11 +237,6 @@ private fun SettingsHomePage(
     val accentLabel = NeoAccent.fromKey(currentAccentColor).displayName
     val shareLabel = if (shareMethod == "whatsapp") "WhatsApp" else "System Sheet"
     val hzTag = if (highRefreshRate) " · 120Hz" else ""
-    val smartSearchSubtitle = when {
-        hasCustomAiKey && customAiProvider == "gemini" -> "3-Tier Consensus · Gemini 2.5 Flash key active"
-        hasCustomAiKey && customAiProvider == "groq" -> "3-Tier Consensus · Groq Llama 3.3 70B key active"
-        else -> "3-Tier Consensus · Optional Cloud AI key"
-    }
 
     SettingsPageScaffold(
         title = "Settings",
@@ -272,16 +252,6 @@ private fun SettingsHomePage(
             iconTintColor = colors.onAccent,
             testTag = "settings_card_appearance",
             onClick = { onOpenPage(SettingsPage.APPEARANCE) }
-        )
-
-        SettingsHomeCard(
-            title = "Smart Search",
-            subtitle = smartSearchSubtitle,
-            icon = Icons.Default.AutoAwesome,
-            iconBgColor = AccentIndigo,
-            iconTintColor = contrastOnAccent(AccentIndigo),
-            testTag = "settings_card_smart_search",
-            onClick = { onOpenPage(SettingsPage.SMART_SEARCH) }
         )
 
         SettingsHomeCard(

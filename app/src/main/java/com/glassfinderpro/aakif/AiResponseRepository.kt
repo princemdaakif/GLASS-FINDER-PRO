@@ -7,45 +7,39 @@ import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import org.json.JSONArray
 import org.json.JSONObject
+import org.jsoup.Jsoup
 import java.net.URLEncoder
 import java.util.Locale
-import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 
 private const val AI_REPO_TAG = "AiResponseRepository"
-private const val CONSENSUS_TIMEOUT_MS = 2_500L
-private const val CATALOG_SOURCE_TIMEOUT_MS = 2_200L
-private const val CLOUD_AI_TIMEOUT_MS = 5_000L
-private const val BROWSER_USER_AGENT =
-    "Mozilla/5.0 (Linux; Android 15; Pixel 9 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+private const val CATALOG_SOURCE_TIMEOUT_MS = 3_500L
+private const val RETAIL_WEB_TIMEOUT_MS = 3_500L
+private const val DISPLAY_SPEC_TIMEOUT_SECONDS = 3L
+private const val STRICT_MOLD_MAX_NOISY_GROUP_SIZE = 12
+private const val RETAIL_BROWSER_USER_AGENT =
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
 
-private const val GROQ_CHAT_COMPLETIONS_URL = "https://api.groq.com/openai/v1/chat/completions"
-private const val GEMINI_API_BASE_URL =
-    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key="
-
-private const val CLOUD_AI_SYSTEM_PROMPT =
-    "You are a mobile tempered glass compatibility expert. Only output confirmed identical screen-size and cutout twin phone models as a plain bullet list (- Brand Model). If no other phone shares the exact same front glass dimensions and camera notch/cutout, reply ONLY with: NONE. Never guess or mix different screen sizes or suffix variants (such as M01 5.7\" vs M01s 6.2\" or T5 vs T5x)."
-
-private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 private val SLASH_SPLIT_REGEX = Regex("""\s*[/|,;、+]+\s*""")
 private val GLASS_NOISE_REGEX = Regex(
     """(?i)\b(tempered|glass|screen|protector|guard|full\s*glue|uv|5d|6d|9d|11d|21d|hd\s*clear|matte|privacy|anti[- ]?glare|anti[- ]?spy|esd|super\s*d|og|borderless|clear|black\s*border|curved\s*glass|ceramic|0\.\d+\s*mm)\b"""
 )
-private val BULLET_PREFIX_REGEX = Regex("""^\s*(?:[-*•▪▸‣]+|\d+[.)])\s*""")
-private val MARKDOWN_WRAPPER_REGEX = Regex("""[*_`]+""")
-private val NONE_REPLY_REGEX = Regex("""(?i)^\s*(?:none|no\s+match(?:es)?|no\s+confirmed|n/a|null|nothing|unique)\b""")
+private val DISPLAY_INCH_REGEX = Regex("""(?i)\b([5-9]|1[0-5])\.\d{1,2}\s*(?:-?\s*inch(?:es)?|["”″])""")
+private val CURVED_HINT_REGEX = Regex("""(?i)\b(curved|3d\s+curved|quad[- ]?curved|waterfall|edge\s+display|dual[- ]?edge)\b""")
+private val DYNAMIC_ISLAND_REGEX = Regex("""(?i)\b(dynamic\s+island|pill[- ]?shaped\s+cutout|capsule\s+cutout)\b""")
+private val WATERDROP_REGEX = Regex("""(?i)\b(waterdrop|dewdrop|v[- ]?notch|u[- ]?notch|teardrop|infinity[- ]?v|infinity[- ]?u|mini[- ]?drop)\b""")
+private val PUNCH_HOLE_REGEX = Regex("""(?i)\b(punch[- ]?hole|hole[- ]?punch|infinity[- ]?o|dotdisplay|o[- ]?display|centered\s+punch|in[- ]?display\s+camera)\b""")
 private val MULTI_SPACE_REGEX = Regex("""\s+""")
+private val RETAIL_PHONE_MENTION_REGEX = Regex(
+    """(?i)\b((?:Nothing\s+Phone|Nothing\s+CMF\s+Phone|CMF\s+Phone|Samsung\s+Galaxy\s+Tab|Galaxy\s+Tab|Samsung\s+Galaxy|Galaxy|Redmi\s+Note|Redmi\s+Pad|Redmi|POCO\s+Pad|POCO|Xiaomi\s+Pad|Xiaomi|OnePlus\s+Nord|OnePlus\s+Pad|OnePlus|Realme\s+Narzo|Realme\s+Pad|Realme|OPPO\s+Reno|OPPO\s+Find|OPPO\s+Pad|OPPO|Vivo\s+Pad|Vivo|iQOO|Motorola\s+Edge|Moto|Tecno\s+Spark|Tecno\s+Camon|Tecno\s+Pova|Tecno|Infinix\s+Hot|Infinix\s+Note|Infinix\s+Smart|Infinix\s+Zero|Infinix|Itel|Honor\s+Pad|Honor|Huawei\s+MatePad|Huawei|Lenovo\s+Tab|iPad\s+Pro|iPad\s+Air|iPad\s+Mini|iPad|iPhone|Google\s+Pixel|Pixel|Lava|Nokia)\s+[A-Za-z0-9][A-Za-z0-9\+\-\.]*(?:\s+(?:Pro\s*Max|Pro\+|Pro\s*Plus|Pro|Ultra|Plus|Lite|Neo|Mini|Max|Air|Prime|Turbo|Play|Smart|Power|Edge|Fusion|FE\+|FE|SE|GT|CE|Go|Tablet|5G|4G|\(202[0-6]\)|[0-9]{1,2}(?:\.[0-9])?|[0-9]{1,3}[A-Za-z]?)){0,3})\b"""
+)
 
 enum class AiModelPreference(
     val key: String,
@@ -56,8 +50,8 @@ enum class AiModelPreference(
     AUTO(
         key = "auto",
         shortLabel = "Auto",
-        primaryModelId = "glass-finder-consensus-ai",
-        primaryDisplayName = "Glass Finder AI • Strict 3-Tier Consensus"
+        primaryModelId = "glass-finder-4stage-auto",
+        primaryDisplayName = "Glass Finder AI • 4-Stage Auto"
     ),
     FLASH_LITE(
         key = "flash_lite",
@@ -69,7 +63,7 @@ enum class AiModelPreference(
         key = "flash",
         shortLabel = "Deep",
         primaryModelId = "glass-finder-dual-catalog",
-        primaryDisplayName = "Glass Finder AI • Dual-Catalog Consensus"
+        primaryDisplayName = "Glass Finder AI • Dual-Catalog Synthesizer"
     );
 
     companion object {
@@ -110,97 +104,198 @@ data class AiCompatibilityResponse(
     val masterImageUrl: String = "",
     val matchedItems: List<MatchedPhoneItem> = emptyList(),
     val excludedCount: Int = 0,
-    val activeSources: List<String> = emptyList(),
-    val isExactFitOnly: Boolean = false,
-    val exactFitHint: String? = null
+    val activeSources: List<String> = emptyList()
 )
 
-private data class CloudAiQueryResult(
-    val models: List<String>,
-    val respondingAiName: String,
-    val modelId: String,
-    val confirmedNone: Boolean
+private enum class DisplayCutoutType(val label: String) {
+    PUNCH_HOLE("Punch-Hole"),
+    WATERDROP("Waterdrop Notch"),
+    DYNAMIC_ISLAND("Dynamic Island / Pill")
+}
+
+private data class DisplaySpecProfile(
+    val inches: Double,
+    val isCurved: Boolean,
+    val cutout: DisplayCutoutType
+) {
+    fun formatSummary(): String {
+        val edge = if (isCurved) "Curved" else "Flat"
+        return String.format(Locale.US, "%.2f\" • %s • %s", inches, edge, cutout.label)
+            .replace(".00\"", "\"")
+    }
+}
+
+private data class DisplayGlassFamily(
+    val inches: Double,
+    val isCurved: Boolean,
+    val cutout: DisplayCutoutType,
+    val referenceModels: List<String>
 )
 
 /**
- * Fast, 3-Tier Tempered-Glass Compatibility Engine for Glass Finder by AAKIF:
- * - Zero API keys, zero tokens, and zero accounts required out of the box (< 1.5s local/catalog consensus).
- * - Tier 1: Meibo + NE-Minute Verified Factory Mold Consensus (matches both full query AND
- *   brand-stripped canonical query; trusts all siblings listed on verified factory molds).
- * - Tier 2: GSMArena "Known as" Rebrands + Strict Physical Dimension Lock (±0.20mm H, ±0.15mm W,
- *   matching Flat/Curved profile & cutout).
- * - Tier 3: Audited Offline Twin Aliases (`assets/model_aliases.json`).
- * - Optional Cloud AI Tier: When factory molds find no entry AND the user configured a free
- *   Google Gemini AI Studio (`gemini-2.5-flash`) or Groq (`llama-3.3-70b-versatile`) key in
- *   Settings -> Smart Search, queries that model directly and gates results via GSMArena dimensions.
- * - Fallback: Honest "EXACT MODEL ONLY • NO SHARED TWIN" state with 1-tap Gemini, ChatGPT,
- *   DeepSeek, and Claude launchers using the user's logged-in accounts.
+ * 4-Stage Keyless, Tokenless, Unlimited Tempered-Glass Compatibility Engine for Glass Finder by AAKIF.
+ * Zero Firebase, Zero google-services.json, Zero API keys required.
+ *
+ * Stage 0: Brand Typo, Chinese Translation & OCR Cleanup (SmartQueryEngine)
+ * Stage 1: Instant Offline 170+ Verified Twin-Model & Flat/Curved Display Groups (assets/model_aliases.json)
+ * Stage 2: Fast Parallel Dual-Catalog Strict Mold Synthesizer (Meibo + NE-Minute, 3.5s cap per source)
+ * Stage 3: Keyless Public Display-Spec Matcher (3s timeout + Tier Conflict Guard + LruCache)
+ * Stage 4: Clean Local Fuzzy Model Matcher + 1-Tap Gemini/ChatGPT Prompt Fallback
  */
 class AiResponseRepository(context: Context) {
 
     companion object {
-        const val AI_NAME_THREE_SOURCE_FUSION = "Glass Finder AI • 3-Tier Consensus"
+        const val AI_NAME_THREE_SOURCE_FUSION = "Glass Finder AI • 3-Source Fusion Engine"
         const val AI_NAME_VERIFIED_TWIN = "Glass Finder AI • Verified Twin Engine"
-        const val AI_NAME_DUAL_CATALOG = "Glass Finder AI • Factory Mold Consensus"
-        const val AI_NAME_GEMINI_FLASH = "Gemini 2.5 Flash"
-        const val AI_NAME_GROQ_LLAMA = "Groq • Llama 3.3 70B"
-        const val AI_NAME_EXACT_FIT = "Glass Finder AI • Exact Fit Lock"
-        const val STAGE_EXACT_FIT_ONLY = "EXACT MODEL ONLY • NO SHARED TWIN"
+        const val AI_NAME_DUAL_CATALOG = "Glass Finder AI • Dual-Catalog Synthesizer"
+        const val AI_NAME_DISPLAY_SPEC = "Glass Finder AI • Display Spec Matcher"
+        const val AI_NAME_FUZZY_MATCHER = "Glass Finder AI • Fuzzy Model Matcher"
 
-        fun buildExactFitOnlyHint(modelName: String, heroSpec: DeviceSpecEntity?): String {
-            val cleanModel = modelName.trim().ifBlank { "this device" }
-            val sizeTag = heroSpec?.takeIf { it.displayInches > 4.0 }?.let {
-                val formatted = String.format(Locale.US, "%.2f\"", it.displayInches)
-                    .replace(".00\"", "\"")
-                    .replace(Regex("""(\.\d)0"$"""), "$1\"")
-                " ($formatted)"
-            }.orEmpty()
+        private const val DISPLAY_MATCH_SUFFIX = " (Display Size Match • Verify Cutout)"
 
-            val shortName = cleanModel
-                .replace(Regex("""(?i)\bSamsung\s+Galaxy\s+"""), "Samsung ")
-                .trim()
-            val lower = cleanModel.lowercase(Locale.ROOT)
-            val cautionSuffix = when {
-                lower.endsWith(" m01") || lower == "m01" ->
-                    " — do not substitute M01s (6.2\") or M01 Core (5.3\")."
-                lower.endsWith(" a10") || lower == "a10" ->
-                    " — do not substitute A10s or A10e."
-                lower.endsWith(" t5") || lower == "t5" ->
-                    " — do not substitute T5x or T5 Pro."
-                lower.contains("note 13") && !lower.contains("pro") && !lower.contains("plus") ->
-                    " — do not substitute Note 13 Pro or Note 13 Pro+."
-                else ->
-                    " — do not substitute different suffix variants (Pro / s / x / Lite)."
-            }
-            return "No confirmed shared glass twin found for $cleanModel$sizeTag. Use dedicated $shortName tempered glass$cautionSuffix"
-        }
+        private val DISPLAY_GLASS_FAMILIES: List<DisplayGlassFamily> = listOf(
+            DisplayGlassFamily(
+                inches = 6.1,
+                isCurved = false,
+                cutout = DisplayCutoutType.DYNAMIC_ISLAND,
+                referenceModels = listOf("iPhone 15", "iPhone 16", "iPhone 14 Pro", "iPhone 15 Pro")
+            ),
+            DisplayGlassFamily(
+                inches = 6.1,
+                isCurved = false,
+                cutout = DisplayCutoutType.PUNCH_HOLE,
+                referenceModels = listOf("Samsung Galaxy S24", "Samsung Galaxy S23", "Google Pixel 8a", "Google Pixel 7a")
+            ),
+            DisplayGlassFamily(
+                inches = 6.3,
+                isCurved = false,
+                cutout = DisplayCutoutType.DYNAMIC_ISLAND,
+                referenceModels = listOf("iPhone 16 Pro", "iPhone 15 Pro")
+            ),
+            DisplayGlassFamily(
+                inches = 6.36,
+                isCurved = false,
+                cutout = DisplayCutoutType.PUNCH_HOLE,
+                referenceModels = listOf("Xiaomi 14", "Xiaomi 15", "Google Pixel 9", "Motorola Edge 50 Neo")
+            ),
+            DisplayGlassFamily(
+                inches = 6.43,
+                isCurved = false,
+                cutout = DisplayCutoutType.PUNCH_HOLE,
+                referenceModels = listOf("Samsung Galaxy A54", "Samsung Galaxy S23 FE", "Redmi Note 11", "OnePlus Nord CE 2")
+            ),
+            DisplayGlassFamily(
+                inches = 6.5,
+                isCurved = false,
+                cutout = DisplayCutoutType.WATERDROP,
+                referenceModels = listOf("Samsung Galaxy A15", "Samsung Galaxy A25", "Samsung Galaxy M15", "Samsung Galaxy A34")
+            ),
+            DisplayGlassFamily(
+                inches = 6.55,
+                isCurved = true,
+                cutout = DisplayCutoutType.PUNCH_HOLE,
+                referenceModels = listOf("Motorola Edge 40", "Motorola Edge 40 Neo", "Xiaomi 14 Civi", "Vivo V25 Pro")
+            ),
+            DisplayGlassFamily(
+                inches = 6.56,
+                isCurved = false,
+                cutout = DisplayCutoutType.WATERDROP,
+                referenceModels = listOf("Vivo T3 Lite", "iQOO Z9 Lite", "OPPO A38", "OPPO A18", "Realme Narzo N53")
+            ),
+            DisplayGlassFamily(
+                inches = 6.56,
+                isCurved = false,
+                cutout = DisplayCutoutType.PUNCH_HOLE,
+                referenceModels = listOf("Tecno Spark 20", "Infinix Smart 8", "Infinix Hot 40i", "Itel P55")
+            ),
+            DisplayGlassFamily(
+                inches = 6.6,
+                isCurved = false,
+                cutout = DisplayCutoutType.PUNCH_HOLE,
+                referenceModels = listOf("Tecno Spark 5 Pro", "Tecno Camon 15", "Infinix Hot 9", "Samsung Galaxy A55", "Samsung Galaxy A35")
+            ),
+            DisplayGlassFamily(
+                inches = 6.6,
+                isCurved = false,
+                cutout = DisplayCutoutType.WATERDROP,
+                referenceModels = listOf("Samsung Galaxy A14", "Samsung Galaxy M14", "Tecno Spark 8", "Infinix Hot 11")
+            ),
+            DisplayGlassFamily(
+                inches = 6.67,
+                isCurved = false,
+                cutout = DisplayCutoutType.PUNCH_HOLE,
+                referenceModels = listOf("Redmi Note 13", "POCO X6 Neo", "Vivo T3", "iQOO Z9", "OnePlus Nord CE 4 Lite", "Realme P1")
+            ),
+            DisplayGlassFamily(
+                inches = 6.67,
+                isCurved = true,
+                cutout = DisplayCutoutType.PUNCH_HOLE,
+                referenceModels = listOf("Redmi Note 13 Pro+", "Motorola Edge 50 Fusion", "Realme 12 Pro", "Realme P1 Pro", "Lava Blaze Curve")
+            ),
+            DisplayGlassFamily(
+                inches = 6.7,
+                isCurved = false,
+                cutout = DisplayCutoutType.PUNCH_HOLE,
+                referenceModels = listOf("Nothing Phone 2a", "CMF Phone 1", "OnePlus Nord CE 4", "OPPO K12", "Samsung Galaxy A56")
+            ),
+            DisplayGlassFamily(
+                inches = 6.7,
+                isCurved = false,
+                cutout = DisplayCutoutType.DYNAMIC_ISLAND,
+                referenceModels = listOf("Honor 200 Lite", "Honor X8B", "Honor 200 Smart", "iPhone 15 Plus", "iPhone 16 Plus")
+            ),
+            DisplayGlassFamily(
+                inches = 6.7,
+                isCurved = true,
+                cutout = DisplayCutoutType.PUNCH_HOLE,
+                referenceModels = listOf("Motorola Edge 50 Pro", "Realme 13 Pro", "OPPO Reno 12 Pro", "Honor 200")
+            ),
+            DisplayGlassFamily(
+                inches = 6.74,
+                isCurved = false,
+                cutout = DisplayCutoutType.WATERDROP,
+                referenceModels = listOf("Redmi 13C", "POCO C65", "Realme C53", "Realme Narzo N53", "Samsung Galaxy A05")
+            ),
+            DisplayGlassFamily(
+                inches = 6.78,
+                isCurved = false,
+                cutout = DisplayCutoutType.PUNCH_HOLE,
+                referenceModels = listOf("Tecno Pova 6 Pro", "Tecno Camon 30", "Infinix Note 40", "Infinix GT 20 Pro", "Redmi 12", "POCO M6 Pro")
+            ),
+            DisplayGlassFamily(
+                inches = 6.78,
+                isCurved = true,
+                cutout = DisplayCutoutType.PUNCH_HOLE,
+                referenceModels = listOf("Vivo T2 Pro", "iQOO Z7 Pro", "Vivo V30", "Vivo V40", "OnePlus 12R", "Infinix Zero 30 5G")
+            ),
+            DisplayGlassFamily(
+                inches = 6.8,
+                isCurved = false,
+                cutout = DisplayCutoutType.PUNCH_HOLE,
+                referenceModels = listOf("Samsung Galaxy S24 Ultra", "Samsung Galaxy S25 Ultra", "Infinix Note 40X")
+            ),
+            DisplayGlassFamily(
+                inches = 6.88,
+                isCurved = false,
+                cutout = DisplayCutoutType.WATERDROP,
+                referenceModels = listOf("Redmi 14C", "POCO C75", "Redmi A4")
+            )
+        )
     }
 
     private val appContext = context.applicationContext
     private val weilitelRepository by lazy { WeilitelRepository() }
     private val neMinuteScraper by lazy { NEMinuteScraper(appContext) }
     private val gsmArenaRepository by lazy { GsmArenaRepository.getInstance(appContext) }
-    private val themePreferences by lazy { ThemePreferences(appContext) }
-
-    /** Dedicated 5000ms client sharing the app's connection pool for optional user-key Cloud AI calls. */
-    private val cloudAiClient: OkHttpClient by lazy {
-        NetworkHelper.sharedClient(appContext).newBuilder()
-            .connectTimeout(CLOUD_AI_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .readTimeout(CLOUD_AI_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .writeTimeout(CLOUD_AI_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .retryOnConnectionFailure(false)
-            .build()
-    }
-
     private val responseCache = object : LruCache<String, AiCompatibilityResponse>(64) {}
-    private val cloudAiCache = object : LruCache<String, CloudAiQueryResult>(64) {}
+    private val displaySpecCache = object : LruCache<String, DisplaySpecProfile>(64) {}
+    private val retailConsensusCache = object : LruCache<String, List<String>>(64) {}
 
     fun buildExternalAiPrompt(phoneModel: String): String {
         val norm = SmartQueryEngine.normalizeQueryForAi(phoneModel)
         val displayModel = norm.coreQuery.ifBlank { phoneModel.trim() }
         return "Find exact tempered glass matching phone models for: $displayModel. " +
-            "Show only confirmed identical screen-size and cutout twin models in a bullet list. " +
-            "If no shared twin exists, reply NONE. Never mix different variants or screen sizes."
+            "Show only confirmed matching models in a bullet list. No explanations or extra text."
     }
 
     fun getCachedResponse(query: String, preference: AiModelPreference): AiCompatibilityResponse? {
@@ -210,7 +305,8 @@ class AiResponseRepository(context: Context) {
 
     fun clearCache() {
         responseCache.evictAll()
-        cloudAiCache.evictAll()
+        displaySpecCache.evictAll()
+        retailConsensusCache.evictAll()
     }
 
     private fun cacheKey(query: String, preference: AiModelPreference): String {
@@ -225,16 +321,16 @@ class AiResponseRepository(context: Context) {
     private data class ConsensusFusionBundle(
         val heroSpec: DeviceSpecEntity?,
         val gsmCompatibleSpecs: List<DeviceSpecEntity>,
-        val dualCatalogModels: List<String>
+        val dualCatalogModels: List<String>,
+        val webRetailModels: List<String>
     )
 
     /**
-     * Executes the fast 3-Tier Compatibility Consensus Pipeline:
-     * 1. Verified Factory Molds (Meibo + NE-Minute with brand-stripped matching & full mold trust)
-     * 2. GSMArena "Known as" Rebrands & Strict Physical Dimension Lock (±0.20mm H, ±0.15mm W)
-     * 3. Audited Offline Twin Aliases (`assets/model_aliases.json`)
-     * + Optional Cloud AI Key Tier (Gemini 2.5 Flash / Groq Llama 3.3 70B) when configured in Settings
-     * + Honest "EXACT MODEL ONLY • NO SHARED TWIN" card when no twin exists.
+     * Executes the parallel 4-Layer Keyless AI Consensus Pipeline (zero API keys, zero tokens):
+     * - Layer 1 (Highest Priority): Factory Mold Consensus (Meibo + NE-Minute ground truth, dual-catalog ranked)
+     * - Layer 2: Strict Physical Dimension & Screen Profile Lock (GSMArena ±0.20mm H × ±0.15mm W, ±0.03", exact Flat/Curved & cutout)
+     * - Layer 3: Audited Verified Twin Groups (assets/model_aliases.json, gated by physical lock)
+     * - Layer 4: Free Keyless Web Retail Consensus (DuckDuckGo HTML snippets, cached + strictly validated)
      */
     suspend fun fetchCompatibilityResponse(
         phoneModel: String,
@@ -254,7 +350,7 @@ class AiResponseRepository(context: Context) {
 
         val startMs = System.currentTimeMillis()
 
-        // Stage 0: Brand Typo, Chinese Label & Suffix Normalization + Alias Hydration
+        // Stage 0: Brand Typo, Chinese Label & Suffix Normalization + Alias & Offline DB Hydration
         val normalized = SmartQueryEngine.normalizeQueryForAi(rawInput)
         val displayTarget = normalized.coreQuery.ifBlank { normalized.correctedQuery.ifBlank { rawInput } }
         SmartQueryEngine.ensureBundledAliasesLoaded(appContext)
@@ -262,559 +358,277 @@ class AiResponseRepository(context: Context) {
         currentCoroutineContext().ensureActive()
 
         onStageChanged(
-            AI_NAME_THREE_SOURCE_FUSION,
-            "Checking factory molds, GSMArena specs & verified twins for \"$displayTarget\"..."
+            "Glass Finder AI",
+            "Checking factory molds, screen specs & retail consensus for \"$displayTarget\"..."
         )
 
-        // Tier 3 (0ms): Audited Offline Twin Aliases (model_aliases.json)
+        // Audited Offline Verified Twins (0ms)
         val rawStage1Twins = lookupVerifiedTwins(rawInput, normalized)
-        val cachedHeroHint = if (!bypassCache) {
-            gsmArenaRepository.findBestLocalSpec(displayTarget)
-        } else {
-            null
-        }
 
-        // Fast Parallel 3-Tier Local + Catalog + GSMArena Consensus (2500ms cap)
-        val fusionBundle = withTimeoutOrNull(CONSENSUS_TIMEOUT_MS) {
-            coroutineScope {
-                val gsmSpecDeferred = async {
-                    try {
-                        gsmArenaRepository.getDeviceSpec(
-                            query = displayTarget,
-                            preferredDetailUrl = preferredGsmArenaUrl,
-                            forceRefresh = bypassCache
-                        )
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (_: Throwable) {
-                        cachedHeroHint
-                    }
-                }
-
-                val shouldRunLiveCatalogs = preference != AiModelPreference.FLASH_LITE || rawStage1Twins.isEmpty()
-                val dualCatalogDeferred = async {
-                    if (shouldRunLiveCatalogs) {
-                        val initialAliases = (rawStage1Twins + cachedHeroHint?.knownAsList().orEmpty()).distinct()
-                        synthesizeFromDualCatalogsStrict(
-                            searchedModel = displayTarget,
-                            verifiedTwins = initialAliases,
-                            bypassCache = bypassCache
-                        )
-                    } else {
-                        emptyList()
-                    }
-                }
-
-                val heroSpec = gsmSpecDeferred.await() ?: cachedHeroHint
-                val gsmCompatibleSpecs = if (heroSpec != null) {
-                    gsmArenaRepository.findCompatibleSpecs(heroSpec)
-                } else {
-                    emptyList()
-                }
-                val initialCatalogModels = dualCatalogDeferred.await()
-                val liveRebrands = heroSpec?.knownAsList().orEmpty()
-                val dualCatalogModels = if (
-                    initialCatalogModels.isEmpty() &&
-                    shouldRunLiveCatalogs &&
-                    liveRebrands.isNotEmpty()
-                ) {
+        // Run live GSMArena spec lookup + Meibo + NE-Minute + Web Retail concurrently
+        val fusionBundle = coroutineScope {
+            val gsmSpecDeferred = async {
+                gsmArenaRepository.getDeviceSpec(
+                    query = displayTarget,
+                    preferredDetailUrl = preferredGsmArenaUrl,
+                    forceRefresh = bypassCache
+                )
+            }
+            val shouldRunLiveSources = preference != AiModelPreference.FLASH_LITE || rawStage1Twins.isEmpty()
+            val dualCatalogDeferred = async {
+                if (shouldRunLiveSources) {
                     synthesizeFromDualCatalogsStrict(
                         searchedModel = displayTarget,
-                        verifiedTwins = (rawStage1Twins + liveRebrands).distinct(),
+                        verifiedTwins = rawStage1Twins,
                         bypassCache = bypassCache
                     )
                 } else {
-                    initialCatalogModels
+                    emptyList()
                 }
-
-                ConsensusFusionBundle(
-                    heroSpec = heroSpec,
-                    gsmCompatibleSpecs = gsmCompatibleSpecs,
-                    dualCatalogModels = dualCatalogModels
-                )
             }
-        } ?: ConsensusFusionBundle(
-            heroSpec = cachedHeroHint,
-            gsmCompatibleSpecs = if (cachedHeroHint != null) {
-                gsmArenaRepository.findCompatibleSpecs(cachedHeroHint)
+            val webRetailDeferred = async {
+                if (shouldRunLiveSources) {
+                    fetchWebRetailConsensus(
+                        searchedModel = displayTarget,
+                        bypassCache = bypassCache
+                    )
+                } else {
+                    emptyList()
+                }
+            }
+
+            val heroSpec = gsmSpecDeferred.await()
+            val gsmCompatibleSpecs = if (heroSpec != null) {
+                gsmArenaRepository.findCompatibleSpecs(heroSpec)
             } else {
                 emptyList()
-            },
-            dualCatalogModels = emptyList()
-        )
+            }
+            val initialCatalogModels = dualCatalogDeferred.await()
+            val liveRebrands = heroSpec?.knownAsList().orEmpty()
+            val dualCatalogModels = if (initialCatalogModels.isEmpty() && shouldRunLiveSources && liveRebrands.isNotEmpty()) {
+                synthesizeFromDualCatalogsStrict(
+                    searchedModel = displayTarget,
+                    verifiedTwins = (rawStage1Twins + liveRebrands).distinct(),
+                    bypassCache = bypassCache
+                )
+            } else {
+                initialCatalogModels
+            }
+            val webRetailModels = webRetailDeferred.await()
+            ConsensusFusionBundle(
+                heroSpec = heroSpec,
+                gsmCompatibleSpecs = gsmCompatibleSpecs,
+                dualCatalogModels = dualCatalogModels,
+                webRetailModels = webRetailModels
+            )
+        }
 
         currentCoroutineContext().ensureActive()
 
         val heroSpec = fusionBundle.heroSpec
-        val effectiveHeroModel = heroSpec?.model?.ifBlank { displayTarget } ?: displayTarget
         val gsmCompatibleSpecs = fusionBundle.gsmCompatibleSpecs
-        val knownAsKeys = heroSpec?.knownAsList().orEmpty()
-            .flatMap { SmartQueryEngine.equivalentModelKeys(it) }
-            .toSet()
 
-        // TASK 1: Verified Meibo & NE-Minute factory molds are TRUSTED directly (never dropped by
-        // blanket suffix rules or tight dimension cutoffs).
-        val trustedCatalogModels = fusionBundle.dualCatalogModels
+        // Apply Strict Physical Dimension & Screen Profile Lock against heroSpec across ALL sources
+        val validatedCatalogModels = filterModelsByPhysicalLock(
+            models = fusionBundle.dualCatalogModels,
+            heroSpec = heroSpec,
+            allowSameDisplayFactoryMold = true
+        )
         val validatedTwins = filterModelsByPhysicalLock(
             models = rawStage1Twins,
             heroSpec = heroSpec,
             allowSameDisplayFactoryMold = true
         )
+        val validatedRetailModels = filterModelsByPhysicalLock(
+            models = fusionBundle.webRetailModels,
+            heroSpec = heroSpec,
+            allowSameDisplayFactoryMold = true
+        )
+        val gsmModelNames = gsmCompatibleSpecs.map { it.model }
 
-        // GSMArena "Known as" rebrands are trusted; dimension-locked Room matches still enforce
-        // strict suffix isolation so unverified M01 vs M01s never mix.
-        val gsmModelNames = gsmCompatibleSpecs
-            .map { it.model }
-            .filterNot { SmartQueryEngine.areExactSameModel(effectiveHeroModel, it) }
-            .filter { cand ->
-                val isOfficialRebrand = SmartQueryEngine.equivalentModelKeys(cand).any { it in knownAsKeys }
-                isOfficialRebrand || !SmartQueryEngine.hasSeriesVariantConflict(effectiveHeroModel, cand)
-            }
+        val activeSources = ArrayList<String>(4).apply {
+            if (validatedCatalogModels.isNotEmpty()) add("Mold")
+            if (heroSpec != null || gsmCompatibleSpecs.isNotEmpty()) add("Spec")
+            if (validatedTwins.isNotEmpty()) add("Twin")
+            if (validatedRetailModels.isNotEmpty()) add("Web")
+        }
 
         val excludedKeys = heroSpec?.excludedModelKeys().orEmpty()
-
-        // Optional Cloud AI Key Tier: ONLY when factory molds found no entry (and no GSMArena/alias
-        // twins matched) AND the user saved a free Gemini or Groq API key in Settings -> Smart Search.
-        var cloudAiResult: CloudAiQueryResult? = null
-        var validatedCloudAiModels: List<String> = emptyList()
-
-        val hasLocalOrCatalogTwins = trustedCatalogModels.isNotEmpty() ||
+        val hasDirectMatches = validatedCatalogModels.isNotEmpty() ||
             gsmModelNames.isNotEmpty() ||
-            validatedTwins.isNotEmpty()
+            validatedTwins.isNotEmpty() ||
+            validatedRetailModels.isNotEmpty()
 
-        if (!hasLocalOrCatalogTwins) {
-            val (customProvider, customKey) = try {
-                themePreferences.getCustomAiOverride()
-            } catch (_: Throwable) {
-                "none" to ""
+        if (hasDirectMatches || heroSpec != null) {
+            // Priority Order:
+            // 1. Factory Mold Consensus (Meibo + NE-Minute ground truth — highest priority)
+            // 2. Strict GSMArena Rebrands & Physical Dimension Lock (±0.20mm × ±0.15mm)
+            // 3. Audited Verified Twins (model_aliases.json)
+            // 4. Keyless Web Retail Consensus (DuckDuckGo HTML)
+            val allMergedNames = mergeConsensusModels(
+                orderedLayers = listOf(
+                    validatedCatalogModels,
+                    gsmModelNames,
+                    validatedTwins,
+                    validatedRetailModels
+                ),
+                searchedModel = heroSpec?.model ?: displayTarget,
+                limit = 20
+            )
+            val filteredNames = allMergedNames.filterNot {
+                SmartQueryEngine.normalizeModelKeyForMatch(it) in excludedKeys
             }
-            if (customKey.isNotBlank() && (customProvider == "gemini" || customProvider == "groq")) {
-                cloudAiResult = queryConfiguredCloudAi(
-                    provider = customProvider,
-                    apiKey = customKey,
-                    searchedModel = effectiveHeroModel,
-                    bypassCache = bypassCache,
-                    onStageChanged = onStageChanged
-                )
-                if (cloudAiResult != null && cloudAiResult.models.isNotEmpty()) {
-                    validatedCloudAiModels = filterCloudAiWithPhysicalGuardrail(
-                        candidates = cloudAiResult.models,
-                        searchedModel = effectiveHeroModel,
-                        heroSpec = heroSpec
-                    )
-                }
+            val excludedCount = (allMergedNames.size - filteredNames.size).coerceAtLeast(0)
+
+            val specByKey = HashMap<String, DeviceSpecEntity>().apply {
+                heroSpec?.let { put(it.modelKey, it) }
+                gsmCompatibleSpecs.forEach { put(it.modelKey, it) }
             }
-        }
+            val twinKeySet = validatedTwins.map { SmartQueryEngine.normalizeModelKeyForMatch(it) }.toSet()
+            val gsmKeySet = gsmCompatibleSpecs.map { it.modelKey }.toSet()
 
-        currentCoroutineContext().ensureActive()
+            val effectiveHeroModel = heroSpec?.model?.ifBlank { displayTarget } ?: displayTarget
+            val effectiveHeroKey = SmartQueryEngine.normalizeModelKeyForMatch(effectiveHeroModel)
+            val masterCandidate = selectMasterModel(
+                searchedModel = effectiveHeroModel,
+                heroSpec = heroSpec,
+                siblings = filteredNames,
+                specByKey = specByKey
+            )
+            val masterKey = SmartQueryEngine.normalizeModelKeyForMatch(masterCandidate)
 
-        val allMergedNames = mergeConsensusModels(
-            orderedLayers = listOf(
-                trustedCatalogModels,
-                gsmModelNames,
-                validatedTwins,
-                validatedCloudAiModels
-            ),
-            searchedModel = effectiveHeroModel,
-            limit = 20
-        )
-        val filteredNames = allMergedNames.filterNot {
-            SmartQueryEngine.normalizeModelKeyForMatch(it) in excludedKeys
-        }
-        val excludedCount = (allMergedNames.size - filteredNames.size).coerceAtLeast(0)
+            val matchedItems = buildMatchedPhoneItems(
+                searchedModel = effectiveHeroModel,
+                searchedKey = effectiveHeroKey,
+                heroSpec = heroSpec,
+                masterKey = masterKey,
+                siblingModels = filteredNames,
+                specByKey = specByKey,
+                twinKeySet = twinKeySet,
+                gsmKeySet = gsmKeySet
+            )
 
-        val specSummary = heroSpec?.let { spec ->
-            val edge = if (spec.isCurved) "Curved" else "Flat"
-            val sizePart = if (spec.displayInches > 4.0) {
-                String.format(Locale.US, "%.2f\"", spec.displayInches).replace(".00\"", "\"")
-            } else ""
-            listOf(sizePart, edge, spec.formattedCutoutLabel()).filter { it.isNotBlank() }.joinToString(" • ")
-        }
+            val masterImage = matchedItems.firstOrNull { it.modelKey == masterKey }?.imageUrl
+                ?: heroSpec?.imageUrl.orEmpty()
 
-        val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-
-        // HONEST "EXACT MODEL ONLY • NO SHARED TWIN" STATE — ZERO HALLUCINATION
-        if (filteredNames.isEmpty()) {
-            val respondingName = cloudAiResult?.respondingAiName ?: AI_NAME_EXACT_FIT
-            val respondingId = cloudAiResult?.modelId ?: "exact-fit-lock"
-            val exactHint = buildExactFitOnlyHint(effectiveHeroModel, heroSpec)
-            val exactSources = ArrayList<String>(3).apply {
-                if (heroSpec != null) add("GSMArena Spec")
-                if (cloudAiResult != null) add(cloudAiResult.respondingAiName)
-                add("Exact Fit")
+            val specSummary = heroSpec?.let { spec ->
+                val edge = if (spec.isCurved) "Curved" else "Flat"
+                val sizePart = if (spec.displayInches > 4.0) {
+                    String.format(Locale.US, "%.2f\"", spec.displayInches).replace(".00\"", "\"")
+                } else ""
+                listOf(sizePart, edge, spec.formattedCutoutLabel()).filter { it.isNotBlank() }.joinToString(" • ")
             }
+
+            val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+            val engineSubtitle = when {
+                validatedCatalogModels.isNotEmpty() && heroSpec != null -> "Mold + Spec Consensus"
+                validatedCatalogModels.isNotEmpty() && validatedRetailModels.isNotEmpty() -> "Mold + Web Consensus"
+                validatedCatalogModels.isNotEmpty() -> "Factory Mold Consensus"
+                heroSpec != null && validatedRetailModels.isNotEmpty() -> "Spec + Web Consensus"
+                heroSpec != null -> "Verified Spec Lock"
+                else -> "Verified Twin Match"
+            }
+            val stageTag = activeSources.joinToString(" + ").ifBlank { "VERIFIED" }
+
             val resp = AiCompatibilityResponse(
                 query = rawInput,
                 normalizedQuery = effectiveHeroModel,
-                respondingAiName = respondingName,
-                respondingModelId = respondingId,
-                matchedModels = emptyList(),
-                rawText = "",
+                respondingAiName = engineSubtitle,
+                respondingModelId = "consensus-engine-v5",
+                matchedModels = filteredNames,
+                rawText = formatBulletList(filteredNames),
                 latencyMs = latency,
-                stageTag = STAGE_EXACT_FIT_ONLY,
+                stageTag = stageTag,
                 specSummary = specSummary,
                 wasTypoCorrected = normalized.wasTypoCorrected,
                 isFuzzyFallback = false,
                 fromCache = false,
                 heroSpec = heroSpec,
-                masterModelName = effectiveHeroModel,
-                masterImageUrl = heroSpec?.imageUrl.orEmpty(),
-                matchedItems = emptyList(),
+                masterModelName = masterCandidate,
+                masterImageUrl = masterImage,
+                matchedItems = matchedItems,
                 excludedCount = excludedCount,
-                activeSources = exactSources,
-                isExactFitOnly = true,
-                exactFitHint = exactHint
+                activeSources = activeSources
             )
             responseCache.put(key, resp)
             return@withContext resp
         }
 
-        val activeSources = ArrayList<String>(4).apply {
-            if (trustedCatalogModels.isNotEmpty()) add("Mold")
-            if (heroSpec != null || gsmCompatibleSpecs.isNotEmpty()) add("Spec")
-            if (validatedTwins.isNotEmpty()) add("Twin")
-            if (validatedCloudAiModels.isNotEmpty()) add("Cloud AI")
-        }
+        currentCoroutineContext().ensureActive()
 
-        val specByKey = HashMap<String, DeviceSpecEntity>().apply {
-            heroSpec?.let { put(it.modelKey, it) }
-            gsmCompatibleSpecs.forEach { put(it.modelKey, it) }
-        }
-        val twinKeySet = validatedTwins.map { SmartQueryEngine.normalizeModelKeyForMatch(it) }.toSet()
-        val gsmKeySet = gsmCompatibleSpecs.map { it.modelKey }.toSet()
-        val cloudAiKeySet = validatedCloudAiModels.map { SmartQueryEngine.normalizeModelKeyForMatch(it) }.toSet()
-
-        val effectiveHeroKey = SmartQueryEngine.normalizeModelKeyForMatch(effectiveHeroModel)
-        val masterCandidate = selectMasterModel(
-            searchedModel = effectiveHeroModel,
-            heroSpec = heroSpec,
-            siblings = filteredNames,
-            specByKey = specByKey
+        // Stage 3: Keyless Public Display-Spec Matcher (3s timeout + Tier Conflict Guard)
+        onStageChanged(
+            AI_NAME_DISPLAY_SPEC,
+            "Checking display size & flat/curved profile for \"$displayTarget\"..."
         )
-        val masterKey = SmartQueryEngine.normalizeModelKeyForMatch(masterCandidate)
-
-        val matchedItems = buildMatchedPhoneItems(
-            searchedModel = effectiveHeroModel,
-            searchedKey = effectiveHeroKey,
-            heroSpec = heroSpec,
-            masterKey = masterKey,
-            siblingModels = filteredNames,
-            specByKey = specByKey,
-            twinKeySet = twinKeySet,
-            gsmKeySet = gsmKeySet,
-            cloudAiKeySet = cloudAiKeySet
-        )
-
-        val masterImage = matchedItems.firstOrNull { it.modelKey == masterKey }?.imageUrl
-            ?: heroSpec?.imageUrl.orEmpty()
-
-        val engineSubtitle = when {
-            trustedCatalogModels.isNotEmpty() && heroSpec != null -> "Factory Mold + Spec Consensus"
-            trustedCatalogModels.isNotEmpty() -> "Factory Mold Consensus"
-            validatedCloudAiModels.isNotEmpty() && cloudAiResult != null -> cloudAiResult.respondingAiName
-            heroSpec != null && gsmModelNames.isNotEmpty() -> "GSMArena Spec + Rebrand Match"
-            validatedTwins.isNotEmpty() -> "Verified Twin Match"
-            else -> "3-Tier Consensus"
+        val specProfile = lookupPublicDisplaySpec(displayTarget)
+        if (specProfile != null) {
+            val displayMatches = matchDisplaySpecToGlassFamilies(specProfile, displayTarget)
+            if (displayMatches.isNotEmpty()) {
+                val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                val cleanItems = buildFallbackMatchedItems(displayTarget, displayMatches, "Display Spec")
+                val resp = AiCompatibilityResponse(
+                    query = rawInput,
+                    normalizedQuery = displayTarget,
+                    respondingAiName = AI_NAME_DISPLAY_SPEC,
+                    respondingModelId = "public-spec-matcher",
+                    matchedModels = displayMatches,
+                    rawText = formatBulletList(displayMatches),
+                    latencyMs = latency,
+                    stageTag = "STAGE 3 • DISPLAY SPEC",
+                    specSummary = specProfile.formatSummary(),
+                    wasTypoCorrected = normalized.wasTypoCorrected,
+                    isFuzzyFallback = false,
+                    fromCache = false,
+                    masterModelName = displayTarget,
+                    matchedItems = cleanItems,
+                    activeSources = listOf("Display Spec")
+                )
+                responseCache.put(key, resp)
+                return@withContext resp
+            }
         }
-        val stageTag = activeSources.joinToString(" + ").ifBlank { "VERIFIED" }
 
+        currentCoroutineContext().ensureActive()
+
+        // Stage 4: Clean Local Fuzzy Model Matcher (with Chinese cleanup & Tier Conflict Guard)
+        onStageChanged(
+            AI_NAME_FUZZY_MATCHER,
+            "Finding closest compatible models for \"$displayTarget\"..."
+        )
+        val cachedSnapshotModels = try {
+            weilitelRepository.loadProductsSnapshotFromDisk(appContext)
+                .flatMap { it.mobiles }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        val fuzzyModels = SmartQueryEngine.findFuzzyLocalModels(
+            rawQuery = displayTarget,
+            extraCatalogModels = cachedSnapshotModels,
+            limit = 8
+        )
+        val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+        val fuzzyItems = buildFallbackMatchedItems(displayTarget, fuzzyModels, "Similar")
         val resp = AiCompatibilityResponse(
             query = rawInput,
-            normalizedQuery = effectiveHeroModel,
-            respondingAiName = engineSubtitle,
-            respondingModelId = cloudAiResult?.modelId ?: "consensus-engine-3tier",
-            matchedModels = filteredNames,
-            rawText = formatBulletList(filteredNames),
+            normalizedQuery = displayTarget,
+            respondingAiName = AI_NAME_FUZZY_MATCHER,
+            respondingModelId = "local-fuzzy-matcher",
+            matchedModels = fuzzyModels,
+            rawText = if (fuzzyModels.isNotEmpty()) formatBulletList(fuzzyModels) else "",
             latencyMs = latency,
-            stageTag = stageTag,
-            specSummary = specSummary,
+            stageTag = "STAGE 4 • FUZZY MATCH",
             wasTypoCorrected = normalized.wasTypoCorrected,
-            isFuzzyFallback = false,
+            isFuzzyFallback = true,
             fromCache = false,
-            heroSpec = heroSpec,
-            masterModelName = masterCandidate,
-            masterImageUrl = masterImage,
-            matchedItems = matchedItems,
-            excludedCount = excludedCount,
-            activeSources = activeSources,
-            isExactFitOnly = false,
-            exactFitHint = null
+            masterModelName = displayTarget,
+            matchedItems = fuzzyItems,
+            activeSources = listOf("Local Fuzzy")
         )
-        responseCache.put(key, resp)
+        if (fuzzyModels.isNotEmpty()) {
+            responseCache.put(key, resp)
+        }
         resp
-    }
-
-    // =========================================================================
-    // OPTIONAL CLOUD AI KEY TIER (GOOGLE GEMINI 2.5 FLASH / GROQ LLAMA 3.3 70B)
-    // =========================================================================
-
-    private suspend fun queryConfiguredCloudAi(
-        provider: String,
-        apiKey: String,
-        searchedModel: String,
-        bypassCache: Boolean,
-        onStageChanged: (stageAiName: String, stageSubtitle: String) -> Unit
-    ): CloudAiQueryResult? {
-        val modelKey = SmartQueryEngine.normalizeModelKeyForMatch(searchedModel)
-        if (modelKey.length < 2) return null
-        val cacheKey = "$provider|$modelKey"
-
-        if (!bypassCache) {
-            cloudAiCache.get(cacheKey)?.let { return it }
-        }
-
-        val userPrompt = "Find exact tempered glass matching phone models for: $searchedModel"
-        val result = when (provider) {
-            "gemini" -> {
-                onStageChanged(
-                    AI_NAME_GEMINI_FLASH,
-                    "Querying $AI_NAME_GEMINI_FLASH for exact twins of \"$searchedModel\"..."
-                )
-                val reply = postGeminiGenerateContent(apiKey, CLOUD_AI_SYSTEM_PROMPT, userPrompt)
-                if (!reply.isNullOrBlank()) {
-                    parseCloudAiReply(
-                        rawReply = reply,
-                        searchedModel = searchedModel,
-                        aiName = AI_NAME_GEMINI_FLASH,
-                        modelId = "gemini-2.5-flash"
-                    )
-                } else {
-                    null
-                }
-            }
-            "groq" -> {
-                onStageChanged(
-                    AI_NAME_GROQ_LLAMA,
-                    "Querying $AI_NAME_GROQ_LLAMA for exact twins of \"$searchedModel\"..."
-                )
-                val reply = postChatCompletion(
-                    url = GROQ_CHAT_COMPLETIONS_URL,
-                    model = "llama-3.3-70b-versatile",
-                    systemPrompt = CLOUD_AI_SYSTEM_PROMPT,
-                    userPrompt = userPrompt,
-                    bearerToken = apiKey
-                )
-                if (!reply.isNullOrBlank()) {
-                    parseCloudAiReply(
-                        rawReply = reply,
-                        searchedModel = searchedModel,
-                        aiName = AI_NAME_GROQ_LLAMA,
-                        modelId = "llama-3.3-70b-versatile"
-                    )
-                } else {
-                    null
-                }
-            }
-            else -> null
-        }
-
-        if (result != null) {
-            cloudAiCache.put(cacheKey, result)
-        }
-        return result
-    }
-
-    private suspend fun postChatCompletion(
-        url: String,
-        model: String,
-        systemPrompt: String,
-        userPrompt: String,
-        bearerToken: String
-    ): String? = withTimeoutOrNull(CLOUD_AI_TIMEOUT_MS + 400L) {
-        try {
-            val payload = JSONObject().apply {
-                put("model", model)
-                put("temperature", 0.0)
-                put(
-                    "messages",
-                    JSONArray().apply {
-                        put(JSONObject().put("role", "system").put("content", systemPrompt))
-                        put(JSONObject().put("role", "user").put("content", userPrompt))
-                    }
-                )
-            }
-            val request = Request.Builder()
-                .url(url)
-                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-                .header("Accept", "application/json, text/plain;q=0.9")
-                .header("User-Agent", BROWSER_USER_AGENT)
-                .header("Authorization", "Bearer $bearerToken")
-                .build()
-
-            cloudAiClient.newCall(request).execute().use { resp ->
-                if (!resp.isSuccessful) return@withTimeoutOrNull null
-                val body = resp.body?.string()?.trim().orEmpty()
-                if (body.isBlank()) return@withTimeoutOrNull null
-                extractTextFromAiBody(body)
-            }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (t: Throwable) {
-            Log.d(AI_REPO_TAG, "Cloud AI POST skipped ($url / $model): ${t.message}")
-            null
-        }
-    }
-
-    private suspend fun postGeminiGenerateContent(
-        apiKey: String,
-        systemPrompt: String,
-        userPrompt: String
-    ): String? = withTimeoutOrNull(CLOUD_AI_TIMEOUT_MS + 400L) {
-        try {
-            val payload = JSONObject().apply {
-                put(
-                    "systemInstruction",
-                    JSONObject().put(
-                        "parts",
-                        JSONArray().put(JSONObject().put("text", systemPrompt))
-                    )
-                )
-                put(
-                    "contents",
-                    JSONArray().put(
-                        JSONObject().put(
-                            "parts",
-                            JSONArray().put(JSONObject().put("text", userPrompt))
-                        )
-                    )
-                )
-                put("generationConfig", JSONObject().put("temperature", 0.0))
-            }
-            val req = Request.Builder()
-                .url("$GEMINI_API_BASE_URL${URLEncoder.encode(apiKey, "UTF-8")}")
-                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-                .header("Accept", "application/json")
-                .build()
-            cloudAiClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@withTimeoutOrNull null
-                val body = resp.body?.string()?.trim().orEmpty()
-                if (body.isBlank()) return@withTimeoutOrNull null
-                val json = JSONObject(body)
-                val candidates = json.optJSONArray("candidates") ?: return@withTimeoutOrNull null
-                val parts = candidates.optJSONObject(0)
-                    ?.optJSONObject("content")
-                    ?.optJSONArray("parts")
-                    ?: return@withTimeoutOrNull null
-                parts.optJSONObject(0)?.optString("text", "")?.trim()?.takeIf { it.isNotBlank() }
-            }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (t: Throwable) {
-            Log.d(AI_REPO_TAG, "Gemini 2.5 Flash request skipped: ${t.message}")
-            null
-        }
-    }
-
-    private fun extractTextFromAiBody(body: String): String? {
-        val trimmed = body.trim()
-        if (trimmed.isEmpty()) return null
-        if (trimmed.startsWith("<!DOCTYPE", ignoreCase = true) ||
-            trimmed.startsWith("<html", ignoreCase = true)
-        ) {
-            return null
-        }
-        if (trimmed.startsWith("{")) {
-            try {
-                val json = JSONObject(trimmed)
-                val choices = json.optJSONArray("choices")
-                if (choices != null && choices.length() > 0) {
-                    val content = choices.optJSONObject(0)
-                        ?.optJSONObject("message")
-                        ?.optString("content", "")
-                        ?.trim()
-                        .orEmpty()
-                    if (content.isNotBlank()) return content
-                    val text = choices.optJSONObject(0)?.optString("text", "")?.trim().orEmpty()
-                    if (text.isNotBlank()) return text
-                }
-                val directContent = json.optString("content", "").trim()
-                if (directContent.isNotBlank()) return directContent
-                val directText = json.optString("text", "").trim()
-                if (directText.isNotBlank()) return directText
-                if (json.has("error")) return null
-            } catch (_: Throwable) {
-                // Fall through to plain text parsing
-            }
-        }
-        return trimmed
-    }
-
-    private fun parseCloudAiReply(
-        rawReply: String,
-        searchedModel: String,
-        aiName: String,
-        modelId: String
-    ): CloudAiQueryResult {
-        val withoutThink = rawReply.replace(Regex("""(?is)<think>.*?</think>"""), " ").trim()
-        if (withoutThink.isBlank() || NONE_REPLY_REGEX.containsMatchIn(withoutThink)) {
-            return CloudAiQueryResult(
-                models = emptyList(),
-                respondingAiName = aiName,
-                modelId = modelId,
-                confirmedNone = true
-            )
-        }
-
-        val parsed = ArrayList<String>(10)
-        val seen = HashSet<String>()
-        for (rawLine in withoutThink.lines()) {
-            val trimmed = rawLine.trim()
-            if (trimmed.isEmpty()) continue
-            if (NONE_REPLY_REGEX.containsMatchIn(trimmed)) {
-                return CloudAiQueryResult(
-                    models = emptyList(),
-                    respondingAiName = aiName,
-                    modelId = modelId,
-                    confirmedNone = true
-                )
-            }
-            var candidate = BULLET_PREFIX_REGEX.replace(trimmed, "")
-            candidate = MARKDOWN_WRAPPER_REGEX.replace(candidate, "")
-            candidate = candidate.substringBefore(" — ").substringBefore(" – ").substringBefore(" - ")
-            candidate = candidate.substringBefore(":").trim()
-            if (candidate.length !in 4..44) continue
-            if (candidate.split(MULTI_SPACE_REGEX).size > 6) continue
-
-            val cleaned = cleanCatalogModelName(candidate) ?: continue
-            if (!cleaned.any(Char::isDigit)) continue
-            if (SmartQueryEngine.areExactSameModel(searchedModel, cleaned)) continue
-            if (SmartQueryEngine.hasSeriesVariantConflict(searchedModel, cleaned)) continue
-
-            val candKey = SmartQueryEngine.normalizeModelKeyForMatch(cleaned)
-            if (candKey.length >= 3 && seen.add(candKey)) {
-                parsed.add(cleaned)
-                if (parsed.size >= 8) break
-            }
-        }
-
-        return CloudAiQueryResult(
-            models = parsed,
-            respondingAiName = aiName,
-            modelId = modelId,
-            confirmedNone = parsed.isEmpty()
-        )
-    }
-
-    /**
-     * Mandatory GSMArena Physical Guardrail applied concurrently to every external Cloud AI candidate:
-     * - Enforces strict suffix isolation (`M01` vs `M01s`, `T5` vs `T5x`, `A10` vs `A10s`).
-     * - Verifies GSMArena dimensions (<= 0.04" diagonal, <= 0.25mm H/W, exact Flat/Curved).
-     */
-    private suspend fun filterCloudAiWithPhysicalGuardrail(
-        candidates: List<String>,
-        searchedModel: String,
-        heroSpec: DeviceSpecEntity?
-    ): List<String> = coroutineScope {
-        candidates.take(6).map { candidate ->
-            async(Dispatchers.IO) {
-                val ok = gsmArenaRepository.verifyOnlineAiCandidateCompatibility(
-                    hero = heroSpec,
-                    searchedModel = searchedModel,
-                    candidateModel = candidate
-                )
-                if (ok) candidate else null
-            }
-        }.awaitAll().filterNotNull()
     }
 
     private fun selectMasterModel(
@@ -825,7 +639,8 @@ class AiResponseRepository(context: Context) {
     ): String {
         if (siblings.isEmpty()) return searchedModel
         val knownAsFirst = heroSpec?.knownAsList()?.firstOrNull { alias ->
-            siblings.any { SmartQueryEngine.areExactSameModel(alias, it) }
+            val ak = SmartQueryEngine.normalizeModelKeyForMatch(alias)
+            siblings.any { SmartQueryEngine.normalizeModelKeyForMatch(it) == ak }
         }
         if (!knownAsFirst.isNullOrBlank()) return knownAsFirst
         val withPhoto = siblings.firstOrNull { sib ->
@@ -843,12 +658,12 @@ class AiResponseRepository(context: Context) {
         siblingModels: List<String>,
         specByKey: Map<String, DeviceSpecEntity>,
         twinKeySet: Set<String>,
-        gsmKeySet: Set<String>,
-        cloudAiKeySet: Set<String>
+        gsmKeySet: Set<String>
     ): List<MatchedPhoneItem> {
         val items = ArrayList<MatchedPhoneItem>(siblingModels.size + 1)
         val seenKeys = HashSet<String>()
 
+        // 1. Pinned searched model card first
         if (searchedKey.isNotEmpty() && seenKeys.add(searchedKey)) {
             items.add(
                 MatchedPhoneItem(
@@ -865,8 +680,9 @@ class AiResponseRepository(context: Context) {
             )
         }
 
+        // 2. All verified compatible siblings with Room thumbnails attached
         for (modelName in siblingModels) {
-            val cleanName = modelName.trim()
+            val cleanName = modelName.replace(Regex("""\s*\(Display Size Match[^)]*\)$""", RegexOption.IGNORE_CASE), "").trim()
             val key = SmartQueryEngine.normalizeModelKeyForMatch(cleanName)
             if (key.length < 2 || !seenKeys.add(key)) continue
             val spec = specByKey[key] ?: gsmArenaRepository.findBestLocalSpec(cleanName, key)
@@ -874,7 +690,6 @@ class AiResponseRepository(context: Context) {
                 key in twinKeySet && key in gsmKeySet -> "Verified + GSMArena"
                 key in gsmKeySet -> "GSMArena Match"
                 key in twinKeySet -> "Verified Twin"
-                key in cloudAiKeySet -> "Cloud AI Verified"
                 else -> "Catalog Mold"
             }
             items.add(
@@ -894,48 +709,88 @@ class AiResponseRepository(context: Context) {
         return items
     }
 
+    private suspend fun buildFallbackMatchedItems(
+        searchedModel: String,
+        models: List<String>,
+        sourceTag: String
+    ): List<MatchedPhoneItem> {
+        val items = ArrayList<MatchedPhoneItem>(models.size + 1)
+        val seen = HashSet<String>()
+        val searchedKey = SmartQueryEngine.normalizeModelKeyForMatch(searchedModel)
+        if (searchedKey.isNotEmpty() && seen.add(searchedKey)) {
+            val local = gsmArenaRepository.findBestLocalSpec(searchedModel, searchedKey)
+            items.add(
+                MatchedPhoneItem(
+                    modelKey = searchedKey,
+                    model = searchedModel,
+                    brand = local?.brand ?: GsmArenaRepository.extractBrandFromModel(searchedModel),
+                    imageUrl = local?.imageUrl.orEmpty(),
+                    displayInches = local?.displayInches ?: 0.0,
+                    sourceTag = "Searched",
+                    isSearched = true,
+                    isMaster = true
+                )
+            )
+        }
+        for (raw in models) {
+            val clean = raw.replace(Regex("""\s*\(Display Size Match[^)]*\)$""", RegexOption.IGNORE_CASE), "").trim()
+            val key = SmartQueryEngine.normalizeModelKeyForMatch(clean)
+            if (key.length < 2 || !seen.add(key)) continue
+            val local = gsmArenaRepository.findBestLocalSpec(clean, key)
+            items.add(
+                MatchedPhoneItem(
+                    modelKey = key,
+                    model = local?.model?.ifBlank { clean } ?: clean,
+                    brand = local?.brand ?: GsmArenaRepository.extractBrandFromModel(clean),
+                    imageUrl = local?.imageUrl.orEmpty(),
+                    displayInches = local?.displayInches ?: 0.0,
+                    sourceTag = sourceTag,
+                    isSearched = false,
+                    isMaster = false
+                )
+            )
+        }
+        return items
+    }
+
     private fun lookupVerifiedTwins(rawInput: String, normalized: NormalizedQueryResult): List<String> {
         val rawHits = SmartQueryEngine.getAliasGroupModels(normalized.coreQuery, limit = 16)
             .ifEmpty { SmartQueryEngine.getAliasGroupModels(normalized.correctedQuery, limit = 16) }
             .ifEmpty { SmartQueryEngine.getAliasGroupModels(rawInput, limit = 16) }
-        return rawHits.mapNotNull { cleanCatalogModelName(it) }
-            .filterNot { SmartQueryEngine.areExactSameModel(normalized.coreQuery, it) }
-            .distinctBy { SmartQueryEngine.normalizeModelKeyForMatch(it) }
+        return rawHits.mapNotNull { cleanCatalogModelName(it) }.distinctBy { SmartQueryEngine.normalizeModelKeyForMatch(it) }
     }
 
     /**
-     * Builds fast non-destructive queries including BOTH the full normalized model (e.g. "Redmi Note 5")
-     * AND the brand-stripped canonical model (e.g. "Note 5") so catalogs indexed without the brand
-     * prefix (like Meibo's W-RM22: "NOTE 5", "NOTE 5 AI DUAL CAMERA", ...) are always discovered.
+     * Builds up to 2 fast, non-destructive search queries for direct mold lookup.
+     * NEVER drops tier words (Lite/Pro/Ultra) and NEVER searches broad single-brand tokens ("HONOR").
      */
     private fun buildFastDirectQueries(searchedModel: String): List<String> {
         val queries = LinkedHashSet<String>()
         val core = SmartQueryEngine.normalizeCatalogModelLabel(searchedModel).ifBlank { searchedModel.trim() }
         if (core.length >= 2) queries.add(core)
 
-        val lowerCore = core.lowercase(Locale.ROOT)
-        if (lowerCore.startsWith("samsung galaxy ")) {
-            val shortSamsung = "Samsung " + core.substring("samsung galaxy ".length).trim()
-            if (shortSamsung.length >= 5) queries.add(shortSamsung)
+        // At most 1 spacing/compact variant (e.g., "Honor 200 Lite" -> "Honor 200Lite") if different
+        SmartQueryEngine.generateSpacingVariants(core).firstOrNull()?.let { variant ->
+            if (variant.length >= 3) queries.add(variant)
         }
 
-        val noBrand = SmartQueryEngine.dropLeadingBrand(core).trim()
-        if (!noBrand.equals(core, ignoreCase = true) && noBrand.length >= 3 && noBrand.any { it.isDigit() }) {
-            queries.add(noBrand)
-        }
-
-        if (queries.size < 3) {
-            SmartQueryEngine.generateSpacingVariants(core).firstOrNull()?.let { variant ->
-                if (variant.length >= 3) queries.add(variant)
+        // Only add brand-stripped query if it still contains a distinct multi-char model + tier (e.g. "200 Lite")
+        if (queries.size < 2) {
+            val noBrand = SmartQueryEngine.dropLeadingBrand(core)
+            if (!noBrand.equals(core, ignoreCase = true) && noBrand.length >= 4 && noBrand.any { it.isDigit() }) {
+                queries.add(noBrand)
             }
         }
-        return queries.take(3)
+        return queries.take(2)
     }
 
     /**
-     * Tier 1: Runs fast Meibo and NE-Minute lookups concurrently using BOTH full & brand-stripped
-     * queries and trusts ALL sibling models inside any verified factory mold that lists the target
-     * (by full model, brand-stripped exact whole-model match, or GSMArena "Known as" alias).
+     * Stage 2: Runs fast direct Meibo and NE-Minute lookups concurrently (3.5s cap each)
+     * and applies STRICT mold-match filtering:
+     * - A product card / NE-Minute device group ONLY contributes sibling models if that card/group
+     *   explicitly lists the exact searched model (or its verified twin alias).
+     * - Raw Chinese labels & OCR typos are cleaned to English and deduplicated case-insensitively.
+     * - Tier/Screen Conflict Guard prevents pairing flat/budget models with curved flagships.
      */
     private suspend fun synthesizeFromDualCatalogsStrict(
         searchedModel: String,
@@ -947,15 +802,17 @@ class AiResponseRepository(context: Context) {
 
         val targetKeys = buildStrictTargetKeys(searchedModel, verifiedTwins)
         val searchedBrand = extractLeadingBrandToken(searchedModel)
+        val searchedNoBrandKey = SmartQueryEngine.normalizeModelKeyForMatch(
+            SmartQueryEngine.dropLeadingBrand(searchedModel)
+        )
 
         val meiboDeferred = async {
             withTimeoutOrNull(CATALOG_SOURCE_TIMEOUT_MS) {
                 fetchDirectMeiboMolds(
                     queries = fastQueries,
-                    searchedModel = searchedModel,
-                    verifiedTwins = verifiedTwins,
                     targetKeys = targetKeys,
                     searchedBrand = searchedBrand,
+                    searchedNoBrandKey = searchedNoBrandKey,
                     bypassCache = bypassCache
                 )
             }.orEmpty()
@@ -965,10 +822,9 @@ class AiResponseRepository(context: Context) {
             withTimeoutOrNull(CATALOG_SOURCE_TIMEOUT_MS) {
                 fetchDirectNeMinuteMolds(
                     queries = fastQueries,
-                    searchedModel = searchedModel,
-                    verifiedTwins = verifiedTwins,
                     targetKeys = targetKeys,
                     searchedBrand = searchedBrand,
+                    searchedNoBrandKey = searchedNoBrandKey,
                     bypassCache = bypassCache
                 )
             }.orEmpty()
@@ -977,23 +833,28 @@ class AiResponseRepository(context: Context) {
         val meiboMoldGroups = meiboDeferred.await()
         val neMinuteMoldGroups = neMinuteDeferred.await()
 
+        val searchedKey = SmartQueryEngine.normalizeModelKeyForMatch(searchedModel)
+        // Track label, accumulated consensus weight, and source bitmask (1 = Meibo, 2 = NE-Minute)
         data class MoldConsensusEntry(val label: String, val score: Int, val sourcesMask: Int, val moldCount: Int)
         val scoreMap = LinkedHashMap<String, MoldConsensusEntry>()
 
-        // Verified Factory Molds that explicitly list the searched model are ACCEPTED WITH ALL
-        // SIBLING MODELS INTACT — never rejected by blanket suffix/tier rules!
         fun recordFromVerifiedMold(moldModels: List<String>, baseWeight: Int, sourceBit: Int) {
             for (cleaned in moldModels) {
                 val candKey = SmartQueryEngine.normalizeModelKeyForMatch(cleaned)
-                if (candKey.length < 2) continue
-                if (SmartQueryEngine.areExactSameModel(searchedModel, cleaned)) continue
-                if (SmartQueryEngine.matchesWholeModelOrStrippedForMold(
-                        entryText = cleaned,
-                        fullModel = searchedModel,
-                        aliases = emptyList(),
-                        cardMentionsCompatibleBrand = true
-                    ) && !cleaned.contains("AI", ignoreCase = true) && !cleaned.contains("Camera", ignoreCase = true)
-                ) {
+                if (candKey.length < 3 || candKey == searchedKey) continue
+
+                val isVerifiedTwin = SmartQueryEngine.areVerifiedTwins(searchedModel, cleaned) ||
+                    verifiedTwins.any { SmartQueryEngine.normalizeModelKeyForMatch(it) == candKey }
+                val hasTierConflict = SmartQueryEngine.hasTierOrScreenConflict(searchedModel, cleaned)
+                val hasSeriesVariantConflict = SmartQueryEngine.hasSeriesVariantConflict(searchedModel, cleaned)
+
+                // A verified factory mold (Meibo or NE-Minute) explicitly listing both models together
+                // is trusted ONLY if it is a tight single-glass mold (<= 10 models) and not an opposite
+                // flat-vs-curved clash. Broad noisy catalog cards (> 10 models) never bypass suffix isolation.
+                if (hasSeriesVariantConflict && !isVerifiedTwin && moldModels.size > 10) {
+                    continue
+                }
+                if (hasTierConflict && !hasSeriesVariantConflict && !isVerifiedTwin && moldModels.size > 10) {
                     continue
                 }
 
@@ -1027,6 +888,7 @@ class AiResponseRepository(context: Context) {
             recordFromVerifiedMold(group, weight, sourceBit = 2)
         }
 
+        // Dual-catalog confirmed models (Meibo AND NE-Minute = sourcesMask == 3) get top consensus boost
         scoreMap.values
             .sortedByDescending { entry ->
                 val dualSourceBonus = if (entry.sourcesMask == 3) 400 else 0
@@ -1040,93 +902,67 @@ class AiResponseRepository(context: Context) {
 
     private suspend fun fetchDirectMeiboMolds(
         queries: List<String>,
-        searchedModel: String,
-        verifiedTwins: List<String>,
         targetKeys: Set<String>,
         searchedBrand: String?,
+        searchedNoBrandKey: String,
         bypassCache: Boolean
-    ): List<List<String>> = coroutineScope {
-        // Query BOTH full query ("Redmi Note 5") and brand-stripped ("Note 5") in parallel so
-        // catalog entries like W-RM22 ("NOTE 5", "RM S2", ...) are never skipped by early exit.
-        val productBatches = queries.map { q ->
-            async {
-                try {
-                    weilitelRepository.fetchProducts(
-                        categoryId = "",
-                        keyword = q,
-                        pageIndex = 1,
-                        context = appContext,
-                        bypassCache = bypassCache
-                    )
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (t: Throwable) {
-                    Log.w(AI_REPO_TAG, "Fast Meibo lookup skipped for '$q': ${t.message}")
-                    emptyList()
-                }
-            }
-        }.awaitAll()
-
-        val seenProductIds = HashSet<String>()
+    ): List<List<String>> {
         val verifiedMolds = ArrayList<List<String>>()
-        for (batch in productBatches) {
-            for (product in batch.take(20)) {
-                val pid = product.id.ifBlank { product.title }
-                if (!seenProductIds.add(pid)) continue
+        for (q in queries) {
+            currentCoroutineContext().ensureActive()
+            val products = try {
+                weilitelRepository.fetchProducts(
+                    categoryId = "",
+                    keyword = q,
+                    pageIndex = 1,
+                    context = appContext,
+                    bypassCache = bypassCache
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.w(AI_REPO_TAG, "Fast Meibo lookup skipped for '$q': ${t.message}")
+                emptyList()
+            }
 
+            for (product in products.take(16)) {
                 val rawEntries = if (product.mobiles.isNotEmpty()) {
                     product.mobiles.flatMap { splitCatalogEntry(it) }
                 } else {
                     splitCatalogEntry(product.title)
                 }
-                val cleanedEntries = cleanAndDeduplicateMoldEntries(rawEntries, product.title)
-                if (moldContainsTarget(
-                        cleanedMoldEntries = cleanedEntries,
-                        rawMoldEntries = rawEntries,
-                        cardTitle = product.title,
-                        searchedModel = searchedModel,
-                        verifiedTwins = verifiedTwins,
-                        targetKeys = targetKeys,
-                        searchedBrand = searchedBrand
-                    )
-                ) {
+                val cleanedEntries = cleanAndDeduplicateMoldEntries(rawEntries, product.title, searchedBrand)
+                if (moldContainsTarget(cleanedEntries, product.title, targetKeys, searchedBrand, searchedNoBrandKey)) {
                     verifiedMolds.add(cleanedEntries)
-                    if (verifiedMolds.size >= 8) break
+                    if (verifiedMolds.size >= 6) break
                 }
             }
-            if (verifiedMolds.size >= 8) break
+            // Early exit as soon as direct mold matches are found — skip further retries!
+            if (verifiedMolds.isNotEmpty()) break
         }
-        verifiedMolds
+        return verifiedMolds
     }
 
     private suspend fun fetchDirectNeMinuteMolds(
         queries: List<String>,
-        searchedModel: String,
-        verifiedTwins: List<String>,
         targetKeys: Set<String>,
         searchedBrand: String?,
+        searchedNoBrandKey: String,
         bypassCache: Boolean
-    ): List<List<String>> = coroutineScope {
-        val itemBatches = queries.map { q ->
-            async {
-                try {
-                    neMinuteScraper.scrapeProductModels(keyword = q, bypassCache = bypassCache)
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (t: Throwable) {
-                    Log.w(AI_REPO_TAG, "Fast NE-Minute lookup skipped for '$q': ${t.message}")
-                    emptyList()
-                }
-            }
-        }.awaitAll()
-
-        val seenItemKeys = HashSet<String>()
+    ): List<List<String>> {
         val verifiedMolds = ArrayList<List<String>>()
-        for (batch in itemBatches) {
-            for (item in batch.take(18)) {
-                val ikey = "${item.title}|${item.type}|${item.imageUrl}"
-                if (!seenItemKeys.add(ikey)) continue
+        for (q in queries) {
+            currentCoroutineContext().ensureActive()
+            val items = try {
+                neMinuteScraper.scrapeProductModels(keyword = q, bypassCache = bypassCache)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.w(AI_REPO_TAG, "Fast NE-Minute lookup skipped for '$q': ${t.message}")
+                emptyList()
+            }
 
+            for (item in items.take(16)) {
                 val candidateGroups = if (item.deviceGroups.isNotEmpty()) {
                     item.deviceGroups.map { it.devices }
                 } else {
@@ -1134,89 +970,73 @@ class AiResponseRepository(context: Context) {
                 }
                 for (rawGroup in candidateGroups) {
                     val splitParts = rawGroup.flatMap { splitCatalogEntry(it) }
-                    val cleanedEntries = cleanAndDeduplicateMoldEntries(splitParts, item.title)
-                    if (moldContainsTarget(
-                            cleanedMoldEntries = cleanedEntries,
-                            rawMoldEntries = splitParts,
-                            cardTitle = item.title,
-                            searchedModel = searchedModel,
-                            verifiedTwins = verifiedTwins,
-                            targetKeys = targetKeys,
-                            searchedBrand = searchedBrand
-                        )
-                    ) {
+                    val cleanedEntries = cleanAndDeduplicateMoldEntries(splitParts, item.title, searchedBrand)
+                    if (moldContainsTarget(cleanedEntries, item.title, targetKeys, searchedBrand, searchedNoBrandKey)) {
                         verifiedMolds.add(cleanedEntries)
-                        if (verifiedMolds.size >= 8) break
+                        if (verifiedMolds.size >= 6) break
                     }
                 }
-                if (verifiedMolds.size >= 8) break
+                if (verifiedMolds.size >= 6) break
             }
-            if (verifiedMolds.size >= 8) break
+            // Early exit as soon as direct mold matches are found — skip further retries!
+            if (verifiedMolds.isNotEmpty()) break
         }
-        verifiedMolds
+        return verifiedMolds
     }
 
     private fun buildStrictTargetKeys(searchedModel: String, verifiedTwins: List<String>): Set<String> {
         val keys = HashSet<String>()
-        keys.addAll(SmartQueryEngine.equivalentModelKeys(searchedModel))
+        val primaryKey = SmartQueryEngine.normalizeModelKeyForMatch(searchedModel)
+        if (primaryKey.isNotEmpty()) keys.add(primaryKey)
+
+        // Include Samsung Galaxy <-> Galaxy and Motorola <-> Moto equivalence
+        val lower = SmartQueryEngine.normalizeCatalogModelLabel(searchedModel).lowercase(Locale.ROOT)
+        if (lower.startsWith("samsung galaxy ")) {
+            keys.add(SmartQueryEngine.normalizeModelKeyForMatch(lower.removePrefix("samsung ")))
+        } else if (lower.startsWith("galaxy ")) {
+            keys.add(SmartQueryEngine.normalizeModelKeyForMatch("samsung $lower"))
+        } else if (lower.startsWith("motorola ")) {
+            keys.add(SmartQueryEngine.normalizeModelKeyForMatch("moto " + lower.removePrefix("motorola ")))
+        }
+
         verifiedTwins.forEach { twin ->
-            keys.addAll(SmartQueryEngine.equivalentModelKeys(twin))
+            val tk = SmartQueryEngine.normalizeModelKeyForMatch(twin)
+            if (tk.isNotEmpty()) keys.add(tk)
         }
         return keys
     }
 
     /**
-     * Whole-Model Mold Membership Check against BOTH full normalized model ("REDMI NOTE 5"),
-     * brand-stripped canonical model ("NOTE 5" -> matches "NOTE 5" and "NOTE 5 AI DUAL CAMERA",
-     * blocks "NOTE 50" & "NOTE 15"), AND GSMArena "Known as" / verified twin aliases.
+     * Strict Mold Membership Check:
+     * Returns true ONLY if at least one normalized model inside this exact glass mold equals
+     * the exact searched model (or one of its verified twins), OR matches the brand-stripped
+     * model when the card context explicitly belongs to the same brand.
      */
     private fun moldContainsTarget(
         cleanedMoldEntries: List<String>,
-        rawMoldEntries: List<String>,
         cardTitle: String,
-        searchedModel: String,
-        verifiedTwins: List<String>,
         targetKeys: Set<String>,
-        searchedBrand: String?
+        searchedBrand: String?,
+        searchedNoBrandKey: String
     ): Boolean {
         if (cleanedMoldEntries.isEmpty() || targetKeys.isEmpty()) return false
 
-        val searchedFamily = SmartQueryEngine.brandFamilyGroup(searchedBrand)
-        val titleFamily = SmartQueryEngine.brandFamilyGroup(
-            extractLeadingBrandToken(SmartQueryEngine.normalizeCatalogModelLabel(cardTitle))
-        )
-        val hasCompatibleBrandContext = searchedFamily != null && (
-            titleFamily == searchedFamily ||
-                cleanedMoldEntries.any {
-                    SmartQueryEngine.brandFamilyGroup(extractLeadingBrandToken(it)) == searchedFamily
-                } ||
-                cardTitle.lowercase(Locale.ROOT).contains("w-rm") ||
-                cardTitle.lowercase(Locale.ROOT).contains("rm")
+        val normalizedTitle = SmartQueryEngine.normalizeCatalogModelLabel(cardTitle).lowercase(Locale.ROOT)
+        val cardMentionsBrand = searchedBrand != null && (
+            normalizedTitle.contains(searchedBrand) ||
+                cleanedMoldEntries.any { extractLeadingBrandToken(it) == searchedBrand }
             )
 
-        // 1. Check cleaned entries
         for (entry in cleanedMoldEntries) {
-            val entryKeys = SmartQueryEngine.equivalentModelKeys(entry)
-            if (entryKeys.any { it in targetKeys }) return true
-            if (SmartQueryEngine.matchesWholeModelOrStrippedForMold(
-                    entryText = entry,
-                    fullModel = searchedModel,
-                    aliases = verifiedTwins,
-                    cardMentionsCompatibleBrand = hasCompatibleBrandContext
-                )
-            ) {
-                return true
-            }
-        }
+            val entryKey = SmartQueryEngine.normalizeModelKeyForMatch(entry)
+            if (entryKey.isEmpty()) continue
+            if (entryKey in targetKeys) return true
 
-        // 2. Fallback check against raw entries in case brand prefix expansion helps
-        for (raw in rawMoldEntries) {
-            if (SmartQueryEngine.matchesWholeModelOrStrippedForMold(
-                    entryText = raw,
-                    fullModel = searchedModel,
-                    aliases = verifiedTwins,
-                    cardMentionsCompatibleBrand = hasCompatibleBrandContext
-                )
+            // Allow brandless entry (e.g. "200 Lite") ONLY when the card itself belongs to the exact same brand (e.g. "Honor")
+            if (cardMentionsBrand &&
+                searchedNoBrandKey.length >= 4 &&
+                entryKey == searchedNoBrandKey &&
+                extractLeadingBrandToken(entry) == null
             ) {
                 return true
             }
@@ -1226,17 +1046,21 @@ class AiResponseRepository(context: Context) {
 
     private fun cleanAndDeduplicateMoldEntries(
         rawEntries: List<String>,
-        cardTitle: String
+        cardTitle: String,
+        fallbackBrand: String?
     ): List<String> {
         val out = ArrayList<String>(rawEntries.size)
-        val labelByKey = LinkedHashMap<String, String>()
+        val seenKeys = HashSet<String>()
         val titleBrand = extractLeadingBrandToken(SmartQueryEngine.normalizeCatalogModelLabel(cardTitle))
+            ?: fallbackBrand
 
         for (raw in rawEntries) {
             val cleaned = cleanCatalogModelName(raw) ?: continue
             val existingBrand = extractLeadingBrandToken(cleaned)
             val mentionsOtherBrandOrLine = containsAnyBrandOrDistinctLine(cleaned)
 
+            // NEVER blindly prepend titleBrand onto another brand/sub-brand or line
+            // (e.g. iQOO, Nothing, Phone 4a, Moto, Mt G67, Redmi, POCO, Realme, OPPO, OnePlus, Samsung, Honor)
             val labeled = if (existingBrand == null &&
                 !mentionsOtherBrandOrLine &&
                 titleBrand != null &&
@@ -1249,15 +1073,10 @@ class AiResponseRepository(context: Context) {
             }
 
             val key = SmartQueryEngine.normalizeModelKeyForMatch(labeled)
-            if (key.length < 2) continue
-            val existing = labelByKey[key]
-            if (existing == null) {
-                labelByKey[key] = labeled
-            } else {
-                labelByKey[key] = chooseCleanerLabel(existing, labeled)
+            if (key.length >= 2 && seenKeys.add(key)) {
+                out.add(labeled)
             }
         }
-        out.addAll(labelByKey.values)
         return out
     }
 
@@ -1267,11 +1086,11 @@ class AiResponseRepository(context: Context) {
         val tokens = lower.split(Regex("""[\s\-/+]+""")).filter { it.isNotEmpty() }
         val knownNonBrandlessTokens = setOf(
             "iqoo", "nothing", "cmf", "phone", "moto", "motorola", "mt", "redmi", "poco",
-            "xiaomi", "mi", "rm", "note", "realme", "narzo", "oppo", "reno", "find",
-            "oneplus", "nord", "samsung", "galaxy", "honor", "huawei", "mate", "nova",
-            "iphone", "ipad", "apple", "google", "pixel", "tecno", "spark", "camon",
-            "pova", "infinix", "itel", "nokia", "hmd", "lava", "sony", "xperia",
-            "asus", "rog", "lenovo", "nubia", "zte", "meizu", "vivo"
+            "xiaomi", "realme", "narzo", "oppo", "reno", "find", "oneplus", "nord",
+            "samsung", "galaxy", "honor", "huawei", "mate", "nova", "iphone", "ipad",
+            "apple", "google", "pixel", "tecno", "spark", "camon", "pova", "infinix",
+            "itel", "nokia", "hmd", "lava", "sony", "xperia", "asus", "rog", "lenovo",
+            "nubia", "zte", "meizu", "vivo"
         )
         return tokens.any { it in knownNonBrandlessTokens }
     }
@@ -1281,15 +1100,13 @@ class AiResponseRepository(context: Context) {
         if (lower.isEmpty()) return null
         val firstWord = lower.substringBefore(' ')
         return when (firstWord) {
-            "honor", "huawei", "xiaomi", "redmi", "mi", "rm", "poco", "samsung", "galaxy",
+            "honor", "huawei", "xiaomi", "redmi", "poco", "samsung", "galaxy",
             "vivo", "iqoo", "oppo", "realme", "oneplus", "motorola", "moto", "mt",
             "tecno", "infinix", "itel", "iphone", "ipad", "apple", "google", "pixel",
             "nothing", "cmf", "nokia", "meizu", "nubia", "zte", "lenovo", "lava", "asus", "sony", "hmd" ->
                 when (firstWord) {
                     "galaxy" -> "samsung"
                     "moto", "mt" -> "motorola"
-                    "rm" -> "redmi"
-                    "mi" -> "xiaomi"
                     "apple", "ipad" -> "iphone"
                     "pixel" -> "google"
                     else -> firstWord
@@ -1320,14 +1137,13 @@ class AiResponseRepository(context: Context) {
         if (translated.isBlank()) return null
         val noGlassNoise = GLASS_NOISE_REGEX.replace(translated, " ")
         val canonical = SmartQueryEngine.normalizeCanonicalChipLabel(noGlassNoise)
-        if (canonical.length < 2 || canonical.length > 44) return null
-        if (!canonical.any { it.isLetter() || it.isDigit() }) return null
+        if (canonical.length < 3 || canonical.length > 42) return null
+        if (!canonical.any { it.isLetter() }) return null
         val lower = canonical.lowercase(Locale.ROOT)
         if (lower.startsWith("model code") ||
             lower.startsWith("special glue") ||
             lower == "general" ||
-            lower == "glass" ||
-            lower == "none"
+            lower == "glass"
         ) {
             return null
         }
@@ -1362,13 +1178,13 @@ class AiResponseRepository(context: Context) {
     ): List<String> {
         val out = ArrayList<String>(limit)
         val seen = HashSet<String>()
+        val searchedKey = SmartQueryEngine.normalizeModelKeyForMatch(searchedModel)
 
         fun addIfNew(model: String) {
             if (out.size >= limit) return
             val cleaned = cleanCatalogModelName(model) ?: return
-            if (SmartQueryEngine.areExactSameModel(searchedModel, cleaned)) return
             val key = SmartQueryEngine.normalizeModelKeyForMatch(cleaned)
-            if (key.length >= 2 && seen.add(key)) {
+            if (key.length >= 2 && key != searchedKey && seen.add(key)) {
                 out.add(cleaned)
             }
         }
@@ -1378,5 +1194,324 @@ class AiResponseRepository(context: Context) {
             if (out.size >= limit) break
         }
         return out
+    }
+
+    /**
+     * Layer 4: Free Keyless Web Retail Consensus (DuckDuckGo HTML snippet check).
+     * Zero API keys, zero tokens, LruCache-backed, 3.5s cap, gracefully skipped if offline or throttled.
+     * Extracts co-listed phone models from retail glass titles/descriptions that explicitly mention
+     * the exact searched phone model; candidates are then gated by strict physical dimension validation.
+     */
+    private suspend fun fetchWebRetailConsensus(
+        searchedModel: String,
+        bypassCache: Boolean
+    ): List<String> {
+        val cleanTarget = SmartQueryEngine.normalizeCatalogModelLabel(searchedModel).ifBlank { searchedModel.trim() }
+        val cacheKey = SmartQueryEngine.normalizeModelKeyForMatch(cleanTarget)
+        if (cacheKey.length < 3) return emptyList()
+
+        if (!bypassCache) {
+            retailConsensusCache.get(cacheKey)?.let { return it }
+        }
+
+        val hits = withTimeoutOrNull(RETAIL_WEB_TIMEOUT_MS) {
+            try {
+                val queryStr = "\"$cleanTarget\" tempered glass compatible"
+                val encoded = URLEncoder.encode(queryStr, "UTF-8")
+                val url = "https://html.duckduckgo.com/html/?q=$encoded"
+                val client = NetworkHelper.createShortTimeoutClient(timeoutSeconds = 3L)
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", RETAIL_BROWSER_USER_AGENT)
+                    .header("Accept", "text/html,application/xhtml+xml")
+                    .header("Accept-Language", "en-US,en;q=0.9")
+                    .build()
+
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@withTimeoutOrNull emptyList()
+                    val html = resp.body?.string().orEmpty()
+                    if (html.isBlank()) return@withTimeoutOrNull emptyList()
+                    extractRetailConsensusModels(html, cleanTarget, cacheKey)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.d(AI_REPO_TAG, "Web retail consensus skipped for '$cleanTarget': ${t.message}")
+                emptyList()
+            }
+        }.orEmpty()
+
+        if (hits.isNotEmpty()) {
+            retailConsensusCache.put(cacheKey, hits)
+        }
+        return hits
+    }
+
+    private fun extractRetailConsensusModels(
+        html: String,
+        searchedModel: String,
+        searchedKey: String
+    ): List<String> {
+        val doc = Jsoup.parse(html)
+        val resultBlocks = doc.select(".result, .web-result")
+        if (resultBlocks.isEmpty()) return emptyList()
+
+        val freqMap = LinkedHashMap<String, Pair<String, Int>>()
+        val searchedNoBrand = SmartQueryEngine.normalizeModelKeyForMatch(
+            SmartQueryEngine.dropLeadingBrand(searchedModel)
+        )
+
+        for (block in resultBlocks.take(10)) {
+            val titleText = block.selectFirst("a.result__a")?.text().orEmpty()
+            val snippetText = block.selectFirst(".result__snippet")?.text().orEmpty()
+            val combined = "$titleText • $snippetText"
+            if (combined.length < 10) continue
+
+            // Strict word-boundary match: "T5 PRO" must NOT match "T5" or "T5X", and "T5" must NOT match "T5 PRO"
+            if (!SmartQueryEngine.containsExactModelWordBoundary(combined, searchedModel)) {
+                continue
+            }
+
+            // Must look like a tempered glass / screen protector listing
+            val lowerCombined = combined.lowercase(Locale.ROOT)
+            if (!lowerCombined.contains("glass") &&
+                !lowerCombined.contains("protector") &&
+                !lowerCombined.contains("guard")
+            ) {
+                continue
+            }
+
+            val seenInBlock = HashSet<String>()
+            for (match in RETAIL_PHONE_MENTION_REGEX.findAll(combined)) {
+                val rawMention = match.groupValues.getOrNull(1)?.trim().orEmpty()
+                val cleaned = cleanCatalogModelName(rawMention) ?: continue
+                val candKey = SmartQueryEngine.normalizeModelKeyForMatch(cleaned)
+                if (candKey.length < 4 || candKey == searchedKey || !seenInBlock.add(candKey)) continue
+                if (!cleaned.any(Char::isDigit)) continue
+                // Strictly reject same-series variant collisions (T5 vs T5 Pro vs T5x) and tier/screen clashes
+                if (SmartQueryEngine.hasSeriesVariantConflict(searchedModel, cleaned)) {
+                    continue
+                }
+                if (SmartQueryEngine.hasTierOrScreenConflict(searchedModel, cleaned) &&
+                    !SmartQueryEngine.areVerifiedTwins(searchedModel, cleaned)
+                ) {
+                    continue
+                }
+                val existing = freqMap[candKey]
+                if (existing == null) {
+                    freqMap[candKey] = cleaned to 1
+                } else {
+                    freqMap[candKey] = chooseCleanerLabel(existing.first, cleaned) to (existing.second + 1)
+                }
+            }
+        }
+
+        // Only trust web snippet candidates corroborated across multiple retail listings (or verified twins)
+        return freqMap.values
+            .filter { (label, count) -> count >= 2 || SmartQueryEngine.areVerifiedTwins(searchedModel, label) }
+            .sortedByDescending { it.second }
+            .map { it.first }
+            .take(8)
+    }
+
+    /**
+     * Stage 3: Keyless public display-spec lookup (Wikipedia MediaWiki API + GSMArena public search).
+     * Strict 3s timeout, cached in LruCache, zero API keys required.
+     */
+    private suspend fun lookupPublicDisplaySpec(query: String): DisplaySpecProfile? {
+        val cacheKey = SmartQueryEngine.normalizeModelKeyForMatch(query)
+        if (cacheKey.length < 3) return null
+        displaySpecCache.get(cacheKey)?.let { return it }
+
+        val client = NetworkHelper.createShortTimeoutClient(timeoutSeconds = DISPLAY_SPEC_TIMEOUT_SECONDS)
+
+        val wikiSpec = fetchDisplaySpecFromWikipedia(client, query)
+        if (wikiSpec != null) {
+            displaySpecCache.put(cacheKey, wikiSpec)
+            return wikiSpec
+        }
+
+        currentCoroutineContext().ensureActive()
+
+        val gsmSpec = fetchDisplaySpecFromGsmArena(client, query)
+        if (gsmSpec != null) {
+            displaySpecCache.put(cacheKey, gsmSpec)
+            return gsmSpec
+        }
+
+        return null
+    }
+
+    private fun fetchDisplaySpecFromWikipedia(
+        client: okhttp3.OkHttpClient,
+        query: String
+    ): DisplaySpecProfile? {
+        return try {
+            val encodedSearch = URLEncoder.encode("$query smartphone display", "UTF-8")
+            val searchUrl =
+                "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=$encodedSearch&format=json&srlimit=2"
+            val searchReq = Request.Builder()
+                .url(searchUrl)
+                .header("Accept", "application/json")
+                .header("User-Agent", "GlassFinder-Android/3.6 (https://github.com/princemdaakif/GLASS-FINDER-PRO)")
+                .build()
+
+            val pageTitle = client.newCall(searchReq).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val body = resp.body?.string().orEmpty()
+                if (body.isBlank()) return null
+                val arr = JSONObject(body).optJSONObject("query")?.optJSONArray("search") ?: return null
+                if (arr.length() == 0) return null
+                val firstTitle = arr.optJSONObject(0)?.optString("title", "").orEmpty()
+                val snippet = arr.optJSONObject(0)?.optString("snippet", "").orEmpty()
+                parseSpecFromText(snippet)?.let { return it }
+                firstTitle
+            }
+
+            if (pageTitle.isBlank()) return null
+            if (SmartQueryEngine.fuzzyScore(query, pageTitle) < 0.35) return null
+
+            val encodedTitle = URLEncoder.encode(pageTitle, "UTF-8")
+            val extractUrl =
+                "https://en.wikipedia.org/w/api.php?action=query&titles=$encodedTitle&prop=extracts&exintro=1&explaintext=1&format=json"
+            val extractReq = Request.Builder()
+                .url(extractUrl)
+                .header("Accept", "application/json")
+                .header("User-Agent", "GlassFinder-Android/3.6 (https://github.com/princemdaakif/GLASS-FINDER-PRO)")
+                .build()
+
+            client.newCall(extractReq).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val body = resp.body?.string().orEmpty()
+                val pages = JSONObject(body).optJSONObject("query")?.optJSONObject("pages") ?: return null
+                val keys = pages.keys()
+                while (keys.hasNext()) {
+                    val pageObj = pages.optJSONObject(keys.next()) ?: continue
+                    val extract = pageObj.optString("extract", "")
+                    parseSpecFromText(extract)?.let { return it }
+                }
+                null
+            }
+        } catch (t: Throwable) {
+            Log.d(AI_REPO_TAG, "Wikipedia display spec lookup skipped: ${t.message}")
+            null
+        }
+    }
+
+    private fun fetchDisplaySpecFromGsmArena(
+        client: okhttp3.OkHttpClient,
+        query: String
+    ): DisplaySpecProfile? {
+        return try {
+            val encoded = URLEncoder.encode(query, "UTF-8")
+            val searchUrl = "https://www.gsmarena.com/res.php3?sSearch=$encoded"
+            val searchReq = Request.Builder()
+                .url(searchUrl)
+                .header(
+                    "User-Agent",
+                    "Mozilla/5.0 (Linux; Android 15; Pixel 9 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                )
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .header("Referer", "https://www.gsmarena.com/")
+                .build()
+
+            val detailHref = client.newCall(searchReq).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val html = resp.body?.string().orEmpty()
+                if (html.isBlank()) return null
+                val doc = Jsoup.parse(html, "https://www.gsmarena.com/")
+                val links = doc.select("div.makers ul li a")
+                val brRegex = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
+                var bestHref: String? = null
+                var bestScore = 0.0
+                for (a in links.take(8)) {
+                    val labelEl = a.selectFirst("strong span") ?: a.selectFirst("span") ?: a
+                    val name = Jsoup.parse(labelEl.html().replace(brRegex, " ")).text().trim()
+                    val score = SmartQueryEngine.fuzzyScore(query, name)
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestHref = a.absUrl("href").ifBlank { a.attr("href") }
+                    }
+                }
+                if (bestScore >= 0.45) bestHref else null
+            } ?: return null
+
+            val detailUrl = if (detailHref.startsWith("http")) {
+                detailHref
+            } else {
+                "https://www.gsmarena.com/${detailHref.trimStart('/')}"
+            }
+            val detailReq = Request.Builder()
+                .url(detailUrl)
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+                .header("Accept", "text/html")
+                .build()
+
+            client.newCall(detailReq).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val html = resp.body?.string().orEmpty()
+                if (html.isBlank()) return null
+                val doc = Jsoup.parse(html)
+                val sizeText = doc.selectFirst("[data-spec=displaysize]")?.text().orEmpty()
+                val typeText = doc.selectFirst("[data-spec=displaytype]")?.text().orEmpty()
+                val bodyText = "$sizeText $typeText ${doc.title()}"
+                parseSpecFromText(bodyText)
+            }
+        } catch (t: Throwable) {
+            Log.d(AI_REPO_TAG, "GSMArena display spec lookup skipped: ${t.message}")
+            null
+        }
+    }
+
+    private fun parseSpecFromText(text: String): DisplaySpecProfile? {
+        if (text.isBlank()) return null
+        val inchMatch = DISPLAY_INCH_REGEX.find(text) ?: return null
+        val inches = inchMatch.groupValues[1].toDoubleOrNull() ?: return null
+        if (inches < 5.0 || inches > 7.4) return null
+
+        val isCurved = CURVED_HINT_REGEX.containsMatchIn(text)
+        val cutout = when {
+            DYNAMIC_ISLAND_REGEX.containsMatchIn(text) -> DisplayCutoutType.DYNAMIC_ISLAND
+            WATERDROP_REGEX.containsMatchIn(text) -> DisplayCutoutType.WATERDROP
+            PUNCH_HOLE_REGEX.containsMatchIn(text) -> DisplayCutoutType.PUNCH_HOLE
+            else -> DisplayCutoutType.PUNCH_HOLE
+        }
+        return DisplaySpecProfile(inches = inches, isCurved = isCurved, cutout = cutout)
+    }
+
+    private fun matchDisplaySpecToGlassFamilies(
+        spec: DisplaySpecProfile,
+        searchedModel: String
+    ): List<String> {
+        val searchedKey = SmartQueryEngine.normalizeModelKeyForMatch(searchedModel)
+        val rankedFamilies = DISPLAY_GLASS_FAMILIES
+            .filter { it.isCurved == spec.isCurved } // Never mix flat and curved screens!
+            .map { family ->
+                val sizeDiff = abs(family.inches - spec.inches)
+                val cutoutPenalty = if (family.cutout == spec.cutout) 0.0 else 0.14
+                family to (sizeDiff + cutoutPenalty)
+            }
+            .filter { it.second <= 0.16 }
+            .sortedBy { it.second }
+
+        val result = ArrayList<String>(8)
+        val seen = HashSet<String>()
+        for ((family, _) in rankedFamilies.take(2)) {
+            for (model in family.referenceModels) {
+                if (SmartQueryEngine.hasTierOrScreenConflict(searchedModel, model) &&
+                    !SmartQueryEngine.areVerifiedTwins(searchedModel, model)
+                ) {
+                    continue
+                }
+                val key = SmartQueryEngine.normalizeModelKeyForMatch(model)
+                if (key != searchedKey && seen.add(key)) {
+                    result.add("$model$DISPLAY_MATCH_SUFFIX")
+                    if (result.size >= 8) break
+                }
+            }
+            if (result.size >= 8) break
+        }
+        return result
     }
 }

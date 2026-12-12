@@ -147,23 +147,20 @@ class AiResponseViewModel(application: Application) : AndroidViewModel(applicati
             } catch (e: Exception) {
                 Log.e(AI_VM_TAG, "Unexpected error in 3-source compatibility lookup for '$q'", e)
                 val norm = SmartQueryEngine.normalizeQueryForAi(q)
-                val cleanModel = norm.coreQuery.ifBlank { q }
+                val fallbackModels = SmartQueryEngine.findFuzzyLocalModels(q, limit = 8)
                 _uiState.value = AiResponseUiState.Success(
                     AiCompatibilityResponse(
                         query = q,
-                        normalizedQuery = cleanModel,
-                        respondingAiName = AiResponseRepository.AI_NAME_EXACT_FIT,
-                        respondingModelId = "exact-fit-lock",
-                        matchedModels = emptyList(),
-                        rawText = "",
+                        normalizedQuery = norm.coreQuery.ifBlank { q },
+                        respondingAiName = AiResponseRepository.AI_NAME_FUZZY_MATCHER,
+                        respondingModelId = "local-fuzzy-matcher",
+                        matchedModels = fallbackModels,
+                        rawText = fallbackModels.joinToString("\n") { "- $it" },
                         latencyMs = 1L,
-                        stageTag = AiResponseRepository.STAGE_EXACT_FIT_ONLY,
+                        stageTag = "STAGE 4 • FUZZY MATCH",
                         wasTypoCorrected = norm.wasTypoCorrected,
-                        isFuzzyFallback = false,
-                        fromCache = false,
-                        masterModelName = cleanModel,
-                        isExactFitOnly = true,
-                        exactFitHint = AiResponseRepository.buildExactFitOnlyHint(cleanModel, null)
+                        isFuzzyFallback = true,
+                        fromCache = false
                     )
                 )
             }
