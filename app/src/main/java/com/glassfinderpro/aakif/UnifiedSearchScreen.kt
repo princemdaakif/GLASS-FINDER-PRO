@@ -68,8 +68,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -395,9 +399,6 @@ fun UnifiedSearchScreen(
                 }
                 val activeTab = if (uiState.hasSearched) uiState.selectedCatalogTab else CatalogApiTab.MEIBO
 
-                val activeAiSuccessResp = (uiState.aiState as? AiResponseUiState.Success)?.response
-                val topSpec = uiState.selectedDeviceSpec ?: activeAiSuccessResp?.heroSpec?.toBasicDeviceSpec()
-
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
@@ -412,23 +413,26 @@ fun UnifiedSearchScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     // ==============================================================
-                    // TOP SECTION (ALWAYS FIRST): BASIC DEVICE SPEC + GLASS FINDER AI
+                    // TOP SECTION (ALWAYS FIRST): DIRECT GSMARENA MODEL CARD + AI
                     // ==============================================================
                     if (uiState.hasSearched) {
                         item(key = "top_device_spec_header", contentType = "device_spec_header") {
-                            val resolvedModelForPhoto = topSpec?.model?.ifBlank { activeAiSuccessResp?.normalizedQuery }
-                                ?: activeAiSuccessResp?.normalizedQuery
-                                ?: uiState.activeQuery
-                            val trustedMasterImg = activeAiSuccessResp?.masterImageUrl
-                                ?.takeIf { GsmArenaRepository.isTrustedDeviceImageUrl(it) }
-                                .orEmpty()
                             CompactDeviceSpecHeaderCard(
-                                spec = topSpec,
-                                fallbackTitle = resolvedModelForPhoto.ifBlank { uiState.activeQuery },
-                                fallbackPhotoUrl = trustedMasterImg,
+                                cardState = uiState.gsmArenaCardState,
+                                fallbackTitle = uiState.activeQuery,
                                 cardRadius = cardRadius,
                                 onPhotoClick = { url, title, subtitle ->
                                     onOpenImage(url, title, subtitle)
+                                },
+                                onViewOnGsmArena = { searchUrl ->
+                                    performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                    try {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse(searchUrl))
+                                        )
+                                    } catch (_: Throwable) {
+                                        showSnackbar("Could not open browser for GSMArena")
+                                    }
                                 }
                             )
                         }
@@ -1189,42 +1193,95 @@ private fun AiResponseLoadingCard(
 }
 
 /**
- * Clean Compact Top Basic Device Spec Card (shown immediately on BOTH Dropdown Select & Direct Submit):
- * - Left: 62.dp × 82.dp rounded product photo in crisp white frame with 1.dp border (zoomable on tap;
- *   clean phone/tablet vector icon fallback if photo unavailable).
- * - Right:
- *     - Model Name (16.sp, Bold) + Brand badge (`VIVO` / `SAMSUNG` / `APPLE` etc.)
- *     - Verified Basic Spec Pills (never guesses "Flat" or "Punch-Hole" when unverified):
- *         1. Display size & verified profile/panel (e.g., `6.78" Curved` / `6.74" Flat` / `6.78" AMOLED`)
- *         2. Dimensions (e.g., `164.2 × 74.4 mm`, omitted if unavailable)
- *         3. Verified cutout pill (e.g., `Punch-Hole` / `Pill / Island`, omitted if null)
+ * Top Model Card reading GSMArena web pages directly (no API keys or paid services):
+ * - Left: 72.dp × 98.dp fitted photo frame (no cropping, skeleton while loading, phone/tablet
+ *   placeholder when missing/blocked/offline, tap for full-screen zoomable lightbox).
+ * - Right: Model Name + Brand Badge + Smartphone/Tablet label, followed immediately by
+ *   Screen Size and Dimensions first, or skeleton while loading, or "View on GSMArena" button
+ *   when blocked, rate-limited, offline, or not found.
+ * - Bottom section (only when available): Resolution, Display Type, Launch Date, Chipset,
+ *   Memory, and Battery — strictly omitting missing fields.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CompactDeviceSpecHeaderCard(
-    spec: DeviceSpec?,
+    cardState: GsmArenaModelCardState,
     fallbackTitle: String,
-    fallbackPhotoUrl: String,
     cardRadius: androidx.compose.ui.unit.Dp,
-    onPhotoClick: (url: String, title: String, subtitle: String) -> Unit
+    onPhotoClick: (url: String, title: String, subtitle: String) -> Unit,
+    onViewOnGsmArena: (searchUrl: String) -> Unit
 ) {
     val colors = NeoTheme.colors
+    val uiConfig = NeoTheme.uiConfig
     val context = LocalContext.current
-    val displayTitle = spec?.model?.takeIf { it.isNotBlank() } ?: fallbackTitle
-    val brandBadge = (spec?.brand?.takeIf { it.isNotBlank() }
-        ?: GsmArenaRepository.extractBrandFromModel(displayTitle)).uppercase(Locale.ROOT)
-    val photoUrl = spec?.imageUrl?.takeIf { GsmArenaRepository.isTrustedDeviceImageUrl(it) }
-        ?: fallbackPhotoUrl.takeIf { GsmArenaRepository.isTrustedDeviceImageUrl(it) }
-        ?: ""
-    val isTablet = spec?.isTablet() == true ||
-        DeviceSpecEntity.inferDeviceType(displayTitle) == DeviceSpecEntity.DEVICE_TYPE_TABLET
+
+    val specs = cardState.specs
+    val displayTitle = cardState.displayModelName.ifBlank { fallbackTitle }
+    val displayBrand = cardState.displayBrand.trim().uppercase(Locale.ROOT)
+    val deviceTypeLabel = cardState.deviceTypeLabel.ifBlank { "Smartphone" }
+    val isTablet = deviceTypeLabel.equals("Tablet", ignoreCase = true)
     val placeholderIcon = if (isTablet) Icons.Default.TabletAndroid else Icons.Default.Smartphone
 
-    val displayProfilePill = remember(spec, isTablet) {
-        spec?.formattedDisplayPill() ?: if (isTablet) "Tablet" else "Smartphone"
+    val photoUri = cardState.photoUri?.takeIf { it.isNotBlank() }
+    var isPhotoError by remember(photoUri) { mutableStateOf(false) }
+
+    val isLoadingSkeleton = cardState.isLoading
+    val shimmerProgress = if (isLoadingSkeleton) rememberNeoShimmerProgress() else 0f
+    val shimmerModifier = if (!isLoadingSkeleton) {
+        Modifier
+    } else if (uiConfig.animationsDisabled) {
+        Modifier.background(colors.secondaryCard)
+    } else {
+        val baseColor = colors.secondaryCard
+        val highlightColor = colors.surfaceContainerHigh
+        Modifier.drawWithCache {
+            val w = size.width.coerceAtLeast(1f)
+            val brush = Brush.linearGradient(
+                colors = listOf(baseColor, highlightColor, baseColor),
+                start = Offset(0f, 0f),
+                end = Offset(w * 0.65f, size.height)
+            )
+            onDrawBehind {
+                drawRect(color = baseColor)
+                val shiftX = (shimmerProgress * 2f - 0.5f) * w
+                translate(left = shiftX) {
+                    drawRect(brush = brush)
+                }
+            }
+        }
     }
-    val dimensionsPill = remember(spec) { spec?.formattedDimensionsPill() }
-    val cutoutPill = remember(spec) { spec?.formattedCutoutLabel() }
+
+    val priorityGlassSpecs = remember(specs) {
+        buildList {
+            specs?.screenSize?.takeIf { it.isNotBlank() }?.let { add("Screen Size" to it) }
+            specs?.dimensions?.takeIf { it.isNotBlank() }?.let { add("Dimensions" to it) }
+        }
+    }
+
+    val secondarySpecs = remember(specs) {
+        buildList {
+            specs?.resolution?.takeIf { it.isNotBlank() }?.let { add("Resolution" to it) }
+            specs?.displayType?.takeIf { it.isNotBlank() }?.let { add("Display Type" to it) }
+            specs?.launchDate?.takeIf { it.isNotBlank() }?.let { add("Launch Date" to it) }
+            specs?.chipset?.takeIf { it.isNotBlank() }?.let { add("Chipset" to it) }
+            specs?.memory?.takeIf { it.isNotBlank() }?.let { add("Memory" to it) }
+            specs?.battery?.takeIf { it.isNotBlank() }?.let { add("Battery" to it) }
+        }
+    }
+
+    val lightboxSubtitle = remember(specs, deviceTypeLabel) {
+        listOfNotNull(
+            specs?.screenSize?.takeIf { it.isNotBlank() },
+            specs?.dimensions?.takeIf { it.isNotBlank() },
+            deviceTypeLabel
+        ).joinToString(" • ")
+    }
+
+    val showFallbackButton = !cardState.isLoading &&
+        (cardState.showViewOnGsmArenaButton || specs == null || !specs.hasAnySpecs())
+    val gsmArenaUrlToOpen = cardState.gsmArenaSearchUrl.ifBlank {
+        GsmArenaModelCardRepository.buildSearchPageUrl(displayTitle)
+    }
 
     NeoCard(
         modifier = Modifier
@@ -1236,99 +1293,98 @@ private fun CompactDeviceSpecHeaderCard(
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Left: 62.dp × 82.dp rounded product photo in crisp white frame (tap to zoom)
+            // Left: Fitted phone photo (no cropping, tap for full-screen with zoom)
             Box(
                 modifier = Modifier
-                    .size(width = 62.dp, height = 82.dp)
+                    .size(width = 72.dp, height = 98.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(Color.White)
                     .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
-                    .clickable(enabled = photoUrl.isNotBlank()) {
-                        onPhotoClick(
-                            photoUrl,
-                            displayTitle,
-                            listOfNotNull(displayProfilePill, dimensionsPill, cutoutPill).joinToString(" • ")
-                        )
+                    .clickable(enabled = photoUri != null && !isPhotoError) {
+                        photoUri?.let { uri ->
+                            onPhotoClick(uri, displayTitle, lightboxSubtitle)
+                        }
                     }
                     .padding(4.dp)
                     .testTag("spec_header_photo"),
                 contentAlignment = Alignment.Center
             ) {
-                var isPhotoLoaded by remember(photoUrl) { mutableStateOf(false) }
-                var isPhotoError by remember(photoUrl) { mutableStateOf(false) }
-
-                if (!isPhotoLoaded || isPhotoError || photoUrl.isBlank()) {
-                    Icon(
-                        imageVector = placeholderIcon,
-                        contentDescription = null,
-                        tint = Color(0xFF94A3B8),
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-
-                if (photoUrl.isNotBlank() && !isPhotoError) {
-                    val headerImageRequest = remember(photoUrl, context) {
-                        ImageRequest.Builder(context)
-                            .data(photoUrl)
-                            .addHeader(
-                                "User-Agent",
-                                "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36"
-                            )
-                            .addHeader("Referer", "https://www.gsmarena.com/")
-                            .bitmapConfig(Bitmap.Config.ARGB_8888)
-                            .allowHardware(true)
-                            .precision(Precision.INEXACT)
-                            .size(480, 640)
-                            .diskCachePolicy(CachePolicy.ENABLED)
-                            .memoryCachePolicy(CachePolicy.ENABLED)
-                            .crossfade(true)
-                            .build()
+                when {
+                    cardState.isLoading -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(7.dp))
+                                .then(shimmerModifier)
+                                .testTag("spec_photo_skeleton")
+                        )
                     }
-                    AsyncImage(
-                        model = headerImageRequest,
-                        contentDescription = displayTitle,
-                        contentScale = ContentScale.Fit,
-                        filterQuality = FilterQuality.High,
-                        onSuccess = { isPhotoLoaded = true },
-                        onError = { isPhotoError = true },
-                        modifier = Modifier.fillMaxSize()
-                    )
+
+                    photoUri != null && !isPhotoError -> {
+                        val headerImageRequest = remember(photoUri, context) {
+                            ImageRequest.Builder(context)
+                                .data(photoUri)
+                                .bitmapConfig(Bitmap.Config.ARGB_8888)
+                                .allowHardware(true)
+                                .precision(Precision.INEXACT)
+                                .size(640, 860)
+                                .diskCachePolicy(CachePolicy.ENABLED)
+                                .memoryCachePolicy(CachePolicy.ENABLED)
+                                .crossfade(true)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = headerImageRequest,
+                            contentDescription = displayTitle,
+                            contentScale = ContentScale.Fit,
+                            filterQuality = FilterQuality.High,
+                            onError = { isPhotoError = true },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
+                    else -> {
+                        Icon(
+                            imageVector = placeholderIcon,
+                            contentDescription = displayTitle,
+                            tint = Color(0xFF94A3B8),
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
                 }
             }
 
-            // Right: Model Name + Brand Badge + Verified Spec Pills
+            // Right: Model Name, Brand + Smartphone/Tablet badges, Screen Size & Dimensions first
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = displayTitle,
-                        style = NeoTextStyles.CardTitle.copy(
-                            fontFamily = SpaceGroteskFontFamily,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = colors.textPrimary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
+                Text(
+                    text = displayTitle,
+                    style = NeoTextStyles.CardTitle.copy(
+                        fontFamily = SpaceGroteskFontFamily,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = colors.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
 
-                    if (brandBadge.isNotBlank() && !brandBadge.equals(displayTitle, ignoreCase = true)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    if (displayBrand.isNotBlank() && !displayBrand.equals(displayTitle, ignoreCase = true)) {
                         Surface(
                             shape = RoundedCornerShape(6.dp),
                             color = colors.accentContainer
                         ) {
                             Text(
-                                text = brandBadge,
+                                text = displayBrand,
                                 style = NeoTextStyles.MonoSmall.copy(
                                     fontSize = 9.5.sp,
                                     fontWeight = FontWeight.ExtraBold,
@@ -1341,76 +1397,166 @@ private fun CompactDeviceSpecHeaderCard(
                             )
                         }
                     }
-                }
 
-                // Verified Spec Pills: Display Size/Profile + Dimensions + Cutout (only when verified)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    val profileColor = when (spec?.isCurved) {
-                        true -> AccentAmber
-                        false -> AccentEmerald
-                        null -> colors.accent
-                    }
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = profileColor.copy(alpha = 0.13f),
-                        border = BorderStroke(0.8.dp, profileColor.copy(alpha = 0.32f)),
-                        modifier = Modifier.testTag("spec_pill_display")
+                        shape = RoundedCornerShape(6.dp),
+                        color = colors.secondaryCard,
+                        border = BorderStroke(0.8.dp, colors.border)
                     ) {
                         Text(
-                            text = displayProfilePill,
+                            text = deviceTypeLabel,
                             style = NeoTextStyles.MonoSmall.copy(
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold
                             ),
-                            color = profileColor,
+                            color = colors.textSecondary,
                             maxLines = 1,
                             softWrap = false,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
                         )
                     }
+                }
 
-                    if (!dimensionsPill.isNullOrBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = colors.secondaryCard,
-                            border = BorderStroke(0.8.dp, colors.border),
-                            modifier = Modifier.testTag("spec_pill_dimensions")
+                when {
+                    cardState.isLoading -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 2.dp)
+                                .testTag("spec_details_skeleton"),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(
-                                text = dimensionsPill,
-                                style = NeoTextStyles.MonoSmall.copy(
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.88f)
+                                    .height(22.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .then(shimmerModifier)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.68f)
+                                    .height(18.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .then(shimmerModifier)
                             )
                         }
                     }
 
-                    if (!cutoutPill.isNullOrBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = colors.secondaryCard,
-                            border = BorderStroke(0.8.dp, colors.border),
-                            modifier = Modifier.testTag("spec_pill_cutout")
+                    priorityGlassSpecs.isNotEmpty() -> {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(
-                                text = cutoutPill,
-                                style = NeoTextStyles.MonoSmall.copy(
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = colors.textSecondary,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
+                            priorityGlassSpecs.forEach { (label, value) ->
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = colors.accentContainer.copy(alpha = 0.55f),
+                                    border = BorderStroke(0.8.dp, colors.accent.copy(alpha = 0.28f)),
+                                    modifier = Modifier.testTag(
+                                        if (label == "Screen Size") "spec_pill_display" else "spec_pill_dimensions"
+                                    )
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                                    ) {
+                                        Text(
+                                            text = label.uppercase(Locale.ROOT),
+                                            style = NeoTextStyles.MonoSmall.copy(
+                                                fontSize = 8.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                letterSpacing = 0.3.sp
+                                            ),
+                                            color = colors.accent
+                                        )
+                                        Text(
+                                            text = value,
+                                            style = NeoTextStyles.MonoSmall.copy(
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    showFallbackButton -> {
+                        NeoSecondaryButton(
+                            text = "View on GSMArena",
+                            leadingIcon = Icons.AutoMirrored.Filled.OpenInNew,
+                            onClick = { onViewOnGsmArena(gsmArenaUrlToOpen) },
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .heightIn(min = 48.dp)
+                                .testTag("view_on_gsmarena_button"),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Remaining basic specs below (strictly omits missing fields)
+        if (!cardState.isLoading && secondarySpecs.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(10.dp))
+            NeoDivider()
+            Spacer(modifier = Modifier.height(9.dp))
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("spec_secondary_grid"),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                secondarySpecs.chunked(2).forEach { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        pair.forEach { (label, value) ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = colors.secondaryCard,
+                                border = BorderStroke(0.8.dp, colors.border),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = label.uppercase(Locale.ROOT),
+                                        style = NeoTextStyles.MonoSmall.copy(
+                                            fontSize = 8.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = 0.35.sp
+                                        ),
+                                        color = colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = value,
+                                        style = NeoTextStyles.Body.copy(
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            lineHeight = 15.sp
+                                        ),
+                                        color = colors.textPrimary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                        if (pair.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
                         }
                     }
                 }

@@ -8,13 +8,14 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [RecentSearch::class, DeviceSpecEntity::class],
-    version = 4,
+    entities = [RecentSearch::class, DeviceSpecEntity::class, GsmArenaModelCardEntity::class],
+    version = 6,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun searchDao(): SearchDao
     abstract fun deviceSpecDao(): DeviceSpecDao
+    abstract fun gsmArenaModelCardDao(): GsmArenaModelCardDao
 
     companion object {
         @Volatile
@@ -42,6 +43,51 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_6 = object : Migration(4, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                createGsmArenaModelCardsTable(db)
+            }
+        }
+
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP TABLE IF EXISTS `mobile_api_devices`")
+                createGsmArenaModelCardsTable(db)
+            }
+        }
+
+        private fun createGsmArenaModelCardsTable(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `gsmarena_model_cards` (
+                    `queryKey` TEXT NOT NULL,
+                    `canonicalModelKey` TEXT NOT NULL,
+                    `deviceUrl` TEXT NOT NULL,
+                    `modelName` TEXT NOT NULL,
+                    `brand` TEXT NOT NULL,
+                    `deviceType` TEXT NOT NULL,
+                    `screenSize` TEXT,
+                    `dimensions` TEXT,
+                    `resolution` TEXT,
+                    `displayType` TEXT,
+                    `launchDate` TEXT,
+                    `chipset` TEXT,
+                    `memory` TEXT,
+                    `battery` TEXT,
+                    `localImagePath` TEXT,
+                    `fetchedAt` INTEGER NOT NULL,
+                    PRIMARY KEY(`queryKey`)
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_gsmarena_model_cards_canonicalModelKey` ON `gsmarena_model_cards` (`canonicalModelKey`)"
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_gsmarena_model_cards_deviceUrl` ON `gsmarena_model_cards` (`deviceUrl`)"
+            )
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -49,7 +95,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "a2z_finder_database"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_6, MIGRATION_5_6)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
                     .build()

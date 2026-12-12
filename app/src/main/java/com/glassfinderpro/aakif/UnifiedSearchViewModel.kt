@@ -35,6 +35,8 @@ data class UnifiedSearchUiState(
     val hasSearched: Boolean = false,
     // Top Basic Device Spec Overview (shown immediately on both Select and Submit)
     val activeDeviceSpec: DeviceSpecEntity? = null,
+    // Direct GSMArena Top Model Card (loaded in background & cached permanently on device)
+    val gsmArenaCardState: GsmArenaModelCardState = GsmArenaModelCardState(),
     // Live GSMArena Autocomplete (up to 25 dynamic Phone & Tablet items)
     val autocompleteSuggestions: List<AutocompletePhoneItem> = emptyList(),
     val autocompleteDeviceFilter: DeviceTypeFilter = DeviceTypeFilter.ALL,
@@ -88,6 +90,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
     private val meiboRepository by lazy { WeilitelRepository() }
     private val neMinuteScraper by lazy { NEMinuteScraper(appContext) }
     private val gsmArenaRepository by lazy { GsmArenaRepository.getInstance(appContext) }
+    private val gsmArenaCardRepository by lazy { GsmArenaModelCardRepository.getInstance(appContext) }
     private val searchDao by lazy { AppDatabase.getDatabase(appContext).searchDao() }
 
     private val meiboCache = object : LruCache<String, SearchResolutionResult<ProductItem>>(48) {}
@@ -120,6 +123,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
     private var neMinuteJob: Job? = null
     private var catalogSynthesisJob: Job? = null
     private var specUpgradeJob: Job? = null
+    private var gsmArenaCardJob: Job? = null
     private var autocompleteJob: Job? = null
 
     @Volatile
@@ -432,11 +436,26 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         val snapshotBefore = _uiState.value
         val pref = preferenceOverride ?: snapshotBefore.aiModelPreference
         val currentCategoryId = snapshotBefore.selectedMeiboCategoryId
+        val immediateModelCard = GsmArenaModelCardState(
+            query = q,
+            displayModelName = initialDeviceSpec?.model?.takeIf { it.isNotBlank() } ?: q,
+            displayBrand = initialDeviceSpec?.brand?.takeIf { it.isNotBlank() }
+                ?: GsmArenaModelCardRepository.extractLeadingBrandDisplay(q),
+            deviceTypeLabel = if (initialDeviceSpec?.deviceType == DeviceSpecEntity.DEVICE_TYPE_TABLET) {
+                "Tablet"
+            } else {
+                "Smartphone"
+            },
+            isLoading = true,
+            gsmArenaSearchUrl = GsmArenaModelCardRepository.buildSearchPageUrl(q),
+            showViewOnGsmArenaButton = false
+        )
         _uiState.update {
             it.copy(
                 activeQuery = q,
                 hasSearched = true,
                 activeDeviceSpec = immediateTopSpec,
+                gsmArenaCardState = immediateModelCard,
                 aiModelPreference = pref
             )
         }
@@ -448,7 +467,21 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         neMinuteJob?.cancel()
         catalogSynthesisJob?.cancel()
         specUpgradeJob?.cancel()
+        gsmArenaCardJob?.cancel()
         lastUpgradeCandidateKey = ""
+
+        // Background GSMArena photo & spec fetch (strictly one request at a time, never delays glass results)
+        gsmArenaCardJob = viewModelScope.launch(Dispatchers.IO + safeHandler) {
+            gsmArenaCardRepository.loadModelCard(rawQuery = q) { cardState ->
+                _uiState.update { current ->
+                    if (current.activeQuery.equals(q, ignoreCase = true)) {
+                        current.copy(gsmArenaCardState = cardState)
+                    } else {
+                        current
+                    }
+                }
+            }
+        }
 
         searchMasterJob = viewModelScope.launch(Dispatchers.IO + safeHandler) {
             coroutineScope {
@@ -1190,6 +1223,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         neMinuteJob?.cancel()
         catalogSynthesisJob?.cancel()
         specUpgradeJob?.cancel()
+        gsmArenaCardJob?.cancel()
         autocompleteJob?.cancel()
         lastUpgradeCandidateKey = ""
         val current = _uiState.value
