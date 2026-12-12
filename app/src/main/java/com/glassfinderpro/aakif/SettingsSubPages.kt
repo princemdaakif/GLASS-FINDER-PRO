@@ -594,14 +594,19 @@ fun SmartSearchSettingsPage(
     onBackClick: () -> Unit
 ) {
     val coroutineScope = rememberCoroutineScope()
+    val context = LocalContext.current
     val colors = NeoTheme.colors
+    val aiRepository = remember(context) { AiResponseRepository(context) }
 
     val aiModelPref by themePreferences.aiModelPreference.collectAsStateWithLifecycle(initialValue = AiModelPreference.AUTO)
+    val defaultAiTabMode by themePreferences.defaultAiTabMode.collectAsStateWithLifecycle(initialValue = AiTabMode.SERVER_MERGE)
     val aiAutoFetchOnTab by themePreferences.aiAutoFetchOnTab.collectAsStateWithLifecycle(initialValue = true)
+    val savedGeminiKey by themePreferences.geminiApiKey.collectAsStateWithLifecycle(initialValue = "")
+    val hasGeminiKey = savedGeminiKey.isNotBlank()
 
     SettingsPageScaffold(
         title = "Smart Search",
-        subtitle = "3-Tier Consensus & Optional Cloud AI",
+        subtitle = "Server Merge & Gemini Real-Time AI",
         onBackClick = onBackClick,
         backButtonTestTag = "smart_search_back_button"
     ) {
@@ -610,7 +615,60 @@ fun SmartSearchSettingsPage(
             icon = Icons.Default.AutoAwesome
         ) {
             Text(
-                text = "CONSENSUS PROFILE",
+                text = "DEFAULT AI MODE",
+                style = NeoTextStyles.MonoSmall,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(bottom = 10.dp)
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SegmentButton(
+                    label = "SERVER MERGE",
+                    isSelected = defaultAiTabMode == AiTabMode.SERVER_MERGE,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("settings_default_ai_server_merge")
+                ) {
+                    coroutineScope.launch {
+                        themePreferences.setDefaultAiTabMode(AiTabMode.SERVER_MERGE)
+                        showSnackbar("Default AI: Server Merge (Free & Instant)")
+                    }
+                }
+                SegmentButton(
+                    label = "GEMINI REAL-TIME",
+                    isSelected = defaultAiTabMode == AiTabMode.GEMINI_REALTIME,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("settings_default_ai_gemini_realtime")
+                ) {
+                    coroutineScope.launch {
+                        themePreferences.setDefaultAiTabMode(AiTabMode.GEMINI_REALTIME)
+                        showSnackbar(
+                            if (hasGeminiKey) "Default AI: Gemini Real-Time"
+                            else "Default AI: Gemini Real-Time (Add key below)"
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = if (defaultAiTabMode == AiTabMode.GEMINI_REALTIME) {
+                    "Starts searches on Gemini 2.5 Flash + live Google Search grounding when a key is saved. You can switch anytime inside the AI card."
+                } else {
+                    "Starts searches on Server Merge (Meibo + NE-Minute + GSMArena physical lock, 100% keyless & instant). You can switch to Gemini Real-Time inside the AI card."
+                },
+                style = NeoTextStyles.Subtitle,
+                color = colors.textSecondary
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+            NeoDivider()
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Text(
+                text = "SERVER MERGE CONSENSUS PROFILE",
                 style = NeoTextStyles.MonoSmall,
                 color = colors.textSecondary,
                 modifier = Modifier.padding(bottom = 10.dp)
@@ -634,7 +692,7 @@ fun SmartSearchSettingsPage(
             }
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "Active: ${aiModelPref.primaryDisplayName} (Free keyless 3-tier Meibo + NE-Minute + GSMArena engine)",
+                text = "Active: ${aiModelPref.primaryDisplayName} (Free keyless Meibo + NE-Minute + GSMArena merge)",
                 style = NeoTextStyles.Subtitle,
                 color = colors.textSecondary
             )
@@ -644,7 +702,7 @@ fun SmartSearchSettingsPage(
 
             ModernSwitchRow(
                 title = "Auto-Load on AI Tab Switch",
-                subtitle = "Automatically compute AI Response for the current search when switching tabs",
+                subtitle = "Automatically compute AI Response for the current search when switching modes",
                 icon = Icons.Default.AutoAwesome,
                 checked = aiAutoFetchOnTab,
                 onCheckedChange = { enabled ->
@@ -653,6 +711,50 @@ fun SmartSearchSettingsPage(
                         showSnackbar(if (enabled) "Auto-load AI response enabled" else "Manual AI trigger mode")
                     }
                 }
+            )
+        }
+
+        SettingsSectionCard(
+            title = "GEMINI REAL-TIME AI",
+            icon = Icons.Default.Key,
+            headerTrailingContent = {
+                androidx.compose.material3.Surface(
+                    shape = RoundedCornerShape(7.dp),
+                    color = if (hasGeminiKey) AccentEmerald.copy(alpha = 0.16f) else colors.secondaryCard,
+                    modifier = Modifier.testTag("settings_gemini_status_badge")
+                ) {
+                    Text(
+                        text = if (hasGeminiKey) "CONNECTED" else "NOT SET",
+                        style = NeoTextStyles.MonoSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                        ),
+                        color = if (hasGeminiKey) AccentEmerald else colors.textSecondary,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        ) {
+            GeminiSetupCard(
+                initialApiKey = savedGeminiKey,
+                isKeyConfigured = hasGeminiKey,
+                onVerifyAndSaveKey = { keyInput ->
+                    val res = aiRepository.verifyGeminiApiKey(keyInput)
+                    if (res.isSuccess) {
+                        themePreferences.setGeminiApiKey(keyInput.trim())
+                        aiRepository.clearGeminiCache()
+                    }
+                    res
+                },
+                onRemoveKey = {
+                    coroutineScope.launch {
+                        themePreferences.setGeminiApiKey("")
+                        aiRepository.clearGeminiCache()
+                        showSnackbar("Gemini API key removed")
+                    }
+                },
+                showHeaderBanner = false,
+                showSnackbar = showSnackbar
             )
         }
 
@@ -679,11 +781,11 @@ fun CloudAiKeySettingsCard(
     var showKey by remember { mutableStateOf(false) }
 
     SettingsSectionCard(
-        title = "CLOUD AI KEY (OPTIONAL)",
-        icon = Icons.Default.Key
+        title = "OPTIONAL GROQ FALLBACK KEY",
+        icon = Icons.Default.Speed
     ) {
         Text(
-            text = "PROVIDER (FALLBACK WHEN NO FACTORY MOLD EXISTS)",
+            text = "FALLBACK WHEN SERVER MERGE HAS NO FACTORY MOLD",
             style = NeoTextStyles.MonoSmall,
             color = colors.textSecondary,
             modifier = Modifier.padding(bottom = 10.dp)
@@ -693,23 +795,16 @@ fun CloudAiKeySettingsCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             SegmentButton(
-                label = "OFF (LOCAL)",
-                isSelected = selectedProvider == "none",
+                label = "OFF",
+                isSelected = selectedProvider != "groq",
                 modifier = Modifier.weight(1f)
             ) {
                 selectedProvider = "none"
                 apiKeyInput = ""
                 coroutineScope.launch {
                     themePreferences.setCustomAiOverride("none", "")
-                    showSnackbar("Cloud AI key disabled — using 3-Tier Consensus")
+                    showSnackbar("Groq fallback disabled")
                 }
-            }
-            SegmentButton(
-                label = "GEMINI 2.5",
-                isSelected = selectedProvider == "gemini",
-                modifier = Modifier.weight(1f)
-            ) {
-                selectedProvider = "gemini"
             }
             SegmentButton(
                 label = "GROQ LLAMA",
@@ -722,22 +817,22 @@ fun CloudAiKeySettingsCard(
 
         Spacer(modifier = Modifier.height(10.dp))
         Text(
-            text = when (selectedProvider) {
-                "gemini" -> "Google AI Studio Free API (gemini-2.5-flash) — free tier, no credit card required. Cloud answers are strictly verified against GSMArena dimensions."
-                "groq" -> "Groq Cloud Free API (llama-3.3-70b-versatile) — ultra-fast free tier, no credit card required. Cloud answers are strictly verified against GSMArena dimensions."
-                else -> "Keyless 3-Tier Consensus runs automatically (< 1.5s) via Meibo + NE-Minute molds, GSMArena rebrands/dimensions & 1-tap Gemini/ChatGPT/DeepSeek/Claude launchers."
+            text = if (selectedProvider == "groq") {
+                "Groq Cloud Free API (llama-3.3-70b-versatile) — ultra-fast free fallback for Server Merge when no local factory mold matches."
+            } else {
+                "Server Merge runs automatically (< 1.5s) via Meibo + NE-Minute molds & GSMArena dimensions. For live web-grounded Gemini Search, use the Gemini Real-Time AI card above."
             },
             style = NeoTextStyles.Subtitle,
             color = colors.textSecondary
         )
 
-        if (selectedProvider != "none") {
+        if (selectedProvider == "groq") {
             Spacer(modifier = Modifier.height(12.dp))
             NeoTextField(
                 value = apiKeyInput,
                 onValueChange = { apiKeyInput = it },
-                label = if (selectedProvider == "gemini") "GEMINI API KEY (AIza...)" else "GROQ API KEY (gsk_...)",
-                placeholder = if (selectedProvider == "gemini") "Paste Google AI Studio key..." else "Paste Groq Console key...",
+                label = "GROQ API KEY (gsk_...)",
+                placeholder = "Paste Groq Console key...",
                 singleLine = true,
                 visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -770,7 +865,7 @@ fun CloudAiKeySettingsCard(
                         apiKeyInput = ""
                         coroutineScope.launch {
                             themePreferences.setCustomAiOverride("none", "")
-                            showSnackbar("Cloud AI key cleared")
+                            showSnackbar("Groq fallback key cleared")
                         }
                     },
                     backgroundColor = colors.secondaryCard,
@@ -784,12 +879,11 @@ fun CloudAiKeySettingsCard(
                     onClick = {
                         val trimmed = apiKeyInput.trim()
                         if (trimmed.isEmpty()) {
-                            showSnackbar("Enter a valid ${if (selectedProvider == "gemini") "Gemini" else "Groq"} API key")
+                            showSnackbar("Enter a valid Groq API key")
                         } else {
                             coroutineScope.launch {
-                                themePreferences.setCustomAiOverride(selectedProvider, trimmed)
-                                val label = if (selectedProvider == "gemini") "Gemini 2.5 Flash" else "Groq Llama 3.3 70B"
-                                showSnackbar("Saved $label key ✓")
+                                themePreferences.setCustomAiOverride("groq", trimmed)
+                                showSnackbar("Saved Groq Llama 3.3 70B key ✓")
                             }
                         }
                     },

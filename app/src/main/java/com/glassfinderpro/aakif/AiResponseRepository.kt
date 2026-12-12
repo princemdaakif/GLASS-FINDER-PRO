@@ -26,13 +26,21 @@ import java.util.concurrent.TimeUnit
 private const val AI_REPO_TAG = "AiResponseRepository"
 private const val CONSENSUS_TIMEOUT_MS = 2_500L
 private const val CATALOG_SOURCE_TIMEOUT_MS = 2_200L
-private const val CLOUD_AI_TIMEOUT_MS = 5_000L
+private const val GEMINI_TIMEOUT_MS = 8_000L
+private const val CLOUD_AI_TIMEOUT_MS = 8_000L
 private const val BROWSER_USER_AGENT =
     "Mozilla/5.0 (Linux; Android 15; Pixel 9 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
 private const val GROQ_CHAT_COMPLETIONS_URL = "https://api.groq.com/openai/v1/chat/completions"
-private const val GEMINI_API_BASE_URL =
-    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key="
+private const val GEMINI_MODELS_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models"
+private const val GEMINI_GENERATE_ENDPOINT_TEMPLATE =
+    "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent"
+
+private val GEMINI_MODEL_CASCADE = listOf(
+    "gemini-2.5-flash" to "Gemini 2.5 Flash • Real-Time Search",
+    "gemini-2.5-flash-lite" to "Gemini 2.5 Flash-Lite • Real-Time Search",
+    "gemini-2.0-flash" to "Gemini 2.0 Flash • Real-Time Search"
+)
 
 private const val CLOUD_AI_SYSTEM_PROMPT =
     "You are a mobile tempered glass compatibility expert. Only output confirmed identical screen-size and cutout twin phone models as a plain bullet list (- Brand Model). If no other phone shares the exact same front glass dimensions and camera notch/cutout, reply ONLY with: NONE. Never guess or mix different screen sizes or suffix variants (such as M01 5.7\" vs M01s 6.2\" or T5 vs T5x)."
@@ -47,6 +55,19 @@ private val MARKDOWN_WRAPPER_REGEX = Regex("""[*_`]+""")
 private val NONE_REPLY_REGEX = Regex("""(?i)^\s*(?:none|no\s+match(?:es)?|no\s+confirmed|n/a|null|nothing|unique)\b""")
 private val MULTI_SPACE_REGEX = Regex("""\s+""")
 
+enum class AiTabMode(
+    val key: String,
+    val label: String
+) {
+    SERVER_MERGE("SERVER_MERGE", "Server Merge"),
+    GEMINI_REALTIME("GEMINI_REALTIME", "Gemini Real-Time");
+
+    companion object {
+        fun fromKey(raw: String?): AiTabMode =
+            entries.firstOrNull { it.key.equals(raw?.trim(), ignoreCase = true) } ?: SERVER_MERGE
+    }
+}
+
 enum class AiModelPreference(
     val key: String,
     val shortLabel: String,
@@ -57,19 +78,19 @@ enum class AiModelPreference(
         key = "auto",
         shortLabel = "Auto",
         primaryModelId = "glass-finder-consensus-ai",
-        primaryDisplayName = "Glass Finder AI • Strict 3-Tier Consensus"
+        primaryDisplayName = "Server Merge (Meibo + NE-Minute)"
     ),
     FLASH_LITE(
         key = "flash_lite",
         shortLabel = "Fast",
         primaryModelId = "glass-finder-verified-twin",
-        primaryDisplayName = "Glass Finder AI • Verified Twin Engine"
+        primaryDisplayName = "Server Merge • Verified Twin Fast"
     ),
     FLASH(
         key = "flash",
         shortLabel = "Deep",
         primaryModelId = "glass-finder-dual-catalog",
-        primaryDisplayName = "Glass Finder AI • Dual-Catalog Consensus"
+        primaryDisplayName = "Server Merge • Deep Dual-Catalog"
     );
 
     companion object {
@@ -77,6 +98,13 @@ enum class AiModelPreference(
             entries.firstOrNull { it.key.equals(raw?.trim(), ignoreCase = true) } ?: AUTO
     }
 }
+
+@Immutable
+data class GeminiKeyVerifyResult(
+    val isSuccess: Boolean,
+    val message: String,
+    val activeModelId: String = "gemini-2.5-flash"
+)
 
 @Immutable
 data class MatchedPhoneItem(
@@ -112,37 +140,39 @@ data class AiCompatibilityResponse(
     val excludedCount: Int = 0,
     val activeSources: List<String> = emptyList(),
     val isExactFitOnly: Boolean = false,
-    val exactFitHint: String? = null
+    val exactFitHint: String? = null,
+    val aiTabMode: AiTabMode = AiTabMode.SERVER_MERGE,
+    val isGroundedWithGoogleSearch: Boolean = false,
+    val requiresGeminiSetup: Boolean = false
 )
 
 private data class CloudAiQueryResult(
     val models: List<String>,
     val respondingAiName: String,
     val modelId: String,
-    val confirmedNone: Boolean
+    val confirmedNone: Boolean,
+    val isGroundedWithGoogleSearch: Boolean = false,
+    val errorMessage: String? = null
 )
 
 /**
- * Fast, 3-Tier Tempered-Glass Compatibility Engine for Glass Finder by AAKIF:
- * - Zero API keys, zero tokens, and zero accounts required out of the box (< 1.5s local/catalog consensus).
- * - Tier 1: Meibo + NE-Minute Verified Factory Mold Consensus (matches both full query AND
- *   brand-stripped canonical query; trusts all siblings listed on verified factory molds).
- * - Tier 2: GSMArena "Known as" Rebrands + Strict Physical Dimension Lock (±0.20mm H, ±0.15mm W,
- *   matching Flat/Curved profile & cutout).
- * - Tier 3: Audited Offline Twin Aliases (`assets/model_aliases.json`).
- * - Optional Cloud AI Tier: When factory molds find no entry AND the user configured a free
- *   Google Gemini AI Studio (`gemini-2.5-flash`) or Groq (`llama-3.3-70b-versatile`) key in
- *   Settings -> Smart Search, queries that model directly and gates results via GSMArena dimensions.
- * - Fallback: Honest "EXACT MODEL ONLY • NO SHARED TWIN" state with 1-tap Gemini, ChatGPT,
- *   DeepSeek, and Claude launchers using the user's logged-in accounts.
+ * Dual-Mode Tempered-Glass Compatibility Engine for Glass Finder by AAKIF:
+ * 1. `Server Merge`: Free & instant 3-Tier Consensus (Meibo + NE-Minute factory molds with
+ *    brand-stripped matching & full mold trust + GSMArena "Known as" & physical dimension lock +
+ *    Audited local twin aliases).
+ * 2. `Gemini Real-Time`: Google Gemini API cascade (`gemini-2.5-flash` -> `gemini-2.5-flash-lite` ->
+ *    `gemini-2.0-flash`) with real-time Google Search grounding (`tools: [{"google_search": {}}]`),
+ *    strict anti-hallucination prompt, and suffix-isolation filtering.
  */
 class AiResponseRepository(context: Context) {
 
     companion object {
-        const val AI_NAME_THREE_SOURCE_FUSION = "Glass Finder AI • 3-Tier Consensus"
-        const val AI_NAME_VERIFIED_TWIN = "Glass Finder AI • Verified Twin Engine"
-        const val AI_NAME_DUAL_CATALOG = "Glass Finder AI • Factory Mold Consensus"
-        const val AI_NAME_GEMINI_FLASH = "Gemini 2.5 Flash"
+        const val AI_NAME_SERVER_MERGE = "Server Merge (Meibo + NE-Minute)"
+        const val AI_NAME_THREE_SOURCE_FUSION = "Server Merge (Meibo + NE-Minute)"
+        const val AI_NAME_VERIFIED_TWIN = "Server Merge (Meibo + NE-Minute)"
+        const val AI_NAME_DUAL_CATALOG = "Server Merge (Meibo + NE-Minute)"
+        const val AI_NAME_GEMINI_FLASH = "Gemini 2.5 Flash • Real-Time Search"
+        const val AI_NAME_GEMINI_SETUP = "Gemini Real-Time • Setup Needed"
         const val AI_NAME_GROQ_LLAMA = "Groq • Llama 3.3 70B"
         const val AI_NAME_EXACT_FIT = "Glass Finder AI • Exact Fit Lock"
         const val STAGE_EXACT_FIT_ONLY = "EXACT MODEL ONLY • NO SHARED TWIN"
@@ -182,17 +212,17 @@ class AiResponseRepository(context: Context) {
     private val gsmArenaRepository by lazy { GsmArenaRepository.getInstance(appContext) }
     private val themePreferences by lazy { ThemePreferences(appContext) }
 
-    /** Dedicated 5000ms client sharing the app's connection pool for optional user-key Cloud AI calls. */
+    /** Dedicated 8000ms client sharing the app's connection pool for Gemini Real-Time & Cloud AI. */
     private val cloudAiClient: OkHttpClient by lazy {
         NetworkHelper.sharedClient(appContext).newBuilder()
-            .connectTimeout(CLOUD_AI_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .readTimeout(CLOUD_AI_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .writeTimeout(CLOUD_AI_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .connectTimeout(GEMINI_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .readTimeout(GEMINI_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .writeTimeout(GEMINI_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .retryOnConnectionFailure(false)
             .build()
     }
 
-    private val responseCache = object : LruCache<String, AiCompatibilityResponse>(64) {}
+    private val responseCache = object : LruCache<String, AiCompatibilityResponse>(96) {}
     private val cloudAiCache = object : LruCache<String, CloudAiQueryResult>(64) {}
 
     fun buildExternalAiPrompt(phoneModel: String): String {
@@ -203,8 +233,12 @@ class AiResponseRepository(context: Context) {
             "If no shared twin exists, reply NONE. Never mix different variants or screen sizes."
     }
 
-    fun getCachedResponse(query: String, preference: AiModelPreference): AiCompatibilityResponse? {
-        val key = cacheKey(query, preference)
+    fun getCachedResponse(
+        query: String,
+        preference: AiModelPreference,
+        tabMode: AiTabMode = AiTabMode.SERVER_MERGE
+    ): AiCompatibilityResponse? {
+        val key = cacheKey(query, preference, tabMode)
         return responseCache.get(key)?.copy(fromCache = true)
     }
 
@@ -213,14 +247,41 @@ class AiResponseRepository(context: Context) {
         cloudAiCache.evictAll()
     }
 
-    private fun cacheKey(query: String, preference: AiModelPreference): String {
+    fun clearGeminiCache() {
+        val snapshot = responseCache.snapshot()
+        snapshot.keys.forEach { k ->
+            if (k.startsWith("${AiTabMode.GEMINI_REALTIME.key}|")) {
+                responseCache.remove(k)
+            }
+        }
+        val cloudSnap = cloudAiCache.snapshot()
+        cloudSnap.keys.forEach { k ->
+            if (k.startsWith("gemini")) {
+                cloudAiCache.remove(k)
+            }
+        }
+    }
+
+    private fun cacheKey(
+        query: String,
+        preference: AiModelPreference,
+        tabMode: AiTabMode = AiTabMode.SERVER_MERGE
+    ): String {
         val norm = SmartQueryEngine.normalizeQueryForAi(query)
         val key = SmartQueryEngine.normalizeModelKeyForMatch(norm.coreQuery.ifBlank { query })
-        return "${preference.key}|$key"
+        return "${tabMode.key}|${preference.key}|$key"
     }
 
     private fun formatBulletList(models: List<String>): String =
         models.joinToString("\n") { "- $it" }
+
+    private fun formatSpecSummary(heroSpec: DeviceSpecEntity?): String? = heroSpec?.let { spec ->
+        val edge = if (spec.isCurved) "Curved" else "Flat"
+        val sizePart = if (spec.displayInches > 4.0) {
+            String.format(Locale.US, "%.2f\"", spec.displayInches).replace(".00\"", "\"")
+        } else ""
+        listOf(sizePart, edge, spec.formattedCutoutLabel()).filter { it.isNotBlank() }.joinToString(" • ")
+    }
 
     private data class ConsensusFusionBundle(
         val heroSpec: DeviceSpecEntity?,
@@ -229,27 +290,95 @@ class AiResponseRepository(context: Context) {
     )
 
     /**
-     * Executes the fast 3-Tier Compatibility Consensus Pipeline:
-     * 1. Verified Factory Molds (Meibo + NE-Minute with brand-stripped matching & full mold trust)
-     * 2. GSMArena "Known as" Rebrands & Strict Physical Dimension Lock (±0.20mm H, ±0.15mm W)
-     * 3. Audited Offline Twin Aliases (`assets/model_aliases.json`)
-     * + Optional Cloud AI Key Tier (Gemini 2.5 Flash / Groq Llama 3.3 70B) when configured in Settings
-     * + Honest "EXACT MODEL ONLY • NO SHARED TWIN" card when no twin exists.
+     * Lightweight Gemini API key verification using `GET /v1beta/models` with `x-goog-api-key`.
+     */
+    suspend fun verifyGeminiApiKey(rawKey: String): GeminiKeyVerifyResult = withContext(Dispatchers.IO) {
+        val trimmed = rawKey.trim()
+        if (trimmed.length < 16) {
+            return@withContext GeminiKeyVerifyResult(
+                isSuccess = false,
+                message = "Enter a valid Google AI Studio API key (starts with AIza...)"
+            )
+        }
+        try {
+            val req = Request.Builder()
+                .url(GEMINI_MODELS_ENDPOINT)
+                .get()
+                .header("Accept", "application/json")
+                .header("x-goog-api-key", trimmed)
+                .build()
+            cloudAiClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string()?.trim().orEmpty()
+                if (resp.isSuccessful && body.contains("models", ignoreCase = true)) {
+                    val detectedModel = when {
+                        body.contains("gemini-2.5-flash-lite", ignoreCase = true) &&
+                            !body.contains("gemini-2.5-flash\"", ignoreCase = true) -> "gemini-2.5-flash-lite"
+                        body.contains("gemini-2.5-flash", ignoreCase = true) -> "gemini-2.5-flash"
+                        else -> "gemini-2.0-flash"
+                    }
+                    GeminiKeyVerifyResult(
+                        isSuccess = true,
+                        message = "Verified • Gemini 2.5 Flash Ready",
+                        activeModelId = detectedModel
+                    )
+                } else {
+                    val apiErr = try {
+                        JSONObject(body).optJSONObject("error")?.optString("message", "").orEmpty().trim()
+                    } catch (_: Throwable) {
+                        ""
+                    }
+                    val userMsg = when {
+                        apiErr.contains("API key not valid", ignoreCase = true) ||
+                            resp.code == 400 || resp.code == 401 || resp.code == 403 ->
+                            apiErr.ifBlank { "Invalid Gemini API key — double-check and try again." }
+                        else -> apiErr.ifBlank { "Verification failed (HTTP ${resp.code}). Please try again." }
+                    }
+                    GeminiKeyVerifyResult(isSuccess = false, message = userMsg)
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            GeminiKeyVerifyResult(
+                isSuccess = false,
+                message = "Network error while verifying key: ${t.localizedMessage ?: "Check connection"}"
+            )
+        }
+    }
+
+    /**
+     * Executes either:
+     * - [AiTabMode.SERVER_MERGE]: Fast 3-Tier Consensus (Meibo + NE-Minute molds + GSMArena + Twins)
+     * - [AiTabMode.GEMINI_REALTIME]: Google Gemini API cascade with real-time Google Search Grounding
      */
     suspend fun fetchCompatibilityResponse(
         phoneModel: String,
         preference: AiModelPreference,
+        tabMode: AiTabMode = AiTabMode.SERVER_MERGE,
         bypassCache: Boolean = false,
         preferredGsmArenaUrl: String? = null,
+        knownHeroSpec: DeviceSpecEntity? = null,
         onStageChanged: (stageAiName: String, stageSubtitle: String) -> Unit = { _, _ -> }
     ): AiCompatibilityResponse = withContext(Dispatchers.IO) {
         val rawInput = phoneModel.trim()
-        val key = cacheKey(rawInput, preference)
+        val key = cacheKey(rawInput, preference, tabMode)
 
         if (!bypassCache) {
             responseCache.get(key)?.let { cached ->
                 return@withContext cached.copy(fromCache = true)
             }
+        }
+
+        if (tabMode == AiTabMode.GEMINI_REALTIME) {
+            return@withContext fetchGeminiRealTimeResponse(
+                rawInput = rawInput,
+                preference = preference,
+                cacheKey = key,
+                bypassCache = bypassCache,
+                preferredGsmArenaUrl = preferredGsmArenaUrl,
+                knownHeroSpec = knownHeroSpec,
+                onStageChanged = onStageChanged
+            )
         }
 
         val startMs = System.currentTimeMillis()
@@ -423,20 +552,13 @@ class AiResponseRepository(context: Context) {
         }
         val excludedCount = (allMergedNames.size - filteredNames.size).coerceAtLeast(0)
 
-        val specSummary = heroSpec?.let { spec ->
-            val edge = if (spec.isCurved) "Curved" else "Flat"
-            val sizePart = if (spec.displayInches > 4.0) {
-                String.format(Locale.US, "%.2f\"", spec.displayInches).replace(".00\"", "\"")
-            } else ""
-            listOf(sizePart, edge, spec.formattedCutoutLabel()).filter { it.isNotBlank() }.joinToString(" • ")
-        }
-
+        val specSummary = formatSpecSummary(heroSpec)
         val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
 
         // HONEST "EXACT MODEL ONLY • NO SHARED TWIN" STATE — ZERO HALLUCINATION
         if (filteredNames.isEmpty()) {
-            val respondingName = cloudAiResult?.respondingAiName ?: AI_NAME_EXACT_FIT
-            val respondingId = cloudAiResult?.modelId ?: "exact-fit-lock"
+            val respondingName = cloudAiResult?.respondingAiName ?: AI_NAME_SERVER_MERGE
+            val respondingId = cloudAiResult?.modelId ?: "server-merge-exact-fit"
             val exactHint = buildExactFitOnlyHint(effectiveHeroModel, heroSpec)
             val exactSources = ArrayList<String>(3).apply {
                 if (heroSpec != null) add("GSMArena Spec")
@@ -463,7 +585,10 @@ class AiResponseRepository(context: Context) {
                 excludedCount = excludedCount,
                 activeSources = exactSources,
                 isExactFitOnly = true,
-                exactFitHint = exactHint
+                exactFitHint = exactHint,
+                aiTabMode = AiTabMode.SERVER_MERGE,
+                isGroundedWithGoogleSearch = cloudAiResult?.isGroundedWithGoogleSearch == true,
+                requiresGeminiSetup = false
             )
             responseCache.put(key, resp)
             return@withContext resp
@@ -509,12 +634,8 @@ class AiResponseRepository(context: Context) {
             ?: heroSpec?.imageUrl.orEmpty()
 
         val engineSubtitle = when {
-            trustedCatalogModels.isNotEmpty() && heroSpec != null -> "Factory Mold + Spec Consensus"
-            trustedCatalogModels.isNotEmpty() -> "Factory Mold Consensus"
             validatedCloudAiModels.isNotEmpty() && cloudAiResult != null -> cloudAiResult.respondingAiName
-            heroSpec != null && gsmModelNames.isNotEmpty() -> "GSMArena Spec + Rebrand Match"
-            validatedTwins.isNotEmpty() -> "Verified Twin Match"
-            else -> "3-Tier Consensus"
+            else -> AI_NAME_SERVER_MERGE
         }
         val stageTag = activeSources.joinToString(" + ").ifBlank { "VERIFIED" }
 
@@ -522,7 +643,7 @@ class AiResponseRepository(context: Context) {
             query = rawInput,
             normalizedQuery = effectiveHeroModel,
             respondingAiName = engineSubtitle,
-            respondingModelId = cloudAiResult?.modelId ?: "consensus-engine-3tier",
+            respondingModelId = cloudAiResult?.modelId ?: "server-merge-3tier",
             matchedModels = filteredNames,
             rawText = formatBulletList(filteredNames),
             latencyMs = latency,
@@ -538,14 +659,481 @@ class AiResponseRepository(context: Context) {
             excludedCount = excludedCount,
             activeSources = activeSources,
             isExactFitOnly = false,
-            exactFitHint = null
+            exactFitHint = null,
+            aiTabMode = AiTabMode.SERVER_MERGE,
+            isGroundedWithGoogleSearch = cloudAiResult?.isGroundedWithGoogleSearch == true,
+            requiresGeminiSetup = false
         )
         responseCache.put(key, resp)
         resp
     }
 
     // =========================================================================
-    // OPTIONAL CLOUD AI KEY TIER (GOOGLE GEMINI 2.5 FLASH / GROQ LLAMA 3.3 70B)
+    // OPTION 2: GEMINI REAL-TIME + LIVE GOOGLE SEARCH GROUNDING
+    // =========================================================================
+
+    private suspend fun fetchGeminiRealTimeResponse(
+        rawInput: String,
+        preference: AiModelPreference,
+        cacheKey: String,
+        bypassCache: Boolean,
+        preferredGsmArenaUrl: String?,
+        knownHeroSpec: DeviceSpecEntity?,
+        onStageChanged: (stageAiName: String, stageSubtitle: String) -> Unit
+    ): AiCompatibilityResponse {
+        val startMs = System.currentTimeMillis()
+        val normalized = SmartQueryEngine.normalizeQueryForAi(rawInput)
+        val displayTarget = normalized.coreQuery.ifBlank { normalized.correctedQuery.ifBlank { rawInput } }
+
+        val localOrKnownHero = knownHeroSpec ?: gsmArenaRepository.findBestLocalSpec(displayTarget)
+        val savedKey = try {
+            themePreferences.getGeminiApiKey()
+        } catch (_: Throwable) {
+            ""
+        }
+
+        if (savedKey.isBlank()) {
+            val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+            return AiCompatibilityResponse(
+                query = rawInput,
+                normalizedQuery = localOrKnownHero?.model?.ifBlank { displayTarget } ?: displayTarget,
+                respondingAiName = AI_NAME_GEMINI_SETUP,
+                respondingModelId = "gemini-setup-required",
+                matchedModels = emptyList(),
+                rawText = "",
+                latencyMs = latency,
+                stageTag = "SETUP NEEDED",
+                specSummary = formatSpecSummary(localOrKnownHero),
+                wasTypoCorrected = normalized.wasTypoCorrected,
+                isFuzzyFallback = false,
+                fromCache = false,
+                heroSpec = localOrKnownHero,
+                masterModelName = localOrKnownHero?.model ?: displayTarget,
+                masterImageUrl = localOrKnownHero?.imageUrl.orEmpty(),
+                matchedItems = emptyList(),
+                excludedCount = 0,
+                activeSources = emptyList(),
+                isExactFitOnly = false,
+                exactFitHint = null,
+                aiTabMode = AiTabMode.GEMINI_REALTIME,
+                isGroundedWithGoogleSearch = false,
+                requiresGeminiSetup = true
+            )
+        }
+
+        onStageChanged(
+            AI_NAME_GEMINI_FLASH,
+            "Searching real-time specs via Gemini 2.5 Flash & Google Search for \"$displayTarget\"..."
+        )
+
+        val heroSpec = if (localOrKnownHero != null && localOrKnownHero.hasValidDimensions()) {
+            localOrKnownHero
+        } else {
+            withTimeoutOrNull(2_000L) {
+                try {
+                    gsmArenaRepository.getDeviceSpec(
+                        query = displayTarget,
+                        preferredDetailUrl = preferredGsmArenaUrl,
+                        forceRefresh = false
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    localOrKnownHero
+                }
+            } ?: localOrKnownHero
+        }
+
+        val effectiveHeroModel = heroSpec?.model?.ifBlank { displayTarget } ?: displayTarget
+        val specsText = buildGeminiPromptSpecs(heroSpec)
+        val geminiResult = queryGeminiRealtimeCascade(
+            apiKey = savedKey,
+            searchedModel = effectiveHeroModel,
+            specsText = specsText,
+            bypassCache = bypassCache,
+            onStageChanged = onStageChanged
+        )
+
+        val excludedKeys = heroSpec?.excludedModelKeys().orEmpty()
+        val candidateModels = geminiResult?.models.orEmpty()
+        val validatedModels = if (candidateModels.isNotEmpty()) {
+            filterGeminiRealtimeCandidates(
+                candidates = candidateModels,
+                searchedModel = effectiveHeroModel,
+                heroSpec = heroSpec
+            )
+        } else {
+            emptyList()
+        }
+
+        val mergedNames = mergeConsensusModels(
+            orderedLayers = listOf(validatedModels),
+            searchedModel = effectiveHeroModel,
+            limit = 20
+        )
+        val filteredNames = mergedNames.filterNot {
+            SmartQueryEngine.normalizeModelKeyForMatch(it) in excludedKeys
+        }
+        val excludedCount = (mergedNames.size - filteredNames.size).coerceAtLeast(0)
+        val specSummary = formatSpecSummary(heroSpec)
+        val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+        val responderName = geminiResult?.respondingAiName ?: AI_NAME_GEMINI_FLASH
+        val responderId = geminiResult?.modelId ?: "gemini-2.5-flash"
+        val grounded = geminiResult?.isGroundedWithGoogleSearch == true
+
+        if (filteredNames.isEmpty()) {
+            val errorNote = geminiResult?.errorMessage?.takeIf { it.isNotBlank() }
+            val exactHint = errorNote ?: buildExactFitOnlyHint(effectiveHeroModel, heroSpec)
+            val resp = AiCompatibilityResponse(
+                query = rawInput,
+                normalizedQuery = effectiveHeroModel,
+                respondingAiName = responderName,
+                respondingModelId = responderId,
+                matchedModels = emptyList(),
+                rawText = "",
+                latencyMs = latency,
+                stageTag = if (errorNote != null) "GEMINI ERROR" else STAGE_EXACT_FIT_ONLY,
+                specSummary = specSummary,
+                wasTypoCorrected = normalized.wasTypoCorrected,
+                isFuzzyFallback = false,
+                fromCache = false,
+                heroSpec = heroSpec,
+                masterModelName = effectiveHeroModel,
+                masterImageUrl = heroSpec?.imageUrl.orEmpty(),
+                matchedItems = emptyList(),
+                excludedCount = excludedCount,
+                activeSources = listOfNotNull(
+                    if (grounded) "Google Search" else null,
+                    "Gemini Real-Time"
+                ),
+                isExactFitOnly = true,
+                exactFitHint = exactHint,
+                aiTabMode = AiTabMode.GEMINI_REALTIME,
+                isGroundedWithGoogleSearch = grounded,
+                requiresGeminiSetup = false
+            )
+            if (errorNote == null) {
+                responseCache.put(cacheKey, resp)
+            }
+            return resp
+        }
+
+        val specByKey = HashMap<String, DeviceSpecEntity>().apply {
+            heroSpec?.let { put(it.modelKey, it) }
+        }
+        val geminiKeySet = filteredNames.map { SmartQueryEngine.normalizeModelKeyForMatch(it) }.toSet()
+        val effectiveHeroKey = SmartQueryEngine.normalizeModelKeyForMatch(effectiveHeroModel)
+        val masterCandidate = selectMasterModel(
+            searchedModel = effectiveHeroModel,
+            heroSpec = heroSpec,
+            siblings = filteredNames,
+            specByKey = specByKey
+        )
+        val masterKey = SmartQueryEngine.normalizeModelKeyForMatch(masterCandidate)
+
+        val matchedItems = buildMatchedPhoneItems(
+            searchedModel = effectiveHeroModel,
+            searchedKey = effectiveHeroKey,
+            heroSpec = heroSpec,
+            masterKey = masterKey,
+            siblingModels = filteredNames,
+            specByKey = specByKey,
+            twinKeySet = emptySet(),
+            gsmKeySet = emptySet(),
+            cloudAiKeySet = geminiKeySet
+        )
+        val masterImage = matchedItems.firstOrNull { it.modelKey == masterKey }?.imageUrl
+            ?: heroSpec?.imageUrl.orEmpty()
+
+        val resp = AiCompatibilityResponse(
+            query = rawInput,
+            normalizedQuery = effectiveHeroModel,
+            respondingAiName = responderName,
+            respondingModelId = responderId,
+            matchedModels = filteredNames,
+            rawText = formatBulletList(filteredNames),
+            latencyMs = latency,
+            stageTag = if (grounded) "Google Search + Gemini" else "Gemini Real-Time",
+            specSummary = specSummary,
+            wasTypoCorrected = normalized.wasTypoCorrected,
+            isFuzzyFallback = false,
+            fromCache = false,
+            heroSpec = heroSpec,
+            masterModelName = masterCandidate,
+            masterImageUrl = masterImage,
+            matchedItems = matchedItems,
+            excludedCount = excludedCount,
+            activeSources = listOfNotNull(
+                if (grounded) "Google Search" else null,
+                "Gemini"
+            ),
+            isExactFitOnly = false,
+            exactFitHint = null,
+            aiTabMode = AiTabMode.GEMINI_REALTIME,
+            isGroundedWithGoogleSearch = grounded,
+            requiresGeminiSetup = false
+        )
+        responseCache.put(cacheKey, resp)
+        return resp
+    }
+
+    private fun buildGeminiPromptSpecs(heroSpec: DeviceSpecEntity?): String {
+        if (heroSpec == null) return "Verify live via Google Search"
+        val parts = ArrayList<String>(4)
+        if (heroSpec.displayInches > 4.0) {
+            val formatted = String.format(Locale.US, "%.2f\"", heroSpec.displayInches)
+                .replace(".00\"", "\"")
+            parts.add(formatted)
+        }
+        parts.add(if (heroSpec.isCurved) "Curved glass" else "Flat glass")
+        if (heroSpec.hasValidDimensions()) {
+            parts.add(String.format(Locale.US, "%.1f x %.1f mm", heroSpec.heightMm, heroSpec.widthMm))
+        }
+        val cutout = heroSpec.formattedCutoutLabel()
+        if (cutout.isNotBlank()) parts.add(cutout)
+        return parts.joinToString(", ").ifBlank { "Verify live via Google Search" }
+    }
+
+    private suspend fun queryGeminiRealtimeCascade(
+        apiKey: String,
+        searchedModel: String,
+        specsText: String,
+        bypassCache: Boolean,
+        onStageChanged: (stageAiName: String, stageSubtitle: String) -> Unit
+    ): CloudAiQueryResult? {
+        val modelKey = SmartQueryEngine.normalizeModelKeyForMatch(searchedModel)
+        if (modelKey.length < 2) return null
+        val cloudKey = "gemini_rt|$modelKey"
+
+        if (!bypassCache) {
+            cloudAiCache.get(cloudKey)?.let { return it }
+        }
+
+        val prompt = buildString {
+            appendLine("Find exact tempered glass matching phone models for: $searchedModel (Screen specs if known: $specsText).")
+            appendLine("Verify exact screen diagonal, flat vs curved glass edge, and camera cutout using real-time specs.")
+            append("Show only confirmed matching models in a plain bullet list (- Brand Model). No explanations or extra text. Never guess or mix different screen sizes (such as M01 vs M01s or T5 vs T5x). If no other model shares the exact same glass, output only: NONE.")
+        }
+
+        var lastErrorMsg: String? = null
+        for ((modelId, displayName) in GEMINI_MODEL_CASCADE) {
+            currentCoroutineContext().ensureActive()
+            onStageChanged(
+                displayName,
+                "Querying $displayName with live Google Search for \"$searchedModel\"..."
+            )
+
+            // Attempt 1: With live Google Search Grounding (`"tools": [{"google_search": {}}]`)
+            val groundedCall = postGeminiRealtimeGenerateContent(
+                apiKey = apiKey,
+                modelId = modelId,
+                prompt = prompt,
+                useGoogleSearchGrounding = true
+            )
+            if (groundedCall.text != null) {
+                val parsed = parseCloudAiReply(
+                    rawReply = groundedCall.text,
+                    searchedModel = searchedModel,
+                    aiName = displayName,
+                    modelId = modelId,
+                    isGrounded = groundedCall.isGrounded
+                )
+                cloudAiCache.put(cloudKey, parsed)
+                return parsed
+            }
+
+            // Automatic single retry without "tools" if free-tier project/model restricts grounding
+            if (groundedCall.shouldRetryWithoutTools) {
+                val plainCall = postGeminiRealtimeGenerateContent(
+                    apiKey = apiKey,
+                    modelId = modelId,
+                    prompt = prompt,
+                    useGoogleSearchGrounding = false
+                )
+                if (plainCall.text != null) {
+                    val parsed = parseCloudAiReply(
+                        rawReply = plainCall.text,
+                        searchedModel = searchedModel,
+                        aiName = displayName,
+                        modelId = modelId,
+                        isGrounded = false
+                    )
+                    cloudAiCache.put(cloudKey, parsed)
+                    return parsed
+                }
+                if (!plainCall.errorMessage.isNullOrBlank()) {
+                    lastErrorMsg = plainCall.errorMessage
+                }
+                if (plainCall.isInvalidKeyError) {
+                    return CloudAiQueryResult(
+                        models = emptyList(),
+                        respondingAiName = displayName,
+                        modelId = modelId,
+                        confirmedNone = false,
+                        errorMessage = lastErrorMsg
+                    )
+                }
+            } else {
+                if (!groundedCall.errorMessage.isNullOrBlank()) {
+                    lastErrorMsg = groundedCall.errorMessage
+                }
+                if (groundedCall.isInvalidKeyError) {
+                    return CloudAiQueryResult(
+                        models = emptyList(),
+                        respondingAiName = displayName,
+                        modelId = modelId,
+                        confirmedNone = false,
+                        errorMessage = lastErrorMsg
+                    )
+                }
+            }
+        }
+
+        return CloudAiQueryResult(
+            models = emptyList(),
+            respondingAiName = AI_NAME_GEMINI_FLASH,
+            modelId = "gemini-2.5-flash",
+            confirmedNone = false,
+            errorMessage = lastErrorMsg ?: "Gemini Real-Time temporarily unavailable. Check your key or connection."
+        )
+    }
+
+    private data class GeminiRawCallResult(
+        val text: String? = null,
+        val isGrounded: Boolean = false,
+        val shouldRetryWithoutTools: Boolean = false,
+        val isInvalidKeyError: Boolean = false,
+        val errorMessage: String? = null
+    )
+
+    private suspend fun postGeminiRealtimeGenerateContent(
+        apiKey: String,
+        modelId: String,
+        prompt: String,
+        useGoogleSearchGrounding: Boolean
+    ): GeminiRawCallResult = withTimeoutOrNull(GEMINI_TIMEOUT_MS + 500L) {
+        try {
+            val payload = JSONObject().apply {
+                put(
+                    "contents",
+                    JSONArray().put(
+                        JSONObject().put(
+                            "parts",
+                            JSONArray().put(JSONObject().put("text", prompt))
+                        )
+                    )
+                )
+                if (useGoogleSearchGrounding) {
+                    put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
+                }
+                put("generationConfig", JSONObject().put("temperature", 0.0))
+            }
+            val url = String.format(Locale.US, GEMINI_GENERATE_ENDPOINT_TEMPLATE, modelId)
+            val req = Request.Builder()
+                .url(url)
+                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .header("Accept", "application/json")
+                .header("x-goog-api-key", apiKey.trim())
+                .build()
+
+            cloudAiClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string()?.trim().orEmpty()
+                if (!resp.isSuccessful) {
+                    val errMsg = try {
+                        JSONObject(body).optJSONObject("error")?.optString("message", "").orEmpty().trim()
+                    } catch (_: Throwable) {
+                        ""
+                    }
+                    val invalidKey = errMsg.contains("API key not valid", ignoreCase = true) ||
+                        errMsg.contains("API_KEY_INVALID", ignoreCase = true) ||
+                        resp.code == 401
+                    val toolRestricted = useGoogleSearchGrounding && !invalidKey && (
+                        resp.code == 400 || resp.code == 403 ||
+                            errMsg.contains("google_search", ignoreCase = true) ||
+                            errMsg.contains("tool", ignoreCase = true) ||
+                            errMsg.contains("search", ignoreCase = true) ||
+                            errMsg.contains("grounding", ignoreCase = true)
+                        )
+                    return@withTimeoutOrNull GeminiRawCallResult(
+                        shouldRetryWithoutTools = toolRestricted,
+                        isInvalidKeyError = invalidKey,
+                        errorMessage = errMsg.ifBlank { "Gemini HTTP ${resp.code}" }
+                    )
+                }
+
+                if (body.isBlank()) {
+                    return@withTimeoutOrNull GeminiRawCallResult(errorMessage = "Empty Gemini response")
+                }
+
+                val json = JSONObject(body)
+                val firstCandidate = json.optJSONArray("candidates")?.optJSONObject(0)
+                    ?: return@withTimeoutOrNull GeminiRawCallResult(errorMessage = "No Gemini candidates returned")
+
+                val parts = firstCandidate.optJSONObject("content")?.optJSONArray("parts")
+                val textBuilder = StringBuilder()
+                if (parts != null) {
+                    for (i in 0 until parts.length()) {
+                        val t = parts.optJSONObject(i)?.optString("text", "").orEmpty()
+                        if (t.isNotBlank()) {
+                            if (textBuilder.isNotEmpty()) textBuilder.append('\n')
+                            textBuilder.append(t)
+                        }
+                    }
+                }
+                val finalText = textBuilder.toString().trim().takeIf { it.isNotBlank() }
+                val groundingMeta = firstCandidate.optJSONObject("groundingMetadata")
+                val hasGrounding = groundingMeta != null && (
+                    groundingMeta.length() > 0 ||
+                        (groundingMeta.optJSONArray("webSearchQueries")?.length() ?: 0) > 0 ||
+                        (groundingMeta.optJSONArray("groundingChunks")?.length() ?: 0) > 0 ||
+                        groundingMeta.has("searchEntryPoint")
+                    )
+
+                GeminiRawCallResult(
+                    text = finalText,
+                    isGrounded = hasGrounding
+                )
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Log.d(AI_REPO_TAG, "Gemini Real-Time POST skipped ($modelId): ${t.message}")
+            GeminiRawCallResult(errorMessage = t.localizedMessage ?: "Connection timeout")
+        }
+    } ?: GeminiRawCallResult(errorMessage = "Gemini request timed out after 8s")
+
+    private suspend fun filterGeminiRealtimeCandidates(
+        candidates: List<String>,
+        searchedModel: String,
+        heroSpec: DeviceSpecEntity?
+    ): List<String> = coroutineScope {
+        candidates.take(12).map { candidate ->
+            async(Dispatchers.IO) {
+                if (SmartQueryEngine.areExactSameModel(searchedModel, candidate)) return@async null
+                if (SmartQueryEngine.hasSeriesVariantConflict(searchedModel, candidate)) return@async null
+                if (SmartQueryEngine.hasTierOrScreenConflict(searchedModel, candidate) &&
+                    !SmartQueryEngine.areVerifiedTwins(searchedModel, candidate)
+                ) {
+                    return@async null
+                }
+                if (heroSpec != null) {
+                    val localCand = gsmArenaRepository.findBestLocalSpec(candidate)
+                    if (localCand != null && !gsmArenaRepository.isModelPhysicallyCompatibleWithHero(
+                            hero = heroSpec,
+                            candidateModel = candidate,
+                            allowSameDisplayFactoryMold = false
+                        )
+                    ) {
+                        return@async null
+                    }
+                }
+                candidate
+            }
+        }.awaitAll().filterNotNull()
+    }
+
+    // =========================================================================
+    // OPTIONAL CLOUD AI KEY TIER INSIDE SERVER MERGE FALLBACK
     // =========================================================================
 
     private suspend fun queryConfiguredCloudAi(
@@ -566,21 +1154,13 @@ class AiResponseRepository(context: Context) {
         val userPrompt = "Find exact tempered glass matching phone models for: $searchedModel"
         val result = when (provider) {
             "gemini" -> {
-                onStageChanged(
-                    AI_NAME_GEMINI_FLASH,
-                    "Querying $AI_NAME_GEMINI_FLASH for exact twins of \"$searchedModel\"..."
+                queryGeminiRealtimeCascade(
+                    apiKey = apiKey,
+                    searchedModel = searchedModel,
+                    specsText = "Verify live via Google Search",
+                    bypassCache = bypassCache,
+                    onStageChanged = onStageChanged
                 )
-                val reply = postGeminiGenerateContent(apiKey, CLOUD_AI_SYSTEM_PROMPT, userPrompt)
-                if (!reply.isNullOrBlank()) {
-                    parseCloudAiReply(
-                        rawReply = reply,
-                        searchedModel = searchedModel,
-                        aiName = AI_NAME_GEMINI_FLASH,
-                        modelId = "gemini-2.5-flash"
-                    )
-                } else {
-                    null
-                }
             }
             "groq" -> {
                 onStageChanged(
@@ -655,56 +1235,6 @@ class AiResponseRepository(context: Context) {
         }
     }
 
-    private suspend fun postGeminiGenerateContent(
-        apiKey: String,
-        systemPrompt: String,
-        userPrompt: String
-    ): String? = withTimeoutOrNull(CLOUD_AI_TIMEOUT_MS + 400L) {
-        try {
-            val payload = JSONObject().apply {
-                put(
-                    "systemInstruction",
-                    JSONObject().put(
-                        "parts",
-                        JSONArray().put(JSONObject().put("text", systemPrompt))
-                    )
-                )
-                put(
-                    "contents",
-                    JSONArray().put(
-                        JSONObject().put(
-                            "parts",
-                            JSONArray().put(JSONObject().put("text", userPrompt))
-                        )
-                    )
-                )
-                put("generationConfig", JSONObject().put("temperature", 0.0))
-            }
-            val req = Request.Builder()
-                .url("$GEMINI_API_BASE_URL${URLEncoder.encode(apiKey, "UTF-8")}")
-                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-                .header("Accept", "application/json")
-                .build()
-            cloudAiClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@withTimeoutOrNull null
-                val body = resp.body?.string()?.trim().orEmpty()
-                if (body.isBlank()) return@withTimeoutOrNull null
-                val json = JSONObject(body)
-                val candidates = json.optJSONArray("candidates") ?: return@withTimeoutOrNull null
-                val parts = candidates.optJSONObject(0)
-                    ?.optJSONObject("content")
-                    ?.optJSONArray("parts")
-                    ?: return@withTimeoutOrNull null
-                parts.optJSONObject(0)?.optString("text", "")?.trim()?.takeIf { it.isNotBlank() }
-            }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (t: Throwable) {
-            Log.d(AI_REPO_TAG, "Gemini 2.5 Flash request skipped: ${t.message}")
-            null
-        }
-    }
-
     private fun extractTextFromAiBody(body: String): String? {
         val trimmed = body.trim()
         if (trimmed.isEmpty()) return null
@@ -743,7 +1273,8 @@ class AiResponseRepository(context: Context) {
         rawReply: String,
         searchedModel: String,
         aiName: String,
-        modelId: String
+        modelId: String,
+        isGrounded: Boolean = false
     ): CloudAiQueryResult {
         val withoutThink = rawReply.replace(Regex("""(?is)<think>.*?</think>"""), " ").trim()
         if (withoutThink.isBlank() || NONE_REPLY_REGEX.containsMatchIn(withoutThink)) {
@@ -751,11 +1282,12 @@ class AiResponseRepository(context: Context) {
                 models = emptyList(),
                 respondingAiName = aiName,
                 modelId = modelId,
-                confirmedNone = true
+                confirmedNone = true,
+                isGroundedWithGoogleSearch = isGrounded
             )
         }
 
-        val parsed = ArrayList<String>(10)
+        val parsed = ArrayList<String>(12)
         val seen = HashSet<String>()
         for (rawLine in withoutThink.lines()) {
             val trimmed = rawLine.trim()
@@ -765,7 +1297,8 @@ class AiResponseRepository(context: Context) {
                     models = emptyList(),
                     respondingAiName = aiName,
                     modelId = modelId,
-                    confirmedNone = true
+                    confirmedNone = true,
+                    isGroundedWithGoogleSearch = isGrounded
                 )
             }
             var candidate = BULLET_PREFIX_REGEX.replace(trimmed, "")
@@ -783,7 +1316,7 @@ class AiResponseRepository(context: Context) {
             val candKey = SmartQueryEngine.normalizeModelKeyForMatch(cleaned)
             if (candKey.length >= 3 && seen.add(candKey)) {
                 parsed.add(cleaned)
-                if (parsed.size >= 8) break
+                if (parsed.size >= 12) break
             }
         }
 
@@ -791,7 +1324,8 @@ class AiResponseRepository(context: Context) {
             models = parsed,
             respondingAiName = aiName,
             modelId = modelId,
-            confirmedNone = parsed.isEmpty()
+            confirmedNone = parsed.isEmpty(),
+            isGroundedWithGoogleSearch = isGrounded
         )
     }
 

@@ -168,7 +168,7 @@ object SmartQueryEngine {
         Regex("""(?i)\bnothing\s+cmf\b""") to "CMF",
         Regex("""(?i)\boppo\s+realme\b""") to "Realme",
         Regex("""(?i)\bhuawei\s+honor\b""") to "Honor",
-        Regex("""(?i)\brm\s+([a-z]?\d+[a-z]?)\b""") to "Redmi $1",
+        Regex("""(?i)\brm\s+(note\s+\d+[a-z]?|k\d+[a-z]?|[a-z]?\d+[a-z]?)\b""") to "Redmi $1",
         Regex("""(?i)\b(?:vivo|oppo|realme|xiaomi|redmi|samsung|honor)\s+(iqoo|nothing|cmf|poco|redmi|realme|oppo|oneplus|samsung|honor|moto|motorola|tecno|infinix|itel|pixel|iphone|ipad)\b""") to "$1",
         Regex("""(?i)\b(?:vivo|oppo|realme|xiaomi|redmi|samsung|honor)\s+phone\s+(\d+[a-z]?(?:\s+(?:pro|plus|lite|mini))?)\b""") to "Nothing Phone $1",
         Regex("""(?i)\b(?:vivo|oppo|realme|xiaomi|redmi|samsung|honor)\s+mt\s+([a-z]?\d+[a-z]?)\b""") to "Motorola $1",
@@ -398,8 +398,13 @@ object SmartQueryEngine {
         }
         text = MULTI_SPACE_REGEX.replace(text, " ")
             .trim()
-            .trim('-', '•', '*', ':', '.', '/', '|', '(', ')')
+            .trim('-', '•', '*', ':', '.', '/', '|')
             .trim()
+        if (text.startsWith("(") && !text.contains(")")) {
+            text = text.removePrefix("(").trim()
+        } else if (text.endsWith(")") && !text.contains("(")) {
+            text = text.removeSuffix(")").trim()
+        }
         if (text.isEmpty()) return ""
         return formatDisplayModel(text)
     }
