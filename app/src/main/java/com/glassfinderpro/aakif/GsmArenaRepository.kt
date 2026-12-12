@@ -44,12 +44,15 @@ import kotlin.math.abs
 
 private const val GSM_TAG = "GsmArenaRepository"
 private const val GSM_BASE_URL = "https://www.gsmarena.com/"
+private const val SMARTPRIX_BASE_URL = "https://www.smartprix.com/"
 private const val DEVICESPECS_BASE_URL = "https://www.devicespecifications.com/"
 private const val WIKIMEDIA_API_URL = "https://en.wikipedia.org/w/api.php"
 private const val GSM_USER_AGENT = "Mozilla/5.0"
+private const val SMARTPRIX_USER_AGENT =
+    "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36"
 private const val WIKIMEDIA_USER_AGENT = "GlassFinder-Android/1.0 (contact@glassfinder.app)"
-private const val GSM_SCRAPER_TIMEOUT_MS = 5_000L
-private const val CASCADE_SOURCE_TIMEOUT_MS = 5_000L
+private const val GSM_SCRAPER_TIMEOUT_MS = 4_000L
+private const val CASCADE_SOURCE_TIMEOUT_MS = 4_000L
 private const val HEIGHT_TOLERANCE_MM = 0.20
 private const val WIDTH_TOLERANCE_MM = 0.15
 private const val DISPLAY_INCHES_TOLERANCE = 0.03
@@ -65,7 +68,12 @@ private val GSM_BODY_DIMENSIONS_REGEX = Regex(
 )
 private val GSM_DISPLAY_INCHES_REGEX = Regex("""(\d+(?:\.\d+)?)\s*inches""", RegexOption.IGNORE_CASE)
 private val DIMENSIONS_MM_REGEX = Regex("""(\d{2,3}(?:\.\d{1,2})?)\s*[x×]\s*(\d{2,3}(?:\.\d{1,2})?)(?:\s*[x×]\s*(\d{1,2}(?:\.\d{1,2})?))?""")
+private val HEIGHT_FIELD_MM_REGEX = Regex("""(?i)\bheight\b[^0-9]{0,20}(\d{2,3}(?:\.\d{1,2})?)\s*mm""")
+private val WIDTH_FIELD_MM_REGEX = Regex("""(?i)\bwidth\b[^0-9]{0,20}(\d{2,3}(?:\.\d{1,2})?)\s*mm""")
+private val DEVICESPECS_TITLE_SUFFIX_REGEX = Regex("""(?i)\s*[-–|]\s*specifications.*$""")
+private val SMARTPRIX_TITLE_SUFFIX_REGEX = Regex("""(?i)\s*(?:price\s+in\s+india.*|full\s+specs.*|specifications.*|\(\d+\s*gb\s+ram.*)\s*$""")
 private val DISPLAY_INCHES_REGEX = Regex("""(\d{1,2}(?:\.\d{1,2})?)\s*(?:inches|inch|["”″])""", RegexOption.IGNORE_CASE)
+private val DIAGONAL_SIZE_INCHES_REGEX = Regex("""(\d{1,2}(?:\.\d{1,2})?)\s*(?:inches|inch|in\b|["”″])""", RegexOption.IGNORE_CASE)
 private val WIKI_INCH_REGEX = Regex("""(\d\.\d{1,2})\s*-?\s*inch""", RegexOption.IGNORE_CASE)
 private val QUICK_INCHES_REGEX = Regex("""(\d{1,2}(?:\.\d{1,2})?)\s*(?:["”″]|-?\s*inch(?:es)?)""", RegexOption.IGNORE_CASE)
 private val QUICK_YEAR_REGEX = Regex("""\b(202[0-6]|201[89])\b""")
@@ -81,7 +89,7 @@ private val DISPLAY_PANEL_REGEX = Regex(
     """(?i)\b(LTPO\s+AMOLED|Dynamic\s+AMOLED(?:\s+2X)?|Super\s+AMOLED|Fluid\s+AMOLED|AMOLED|P-OLED|POLED|OLED|LTPS\s+IPS\s+LCD|IPS\s+LCD|PLS\s+LCD|TFT\s+LCD|TFT)\b"""
 )
 private val PILL_SPEC_REGEX = Regex("""(?i)\b(dynamic\s+island|pill[- ]?shaped|capsule\s+cutout|magic\s+capsule|dual\s+punch)\b""")
-private val WATERDROP_SPEC_REGEX = Regex("""(?i)\b(waterdrop|dewdrop|teardrop|v[- ]?notch|u[- ]?notch|infinity[- ]?v|infinity[- ]?u|mini[- ]?drop)\b""")
+private val WATERDROP_SPEC_REGEX = Regex("""(?i)\b(water\s*drop|dew\s*drop|tear\s*drop|v[- ]?notch|u[- ]?notch|infinity[- ]?v|infinity[- ]?u|mini[- ]?drop)\b""")
 private val NOTCH_SPEC_REGEX = Regex("""(?i)\b(wide\s+notch|face\s+id\s+notch|display\s+notch)\b""")
 private val PUNCH_EXPLICIT_REGEX = Regex("""(?i)\b(punch[- ]?hole|hole[- ]?punch|pinhole|infinity[- ]?o)\b""")
 private val KNOWN_AS_PHRASE_REGEX = Regex("""(?i)(?:also\s+known\s+as|known\s+as|rebranded\s+as|sold\s+as)\s+([^.;()]+)""")
@@ -813,82 +821,11 @@ class GsmArenaRepository private constructor(context: Context) {
         return hasTrustedPhoto && hasVerifiedInches && hasValidDimensions()
     }
 
-    private fun sanitizeCachedSpec(spec: DeviceSpecEntity): DeviceSpecEntity {
-        val safeImage = if (isTrustedDeviceImageUrl(spec.imageUrl)) spec.imageUrl else ""
-        return if (safeImage != spec.imageUrl) spec.copy(imageUrl = safeImage) else spec
-    }
+    private fun sanitizeCachedSpec(spec: DeviceSpecEntity): DeviceSpecEntity =
+        sanitizeDeviceSpec(spec)
 
-    private fun mergeSpecs(base: DeviceSpecEntity?, incoming: DeviceSpecEntity?): DeviceSpecEntity? {
-        if (base == null) return incoming?.let(::sanitizeCachedSpec)
-        if (incoming == null) return sanitizeCachedSpec(base)
-
-        val baseImg = base.imageUrl.takeIf { isTrustedDeviceImageUrl(it) }.orEmpty()
-        val incImg = incoming.imageUrl.takeIf { isTrustedDeviceImageUrl(it) }.orEmpty()
-        val mergedImage = baseImg.ifBlank { incImg }
-
-        val mergedVerifiedHeight = base.verifiedHeightMm ?: incoming.verifiedHeightMm
-        val mergedVerifiedWidth = base.verifiedWidthMm ?: incoming.verifiedWidthMm
-        val mergedHeight = if (base.hasValidDimensions()) {
-            base.verifiedHeightMm?.toDouble() ?: base.heightMm
-        } else {
-            incoming.verifiedHeightMm?.toDouble() ?: incoming.heightMm
-        }
-        val mergedWidth = if (base.hasValidDimensions()) {
-            base.verifiedWidthMm?.toDouble() ?: base.widthMm
-        } else {
-            incoming.verifiedWidthMm?.toDouble() ?: incoming.widthMm
-        }
-
-        val mergedVerifiedInches = base.verifiedInches ?: incoming.verifiedInches
-        val mergedInches = (mergedVerifiedInches?.toDouble())
-            ?: if (base.displayInches > 4.0) base.displayInches else incoming.displayInches
-
-        val mergedArea = if (base.screenAreaCm2 > 0.0) base.screenAreaCm2 else incoming.screenAreaCm2
-        val mergedBodyPct = if (base.bodyToScreenPct > 0.0) base.bodyToScreenPct else incoming.bodyToScreenPct
-        val mergedVerifiedCurved = base.verifiedIsCurved ?: incoming.verifiedIsCurved
-        val mergedCurved = mergedVerifiedCurved ?: (base.isCurved || incoming.isCurved)
-        val mergedPanel = base.displayPanel?.takeIf { it.isNotBlank() }
-            ?: incoming.displayPanel?.takeIf { it.isNotBlank() }
-        val mergedVerifiedCutout = base.verifiedCutoutType?.takeIf { it.isNotBlank() }
-            ?: incoming.verifiedCutoutType?.takeIf { it.isNotBlank() }
-        val mergedLegacyCutout = mergedVerifiedCutout ?: base.cutoutType.ifBlank { incoming.cutoutType }
-
-        val mergedGsmUrl = base.gsmArenaUrl.takeIf { it.isNotBlank() } ?: incoming.gsmArenaUrl
-        val mergedBrand = base.brand.takeIf { it.isNotBlank() } ?: incoming.brand
-        val mergedModel = when {
-            base.model.length >= incoming.model.length && extractBrandFromModel(base.model).isNotBlank() -> base.model
-            extractBrandFromModel(incoming.model).isNotBlank() -> incoming.model
-            else -> base.model.ifBlank { incoming.model }
-        }
-        val mergedKnownAs = DeviceSpecEntity.encodeStringListJson(
-            (base.knownAsList() + incoming.knownAsList()).distinct()
-        )
-        val resolvedType = DeviceSpecEntity.inferDeviceType(mergedModel, mergedInches, base.deviceType)
-
-        return base.copy(
-            model = mergedModel,
-            brand = mergedBrand,
-            deviceType = resolvedType,
-            heightMm = mergedHeight,
-            widthMm = mergedWidth,
-            screenAreaCm2 = mergedArea,
-            bodyToScreenPct = mergedBodyPct,
-            displayInches = mergedInches,
-            isCurved = mergedCurved,
-            cutoutType = mergedLegacyCutout,
-            knownAsJson = mergedKnownAs,
-            imageUrl = mergedImage,
-            gsmArenaUrl = mergedGsmUrl,
-            lastUpdated = System.currentTimeMillis(),
-            isOfflineSeed = false,
-            verifiedInches = mergedVerifiedInches ?: mergedInches.takeIf { it > 4.0 }?.toFloat(),
-            verifiedIsCurved = mergedVerifiedCurved,
-            displayPanel = mergedPanel,
-            verifiedCutoutType = mergedVerifiedCutout,
-            verifiedHeightMm = mergedVerifiedHeight ?: mergedHeight.takeIf { it > 0.0 }?.toFloat(),
-            verifiedWidthMm = mergedVerifiedWidth ?: mergedWidth.takeIf { it > 0.0 }?.toFloat()
-        )
-    }
+    private fun mergeSpecs(base: DeviceSpecEntity?, incoming: DeviceSpecEntity?): DeviceSpecEntity? =
+        mergeDeviceSpecs(base, incoming)
 
     suspend fun getOrFetchDeviceSpec(
         query: String,
@@ -942,8 +879,14 @@ class GsmArenaRepository private constructor(context: Context) {
         var accumulated: DeviceSpecEntity? = cached
         val gsmBlocked = AtomicBoolean(false)
 
-        // PRIMARY SOURCE: Direct Kotlin Port of GSMArena `res.php3?sSearch=` Scraper
-        val gsmPrimary = withTimeoutOrNull(GSM_SCRAPER_TIMEOUT_MS * 2L + 1_500L) {
+        val cascadeQuery = if (extractBrandFromModel(cleanModel).isBlank() && !cleanBrandHint.isNullOrBlank()) {
+            "$cleanBrandHint $cleanModel"
+        } else {
+            cleanModel
+        }
+
+        // SCRAPER 1: GSMArena (`res.php3?sSearch=`) — 4000ms timeout
+        val gsmPrimary = withTimeoutOrNull(CASCADE_SOURCE_TIMEOUT_MS) {
             fetchSpecFromGsmArenaSource(
                 cleanModel = cleanModel,
                 preferredDetailUrl = normalizedPreferredUrl?.takeIf {
@@ -956,16 +899,36 @@ class GsmArenaRepository private constructor(context: Context) {
         }
         accumulated = mergeSpecs(accumulated, gsmPrimary)
 
-        // SECONDARY FALLBACK 1: DeviceSpecifications (only if GSMArena didn't return a complete exact match)
+        // SCRAPER 2: Smartprix Fallback (`smartprix.com/mobiles/?q=...`) — 4000ms timeout
+        // Triggers if GSMArena failed, returned 429/403, or lacks photo/specs for an Indian model
         if (accumulated == null || !accumulated.isCompleteSpec()) {
-            val fallbackQuery = if (extractBrandFromModel(cleanModel).isBlank() && !cleanBrandHint.isNullOrBlank()) {
-                "$cleanBrandHint $cleanModel"
-            } else {
-                accumulated?.model?.takeIf { it.isNotBlank() } ?: cleanModel
+            val smartprixQuery = accumulated?.model?.takeIf { it.isNotBlank() } ?: cascadeQuery
+            val smartprixHit = withTimeoutOrNull(CASCADE_SOURCE_TIMEOUT_MS) {
+                fetchSpecFromSmartprix(
+                    query = smartprixQuery,
+                    targetQueryForMatch = cleanModel,
+                    partialSpec = accumulated,
+                    resolvedBrandHint = cleanBrandHint
+                )
             }
+            if (smartprixHit != null &&
+                SmartQueryEngine.matchesExactModelVariant(
+                    candidate = smartprixHit.model,
+                    targetModel = cleanModel,
+                    knownAliases = smartprixHit.knownAsList()
+                )
+            ) {
+                accumulated = mergeSpecs(accumulated, smartprixHit)
+            }
+        }
+
+        // SCRAPER 3: DeviceSpecifications JSON + Spec Fallback — 4000ms timeout
+        // Triggers if photo or Height × Width mm dimensions are still missing after GSMArena & Smartprix
+        if (accumulated == null || !accumulated.isCompleteSpec()) {
+            val deviceSpecsQuery = accumulated?.model?.takeIf { it.isNotBlank() } ?: cascadeQuery
             val deviceSpecsHit = withTimeoutOrNull(CASCADE_SOURCE_TIMEOUT_MS) {
                 fetchSpecFromDeviceSpecifications(
-                    query = fallbackQuery,
+                    query = deviceSpecsQuery,
                     partialSpec = accumulated,
                     preferredDetailUrl = normalizedPreferredUrl?.takeIf {
                         it.contains("devicespecifications.com", ignoreCase = true)
@@ -980,28 +943,6 @@ class GsmArenaRepository private constructor(context: Context) {
                 )
             ) {
                 accumulated = mergeSpecs(accumulated, deviceSpecsHit)
-            }
-        }
-
-        // SECONDARY FALLBACK 2: Wikimedia Official Device Image API when imageUrl is still blank
-        if (accumulated == null || !isTrustedDeviceImageUrl(accumulated.imageUrl)) {
-            val wikiQuery = accumulated?.model?.takeIf { it.isNotBlank() }
-                ?: if (extractBrandFromModel(cleanModel).isBlank() && !cleanBrandHint.isNullOrBlank()) {
-                    "$cleanBrandHint $cleanModel"
-                } else {
-                    cleanModel
-                }
-            val wikiHit = withTimeoutOrNull(CASCADE_SOURCE_TIMEOUT_MS) {
-                fetchSpecFromWikipedia(wikiQuery)
-            }
-            if (wikiHit != null &&
-                SmartQueryEngine.matchesExactModelVariant(
-                    candidate = wikiHit.model,
-                    targetModel = cleanModel,
-                    knownAliases = wikiHit.knownAsList()
-                )
-            ) {
-                accumulated = mergeSpecs(accumulated, wikiHit)
             }
         }
 
@@ -1190,7 +1131,100 @@ class GsmArenaRepository private constructor(context: Context) {
     }
 
     /**
-     * Source 1: DeviceSpecifications.com JSON Search API (`index.php?sLanguage=en&action=search&search=...`)
+     * Scraper 2: Smartprix Mobile Fallback (`https://www.smartprix.com/mobiles/?q=...`).
+     * Fetches the Smartprix search results page with mobile Chrome UA & Smartprix Referer,
+     * selects ONLY the exact model variant product card (`div.sm-product a.name, a[href*="/mobiles/"][href*="-ppd"]`),
+     * parses thumbnail + display summary (`6.76 inches, ... Display with Punch Hole` / `Water Drop Notch`),
+     * and scrapes the product detail page (`Full Specs` table) for `Dimensions` (`Height × Width mm`)
+     * and `Curved` vs `Flat` display notes.
+     */
+    private suspend fun fetchSpecFromSmartprix(
+        query: String,
+        targetQueryForMatch: String,
+        partialSpec: DeviceSpecEntity?,
+        resolvedBrandHint: String? = null
+    ): DeviceSpecEntity? {
+        val primary = querySmartprixOnce(query, targetQueryForMatch, partialSpec)
+        if (primary != null) return primary
+
+        val hint = resolvedBrandHint?.trim().orEmpty()
+        if (hint.isNotBlank() && extractBrandFromModel(query).isBlank()) {
+            val branded = "$hint $query".trim()
+            if (!branded.equals(query, ignoreCase = true)) {
+                return querySmartprixOnce(branded, branded, partialSpec)
+            }
+        }
+        return null
+    }
+
+    private suspend fun querySmartprixOnce(
+        searchQuery: String,
+        targetQueryForMatch: String,
+        partialSpec: DeviceSpecEntity?
+    ): DeviceSpecEntity? {
+        val encoded = URLEncoder.encode(searchQuery.trim(), "UTF-8")
+        val searchUrl = "${SMARTPRIX_BASE_URL}mobiles/?q=$encoded"
+        currentCoroutineContext().ensureActive()
+
+        val searchHtml = fetchHtmlString(
+            url = searchUrl,
+            userAgent = SMARTPRIX_USER_AGENT,
+            referer = SMARTPRIX_BASE_URL
+        ) ?: return null
+
+        val cards = extractSmartprixSearchCards(searchHtml)
+        val chosen = pickExactSmartprixCard(targetQueryForMatch, cards) ?: return null
+
+        // Parse summary specs immediately from search card so we still return photo + inches/cutout
+        // even if the product detail request times out
+        val summarySpec = parseSmartprixCardSummary(chosen, partialSpec)
+
+        currentCoroutineContext().ensureActive()
+        val detailHtml = fetchHtmlString(
+            url = chosen.url,
+            userAgent = SMARTPRIX_USER_AGENT,
+            referer = searchUrl
+        )
+        if (detailHtml.isNullOrBlank()) {
+            return summarySpec
+        }
+        return parseSmartprixDetailHtml(
+            html = detailHtml,
+            card = chosen,
+            fallback = summarySpec ?: partialSpec
+        ) ?: summarySpec
+    }
+
+    private fun fetchHtmlString(
+        url: String,
+        userAgent: String,
+        referer: String
+    ): String? {
+        return try {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", userAgent)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .header("Referer", referer)
+                .build()
+            gsmDetailClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    Log.d(GSM_TAG, "Scraper HTTP ${resp.code} on $url")
+                    return null
+                }
+                resp.body?.string()?.takeIf { it.isNotBlank() }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Log.d(GSM_TAG, "HTML fetch skipped ($url): ${t.message}")
+            null
+        }
+    }
+
+    /**
+     * Scraper 3: DeviceSpecifications.com JSON Search API (`index.php?sLanguage=en&action=search&search=...`)
      * with HTML listing fallback. Parses exact model, brand, URL, and `/images/model/` photo.
      */
     private suspend fun searchDeviceSpecificationsCards(query: String, limit: Int): List<AutocompletePhoneItem> {
@@ -1209,9 +1243,9 @@ class GsmArenaRepository private constructor(context: Context) {
         return try {
             val req = Request.Builder()
                 .url(url)
-                .header("Accept", "application/json, text/javascript, */*; q=0.01")
+                .header("Accept", "application/json")
                 .header("X-Requested-With", "XMLHttpRequest")
-                .header("User-Agent", GSM_USER_AGENT)
+                .header("User-Agent", SMARTPRIX_USER_AGENT)
                 .header("Accept-Language", "en-US,en;q=0.9")
                 .header("Referer", DEVICESPECS_BASE_URL)
                 .build()
@@ -1401,58 +1435,10 @@ class GsmArenaRepository private constructor(context: Context) {
             }
         }
 
-        val pageTitle = doc.selectFirst("header h1, h1")?.text()?.trim()
-            ?.replace(Regex("""(?i)\s*[-–|]\s*specifications.*$"""), "")
-            ?.trim()
-            ?.ifBlank { best?.model.orEmpty() }
-            ?: best?.model.orEmpty()
-        if (pageTitle.isBlank()) return null
-
-        val imgEl = doc.selectFirst("img[src*=/images/model/], img[data-src*=/images/model/], #model-brief-specifications img")
-        val rawImg = imgEl?.absUrl("src")?.trim().orEmpty()
-            .ifBlank { imgEl?.attr("src")?.trim().orEmpty() }
-            .ifBlank { imgEl?.absUrl("data-src")?.trim().orEmpty() }
-            .ifBlank { imgEl?.attr("data-src")?.trim().orEmpty() }
-            .ifBlank { best?.imageUrl.orEmpty() }
-        val imgUrl = normalizeTrustedImageUrl(rawImg, DEVICESPECS_BASE_URL)
-
-        val briefAndTables = buildString {
-            append(doc.select(".model-brief-facts").text())
-            append(' ')
-            append(doc.select("table.model-information-table").text())
-        }
-        val inches = DISPLAY_INCHES_REGEX.find(briefAndTables)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
-            ?: (best?.displayInches ?: 0.0)
-        val isTablet = DeviceSpecEntity.inferDeviceType(pageTitle, inches, partialSpec?.deviceType) ==
-            DeviceSpecEntity.DEVICE_TYPE_TABLET
-        val resolvedType = if (isTablet) DeviceSpecEntity.DEVICE_TYPE_TABLET else DeviceSpecEntity.DEVICE_TYPE_PHONE
-        val (hMm, wMm) = extractNormalizedBodyDimensions(briefAndTables, isTablet)
-        val finalH = if (hMm > 0.0) hMm else (best?.heightMm ?: 0.0)
-        val finalW = if (wMm > 0.0) wMm else (best?.widthMm ?: 0.0)
-        val panel = extractDisplayPanel(briefAndTables)
-        val verifiedCurved = extractVerifiedCurvature(briefAndTables, pageTitle, panel)
-        val verifiedCutout = extractVerifiedCutoutType(briefAndTables, pageTitle, resolvedType)
-
-        return DeviceSpecEntity(
-            modelKey = SmartQueryEngine.normalizeModelKeyForMatch(pageTitle).ifBlank { best?.modelKey ?: "" },
-            model = pageTitle,
-            brand = extractBrandFromModel(pageTitle).ifBlank { best?.brand.orEmpty() },
-            deviceType = resolvedType,
-            heightMm = finalH,
-            widthMm = finalW,
-            displayInches = inches,
-            isCurved = verifiedCurved == true,
-            cutoutType = verifiedCutout.orEmpty(),
-            imageUrl = imgUrl,
-            gsmArenaUrl = "",
-            lastUpdated = System.currentTimeMillis(),
-            isOfflineSeed = false,
-            verifiedInches = inches.takeIf { it > 4.0 }?.toFloat(),
-            verifiedIsCurved = verifiedCurved,
-            displayPanel = panel,
-            verifiedCutoutType = verifiedCutout,
-            verifiedHeightMm = finalH.takeIf { it > 0.0 }?.toFloat(),
-            verifiedWidthMm = finalW.takeIf { it > 0.0 }?.toFloat()
+        return parseDeviceSpecificationsDetailDocument(
+            doc = doc,
+            best = best,
+            partialSpec = partialSpec
         )
     }
 
@@ -1584,35 +1570,8 @@ class GsmArenaRepository private constructor(context: Context) {
         }
     }
 
-    private fun extractNormalizedBodyDimensions(text: String, isTablet: Boolean): Pair<Double, Double> {
-        for (match in DIMENSIONS_MM_REGEX.findAll(text)) {
-            val a = match.groupValues.getOrNull(1)?.toDoubleOrNull() ?: continue
-            val b = match.groupValues.getOrNull(2)?.toDoubleOrNull() ?: continue
-            val high = maxOf(a, b)
-            val low = minOf(a, b)
-            val valid = if (isTablet) {
-                high in 180.0..360.0 && low in 110.0..260.0
-            } else {
-                high in 110.0..205.0 && low in 50.0..105.0
-            }
-            if (valid) return high to low
-        }
-        val hVal = Regex("""(?i)\bheight\b[^0-9]{0,20}(\d{2,3}(?:\.\d{1,2})?)\s*mm""").find(text)
-            ?.groupValues?.getOrNull(1)?.toDoubleOrNull()
-        val wVal = Regex("""(?i)\bwidth\b[^0-9]{0,20}(\d{2,3}(?:\.\d{1,2})?)\s*mm""").find(text)
-            ?.groupValues?.getOrNull(1)?.toDoubleOrNull()
-        if (hVal != null && wVal != null) {
-            val high = maxOf(hVal, wVal)
-            val low = minOf(hVal, wVal)
-            val valid = if (isTablet) {
-                high in 180.0..360.0 && low in 110.0..260.0
-            } else {
-                high in 110.0..205.0 && low in 50.0..105.0
-            }
-            if (valid) return high to low
-        }
-        return 0.0 to 0.0
-    }
+    private fun extractNormalizedBodyDimensions(text: String, isTablet: Boolean): Pair<Double, Double> =
+        extractBodyDimensionsMm(text, isTablet)
 
     suspend fun findBestLocalSpec(query: String, precomputedKey: String? = null): DeviceSpecEntity? =
         withContext(Dispatchers.IO) {
@@ -1885,8 +1844,8 @@ class GsmArenaRepository private constructor(context: Context) {
         try {
             val req = ImageRequest.Builder(appContext)
                 .data(normalized)
-                .addHeader("User-Agent", GSM_USER_AGENT)
-                .addHeader("Referer", GSM_BASE_URL)
+                .addHeader("User-Agent", userAgentForImageUrl(normalized))
+                .addHeader("Referer", refererForImageUrl(normalized))
                 .diskCachePolicy(CachePolicy.ENABLED)
                 .memoryCachePolicy(CachePolicy.ENABLED)
                 .build()
@@ -2328,6 +2287,490 @@ class GsmArenaRepository private constructor(context: Context) {
             return out
         }
 
+        internal data class SmartprixProductCard(
+            val title: String,
+            val url: String,
+            val thumbnailUrl: String,
+            val summaryText: String
+        )
+
+        /**
+         * Extracts candidate mobile product cards from Smartprix search HTML
+         * (`https://www.smartprix.com/mobiles/?q=...`) using:
+         * `div.sm-product a.name, a[href*="/mobiles/"][href*="-ppd"]`.
+         */
+        internal fun extractSmartprixSearchCards(html: String): List<SmartprixProductCard> {
+            if (html.isBlank()) return emptyList()
+            val doc = Jsoup.parse(html, SMARTPRIX_BASE_URL)
+            val anchors = doc.select("""div.sm-product a.name, a[href*="/mobiles/"][href*="-ppd"]""")
+            val out = ArrayList<SmartprixProductCard>()
+            val seenUrls = HashSet<String>()
+
+            for (a in anchors) {
+                val rawHref = a.attr("href").trim()
+                if (rawHref.isBlank() || !rawHref.contains("/mobiles/", ignoreCase = true)) continue
+                val fullUrl = forceHttpsUrl(a.absUrl("href").ifBlank { rawHref }, SMARTPRIX_BASE_URL)
+                if (!seenUrls.add(fullUrl)) continue
+
+                val container = a.closest("div.sm-product") ?: a.parent() ?: a
+                val rawTitle = a.text().trim()
+                    .ifBlank { container.selectFirst("a.name, h2, h3")?.text()?.trim().orEmpty() }
+                    .replace(SMARTPRIX_TITLE_SUFFIX_REGEX, "")
+                    .replace(MULTI_WHITESPACE_REGEX, " ")
+                    .trim()
+                if (rawTitle.length < 2) continue
+
+                val imgEl = container.selectFirst("img")
+                val rawThumb = imgEl?.absUrl("src")?.trim().orEmpty()
+                    .ifBlank { imgEl?.attr("src")?.trim().orEmpty() }
+                    .ifBlank { imgEl?.absUrl("data-src")?.trim().orEmpty() }
+                    .ifBlank { imgEl?.attr("data-src")?.trim().orEmpty() }
+                val thumbUrl = forceHttpsUrl(rawThumb, SMARTPRIX_BASE_URL)
+                    .takeIf { isTrustedDeviceImageUrl(it) }
+                    .orEmpty()
+
+                val summary = container.select("ul.sm-feat, .sm-feat, .sm-specs").text().trim()
+                    .ifBlank { container.text().trim() }
+
+                out.add(
+                    SmartprixProductCard(
+                        title = rawTitle,
+                        url = fullUrl,
+                        thumbnailUrl = thumbUrl,
+                        summaryText = summary
+                    )
+                )
+            }
+            return out
+        }
+
+        /**
+         * Exact Variant Link Picker for Smartprix: selects ONLY the product card matching the
+         * exact searched model variant (e.g. `"vivo T5"` selects `"Vivo T5"`, never `"Vivo T5 Pro"`
+         * or `"Vivo T5x"`).
+         */
+        internal fun pickExactSmartprixCard(
+            query: String,
+            cards: List<SmartprixProductCard>
+        ): SmartprixProductCard? {
+            if (cards.isEmpty()) return null
+            val exactMatches = cards.filter { card ->
+                SmartQueryEngine.matchesExactModelVariant(card.title, query)
+            }
+            if (exactMatches.isEmpty()) return null
+            val targetCanonical = SmartQueryEngine.canonicalVariantKey(query)
+            return exactMatches.sortedWith(
+                compareByDescending<SmartprixProductCard> {
+                    if (SmartQueryEngine.canonicalVariantKey(it.title) == targetCanonical) 1 else 0
+                }
+                    .thenBy { it.title.length }
+                    .thenByDescending { if (it.thumbnailUrl.isNotBlank()) 1 else 0 }
+            ).firstOrNull()
+        }
+
+        internal fun parseSmartprixCardSummary(
+            card: SmartprixProductCard,
+            fallback: DeviceSpecEntity? = null
+        ): DeviceSpecEntity? {
+            val title = card.title.trim()
+            if (title.isBlank()) return null
+
+            val inches = DISPLAY_INCHES_REGEX.find(card.summaryText)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+                ?: (fallback?.displayInches ?: 0.0)
+            val resolvedType = DeviceSpecEntity.inferDeviceType(title, inches, fallback?.deviceType)
+            val (hMm, wMm) = extractBodyDimensionsMm(
+                card.summaryText,
+                isTablet = resolvedType == DeviceSpecEntity.DEVICE_TYPE_TABLET
+            )
+            val finalH = if (hMm > 0.0) hMm else (fallback?.heightMm ?: 0.0)
+            val finalW = if (wMm > 0.0) wMm else (fallback?.widthMm ?: 0.0)
+            val panel = extractDisplayPanelFromText(card.summaryText) ?: fallback?.displayPanel
+            val verifiedCurved = extractVerifiedCurvatureFromDisplayType(card.summaryText)
+                ?: fallback?.verifiedIsCurved
+            val verifiedCutout = extractCutoutFromSpecText(card.summaryText, title, resolvedType)
+                ?: fallback?.verifiedCutoutType
+            val imgUrl = card.thumbnailUrl.takeIf { isTrustedDeviceImageUrl(it) }
+                ?: fallback?.imageUrl?.takeIf { isTrustedDeviceImageUrl(it) }
+                .orEmpty()
+
+            if (imgUrl.isBlank() && inches <= 4.0 && finalH <= 0.0) return null
+
+            val key = SmartQueryEngine.normalizeModelKeyForMatch(title)
+            return DeviceSpecEntity(
+                modelKey = key,
+                model = title,
+                brand = extractBrandFromModel(title),
+                deviceType = resolvedType,
+                heightMm = finalH,
+                widthMm = finalW,
+                displayInches = inches,
+                isCurved = verifiedCurved == true,
+                cutoutType = verifiedCutout.orEmpty(),
+                knownAsJson = fallback?.knownAsJson ?: "[]",
+                imageUrl = imgUrl,
+                gsmArenaUrl = fallback?.gsmArenaUrl.orEmpty(),
+                lastUpdated = System.currentTimeMillis(),
+                isOfflineSeed = false,
+                verifiedInches = inches.takeIf { it > 4.0 }?.toFloat(),
+                verifiedIsCurved = verifiedCurved,
+                displayPanel = panel,
+                verifiedCutoutType = verifiedCutout,
+                verifiedHeightMm = finalH.takeIf { it > 0.0 }?.toFloat(),
+                verifiedWidthMm = finalW.takeIf { it > 0.0 }?.toFloat()
+            )
+        }
+
+        /**
+         * Parses a Smartprix product detail page (`Full Specs` tables + header photo) for official
+         * title, image URL, `Dimensions` (`Height × Width mm`), `Display size` (`inches`), panel,
+         * cutout (`Punch Hole` / `Water Drop Notch`), and `Curved` vs `Flat` display notes.
+         */
+        internal fun parseSmartprixDetailHtml(
+            html: String,
+            card: SmartprixProductCard? = null,
+            fallback: DeviceSpecEntity? = null
+        ): DeviceSpecEntity? {
+            if (html.isBlank()) return null
+            val doc = Jsoup.parse(html, card?.url ?: SMARTPRIX_BASE_URL)
+            val rawTitle = doc.selectFirst("h1")?.text()?.trim()
+                ?.replace(SMARTPRIX_TITLE_SUFFIX_REGEX, "")
+                ?.replace(MULTI_WHITESPACE_REGEX, " ")
+                ?.trim()
+                ?.ifBlank { card?.title.orEmpty() }
+                ?: card?.title.orEmpty()
+            if (rawTitle.isBlank()) return null
+
+            val imgEl = doc.selectFirst("div.pg-prd-img img, .sm-img-slider img, div.sm-product-img img")
+            val ogImg = doc.selectFirst("meta[property=og:image]")?.attr("content")?.trim().orEmpty()
+            val rawImg = imgEl?.absUrl("src")?.trim().orEmpty()
+                .ifBlank { imgEl?.attr("src")?.trim().orEmpty() }
+                .ifBlank { imgEl?.absUrl("data-src")?.trim().orEmpty() }
+                .ifBlank { imgEl?.attr("data-src")?.trim().orEmpty() }
+                .ifBlank { ogImg }
+                .ifBlank { card?.thumbnailUrl.orEmpty() }
+                .ifBlank { fallback?.imageUrl.orEmpty() }
+            val imgUrl = forceHttpsUrl(rawImg, SMARTPRIX_BASE_URL)
+                .takeIf { isTrustedDeviceImageUrl(it) }
+                ?: card?.thumbnailUrl?.takeIf { isTrustedDeviceImageUrl(it) }
+                ?: fallback?.imageUrl?.takeIf { isTrustedDeviceImageUrl(it) }
+                .orEmpty()
+
+            val specRows = LinkedHashMap<String, String>()
+            for (tr in doc.select("table tr")) {
+                val cells = tr.select("td, th")
+                if (cells.size >= 2) {
+                    val label = cells[0].text().trim().lowercase(Locale.ROOT)
+                    val value = cells[1].text().trim()
+                    if (label.isNotBlank() && value.isNotBlank()) {
+                        val existing = specRows[label]
+                        specRows[label] = if (existing.isNullOrBlank()) value else "$existing; $value"
+                    }
+                }
+            }
+
+            val dimensionsRow = specRows["dimensions"].orEmpty()
+            val heightRow = specRows["height"].orEmpty()
+            val widthRow = specRows["width"].orEmpty()
+            val displaySizeRow = specRows["size"].orEmpty()
+                .ifBlank { specRows["display size"].orEmpty() }
+                .ifBlank { specRows["screen size"].orEmpty() }
+            val displayTypeRow = specRows["type"].orEmpty()
+                .ifBlank { specRows["display type"].orEmpty() }
+                .ifBlank { specRows["display"].orEmpty() }
+            val notchRow = specRows["notch"].orEmpty()
+                .ifBlank { specRows["screen design"].orEmpty() }
+            val featuresRow = specRows["features"].orEmpty()
+                .ifBlank { specRows["other display features"].orEmpty() }
+
+            val displayCombined = listOf(
+                displaySizeRow,
+                displayTypeRow,
+                notchRow,
+                featuresRow,
+                card?.summaryText.orEmpty()
+            ).filter { it.isNotBlank() }.joinToString(" ")
+
+            val dimensionsCombined = buildString {
+                if (dimensionsRow.isNotBlank()) append(dimensionsRow).append(' ')
+                if (heightRow.isNotBlank()) append("Height ").append(heightRow).append(' ')
+                if (widthRow.isNotBlank()) append("Width ").append(widthRow).append(' ')
+                if (isBlank()) append(doc.select("table").text())
+            }
+
+            val parsedInches = DISPLAY_INCHES_REGEX.find(displayCombined)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+            val displayInches = parsedInches ?: (fallback?.displayInches ?: 0.0)
+            val resolvedType = DeviceSpecEntity.inferDeviceType(rawTitle, displayInches, fallback?.deviceType)
+            val isTablet = resolvedType == DeviceSpecEntity.DEVICE_TYPE_TABLET
+
+            val (parsedH, parsedW) = extractBodyDimensionsMm(dimensionsCombined, isTablet)
+            val finalH = if (parsedH > 0.0) parsedH else (fallback?.heightMm ?: 0.0)
+            val finalW = if (parsedW > 0.0) parsedW else (fallback?.widthMm ?: 0.0)
+
+            val panel = extractDisplayPanelFromText(displayCombined) ?: fallback?.displayPanel
+            val verifiedCurved = extractVerifiedCurvatureFromDisplayType(displayCombined)
+                ?: fallback?.verifiedIsCurved
+            val verifiedCutout = extractCutoutFromSpecText(displayCombined, rawTitle, resolvedType)
+                ?: fallback?.verifiedCutoutType
+
+            val key = SmartQueryEngine.normalizeModelKeyForMatch(rawTitle)
+            return DeviceSpecEntity(
+                modelKey = key,
+                model = rawTitle,
+                brand = extractBrandFromModel(rawTitle),
+                deviceType = resolvedType,
+                heightMm = finalH,
+                widthMm = finalW,
+                displayInches = displayInches,
+                isCurved = verifiedCurved == true,
+                cutoutType = verifiedCutout.orEmpty(),
+                knownAsJson = fallback?.knownAsJson ?: "[]",
+                imageUrl = imgUrl,
+                gsmArenaUrl = fallback?.gsmArenaUrl.orEmpty(),
+                lastUpdated = System.currentTimeMillis(),
+                isOfflineSeed = false,
+                verifiedInches = (parsedInches ?: displayInches.takeIf { it > 4.0 })?.toFloat(),
+                verifiedIsCurved = verifiedCurved,
+                displayPanel = panel,
+                verifiedCutoutType = verifiedCutout,
+                verifiedHeightMm = (parsedH.takeIf { it > 0.0 } ?: finalH.takeIf { it > 0.0 })?.toFloat(),
+                verifiedWidthMm = (parsedW.takeIf { it > 0.0 } ?: finalW.takeIf { it > 0.0 })?.toFloat()
+            )
+        }
+
+        internal fun parseDeviceSpecificationsDetailHtml(
+            html: String,
+            best: AutocompletePhoneItem? = null,
+            partialSpec: DeviceSpecEntity? = null
+        ): DeviceSpecEntity? {
+            if (html.isBlank()) return null
+            val doc = Jsoup.parse(html, DEVICESPECS_BASE_URL)
+            return parseDeviceSpecificationsDetailDocument(doc, best, partialSpec)
+        }
+
+        internal fun parseDeviceSpecificationsDetailDocument(
+            doc: Document,
+            best: AutocompletePhoneItem? = null,
+            partialSpec: DeviceSpecEntity? = null
+        ): DeviceSpecEntity? {
+            val pageTitle = doc.selectFirst("header h1, h1")?.text()?.trim()
+                ?.replace(DEVICESPECS_TITLE_SUFFIX_REGEX, "")
+                ?.trim()
+                ?.ifBlank { best?.model.orEmpty() }
+                ?: best?.model.orEmpty()
+            if (pageTitle.isBlank()) return null
+
+            val imgEl = doc.selectFirst("img[src*=/images/model/], img[data-src*=/images/model/], #model-brief-specifications img")
+            val rawImg = imgEl?.absUrl("src")?.trim().orEmpty()
+                .ifBlank { imgEl?.attr("src")?.trim().orEmpty() }
+                .ifBlank { imgEl?.absUrl("data-src")?.trim().orEmpty() }
+                .ifBlank { imgEl?.attr("data-src")?.trim().orEmpty() }
+                .ifBlank { best?.imageUrl.orEmpty() }
+            val imgUrl = forceHttpsUrl(rawImg, DEVICESPECS_BASE_URL)
+                .takeIf { isTrustedDeviceImageUrl(it) }
+                ?: best?.imageUrl?.takeIf { isTrustedDeviceImageUrl(it) }
+                .orEmpty()
+
+            val specRows = LinkedHashMap<String, String>()
+            for (tr in doc.select("table.model-information-table tr, table tr")) {
+                val cells = tr.select("td, th")
+                if (cells.size >= 2) {
+                    val label = cells[0].text().trim().lowercase(Locale.ROOT)
+                    val value = cells[1].text().trim()
+                    if (label.isNotBlank() && value.isNotBlank()) {
+                        val existing = specRows[label]
+                        specRows[label] = if (existing.isNullOrBlank()) value else "$existing; $value"
+                    }
+                }
+            }
+
+            val briefText = doc.select(".model-brief-facts").text()
+            val tableText = doc.select("table.model-information-table").text()
+            val briefAndTables = "$briefText $tableText".trim()
+
+            val diagonalSizeRow = specRows["diagonal size"].orEmpty()
+                .ifBlank { specRows["display size"].orEmpty() }
+                .ifBlank { specRows["size"].orEmpty() }
+            val displayTypeRow = specRows["display type"].orEmpty()
+                .ifBlank { specRows["type"].orEmpty() }
+                .ifBlank { specRows["features"].orEmpty() }
+                .ifBlank { briefAndTables }
+
+            val inches = DIAGONAL_SIZE_INCHES_REGEX.find(diagonalSizeRow)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+                ?: DISPLAY_INCHES_REGEX.find(briefAndTables)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+                ?: (best?.displayInches ?: 0.0)
+            val isTablet = DeviceSpecEntity.inferDeviceType(pageTitle, inches, partialSpec?.deviceType) ==
+                DeviceSpecEntity.DEVICE_TYPE_TABLET
+            val resolvedType = if (isTablet) DeviceSpecEntity.DEVICE_TYPE_TABLET else DeviceSpecEntity.DEVICE_TYPE_PHONE
+            val (hMm, wMm) = extractBodyDimensionsMm(briefAndTables, isTablet)
+            val finalH = if (hMm > 0.0) hMm else (best?.heightMm ?: 0.0)
+            val finalW = if (wMm > 0.0) wMm else (best?.widthMm ?: 0.0)
+            val panel = extractDisplayPanelFromText(displayTypeRow)
+                ?: extractDisplayPanelFromText(briefAndTables)
+            val verifiedCurved = extractVerifiedCurvatureFromDisplayType(displayTypeRow)
+            val verifiedCutout = extractCutoutFromSpecText(briefAndTables, pageTitle, resolvedType)
+
+            return DeviceSpecEntity(
+                modelKey = SmartQueryEngine.normalizeModelKeyForMatch(pageTitle).ifBlank { best?.modelKey ?: "" },
+                model = pageTitle,
+                brand = extractBrandFromModel(pageTitle).ifBlank { best?.brand.orEmpty() },
+                deviceType = resolvedType,
+                heightMm = finalH,
+                widthMm = finalW,
+                displayInches = inches,
+                isCurved = verifiedCurved == true,
+                cutoutType = verifiedCutout.orEmpty(),
+                imageUrl = imgUrl,
+                gsmArenaUrl = "",
+                lastUpdated = System.currentTimeMillis(),
+                isOfflineSeed = false,
+                verifiedInches = inches.takeIf { it > 4.0 }?.toFloat(),
+                verifiedIsCurved = verifiedCurved,
+                displayPanel = panel,
+                verifiedCutoutType = verifiedCutout,
+                verifiedHeightMm = finalH.takeIf { it > 0.0 }?.toFloat(),
+                verifiedWidthMm = finalW.takeIf { it > 0.0 }?.toFloat()
+            )
+        }
+
+        internal fun extractBodyDimensionsMm(text: String, isTablet: Boolean): Pair<Double, Double> {
+            for (match in DIMENSIONS_MM_REGEX.findAll(text)) {
+                val a = match.groupValues.getOrNull(1)?.toDoubleOrNull() ?: continue
+                val b = match.groupValues.getOrNull(2)?.toDoubleOrNull() ?: continue
+                val high = maxOf(a, b)
+                val low = minOf(a, b)
+                val valid = if (isTablet) {
+                    high in 180.0..360.0 && low in 110.0..260.0
+                } else {
+                    high in 110.0..205.0 && low in 50.0..105.0
+                }
+                if (valid) return high to low
+            }
+            val hVal = HEIGHT_FIELD_MM_REGEX.find(text)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+            val wVal = WIDTH_FIELD_MM_REGEX.find(text)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+            if (hVal != null && wVal != null) {
+                val high = maxOf(hVal, wVal)
+                val low = minOf(hVal, wVal)
+                val valid = if (isTablet) {
+                    high in 180.0..360.0 && low in 110.0..260.0
+                } else {
+                    high in 110.0..205.0 && low in 50.0..105.0
+                }
+                if (valid) return high to low
+            }
+            return 0.0 to 0.0
+        }
+
+        internal fun extractCutoutFromSpecText(text: String, title: String, resolvedType: String): String? = when {
+            resolvedType == DeviceSpecEntity.DEVICE_TYPE_TABLET &&
+                !title.contains("ultra", ignoreCase = true) -> "bezel"
+            title.contains("iphone 14 pro", ignoreCase = true) ||
+                title.contains("iphone 15", ignoreCase = true) ||
+                title.contains("iphone 16", ignoreCase = true) ||
+                PILL_SPEC_REGEX.containsMatchIn(text) -> "pill"
+            title.contains("iphone 12", ignoreCase = true) ||
+                title.contains("iphone 13", ignoreCase = true) ||
+                title.contains("iphone 14", ignoreCase = true) ||
+                NOTCH_SPEC_REGEX.containsMatchIn(text) -> "notch"
+            WATERDROP_SPEC_REGEX.containsMatchIn(text) -> "waterdrop"
+            PUNCH_EXPLICIT_REGEX.containsMatchIn(text) -> "punch"
+            else -> null
+        }
+
+        internal fun sanitizeDeviceSpec(spec: DeviceSpecEntity): DeviceSpecEntity {
+            val safeImage = if (isTrustedDeviceImageUrl(spec.imageUrl)) spec.imageUrl else ""
+            return if (safeImage != spec.imageUrl) spec.copy(imageUrl = safeImage) else spec
+        }
+
+        internal fun mergeDeviceSpecs(base: DeviceSpecEntity?, incoming: DeviceSpecEntity?): DeviceSpecEntity? {
+            if (base == null) return incoming?.let(::sanitizeDeviceSpec)
+            if (incoming == null) return sanitizeDeviceSpec(base)
+
+            val baseImg = base.imageUrl.takeIf { isTrustedDeviceImageUrl(it) }.orEmpty()
+            val incImg = incoming.imageUrl.takeIf { isTrustedDeviceImageUrl(it) }.orEmpty()
+            val mergedImage = baseImg.ifBlank { incImg }
+
+            val mergedVerifiedHeight = base.verifiedHeightMm ?: incoming.verifiedHeightMm
+            val mergedVerifiedWidth = base.verifiedWidthMm ?: incoming.verifiedWidthMm
+            val mergedHeight = if (base.hasValidDimensions()) {
+                base.verifiedHeightMm?.toDouble() ?: base.heightMm
+            } else {
+                incoming.verifiedHeightMm?.toDouble() ?: incoming.heightMm
+            }
+            val mergedWidth = if (base.hasValidDimensions()) {
+                base.verifiedWidthMm?.toDouble() ?: base.widthMm
+            } else {
+                incoming.verifiedWidthMm?.toDouble() ?: incoming.widthMm
+            }
+
+            val mergedVerifiedInches = base.verifiedInches ?: incoming.verifiedInches
+            val mergedInches = (mergedVerifiedInches?.toDouble())
+                ?: if (base.displayInches > 4.0) base.displayInches else incoming.displayInches
+
+            val mergedArea = if (base.screenAreaCm2 > 0.0) base.screenAreaCm2 else incoming.screenAreaCm2
+            val mergedBodyPct = if (base.bodyToScreenPct > 0.0) base.bodyToScreenPct else incoming.bodyToScreenPct
+            val mergedVerifiedCurved = base.verifiedIsCurved ?: incoming.verifiedIsCurved
+            val mergedCurved = mergedVerifiedCurved ?: (base.isCurved || incoming.isCurved)
+            val mergedPanel = base.displayPanel?.takeIf { it.isNotBlank() }
+                ?: incoming.displayPanel?.takeIf { it.isNotBlank() }
+            val mergedVerifiedCutout = base.verifiedCutoutType?.takeIf { it.isNotBlank() }
+                ?: incoming.verifiedCutoutType?.takeIf { it.isNotBlank() }
+            val mergedLegacyCutout = mergedVerifiedCutout ?: base.cutoutType.ifBlank { incoming.cutoutType }
+
+            val mergedGsmUrl = base.gsmArenaUrl.takeIf { it.isNotBlank() } ?: incoming.gsmArenaUrl
+            val mergedBrand = base.brand.takeIf { it.isNotBlank() } ?: incoming.brand
+            val mergedModel = when {
+                base.model.length >= incoming.model.length && extractBrandFromModel(base.model).isNotBlank() -> base.model
+                extractBrandFromModel(incoming.model).isNotBlank() -> incoming.model
+                else -> base.model.ifBlank { incoming.model }
+            }
+            val mergedKnownAs = DeviceSpecEntity.encodeStringListJson(
+                (base.knownAsList() + incoming.knownAsList()).distinct()
+            )
+            val resolvedType = DeviceSpecEntity.inferDeviceType(mergedModel, mergedInches, base.deviceType)
+
+            return base.copy(
+                model = mergedModel,
+                brand = mergedBrand,
+                deviceType = resolvedType,
+                heightMm = mergedHeight,
+                widthMm = mergedWidth,
+                screenAreaCm2 = mergedArea,
+                bodyToScreenPct = mergedBodyPct,
+                displayInches = mergedInches,
+                isCurved = mergedCurved,
+                cutoutType = mergedLegacyCutout,
+                knownAsJson = mergedKnownAs,
+                imageUrl = mergedImage,
+                gsmArenaUrl = mergedGsmUrl,
+                lastUpdated = System.currentTimeMillis(),
+                isOfflineSeed = false,
+                verifiedInches = mergedVerifiedInches ?: mergedInches.takeIf { it > 4.0 }?.toFloat(),
+                verifiedIsCurved = mergedVerifiedCurved,
+                displayPanel = mergedPanel,
+                verifiedCutoutType = mergedVerifiedCutout,
+                verifiedHeightMm = mergedVerifiedHeight ?: mergedHeight.takeIf { it > 0.0 }?.toFloat(),
+                verifiedWidthMm = mergedVerifiedWidth ?: mergedWidth.takeIf { it > 0.0 }?.toFloat()
+            )
+        }
+
+        fun refererForImageUrl(url: String?): String {
+            val host = url?.trim()?.toHttpUrlOrNull()?.host?.lowercase(Locale.ROOT).orEmpty()
+            return when {
+                host == "smartprix.com" || host.endsWith(".smartprix.com") -> SMARTPRIX_BASE_URL
+                host == "devicespecifications.com" || host.endsWith(".devicespecifications.com") -> DEVICESPECS_BASE_URL
+                else -> GSM_BASE_URL
+            }
+        }
+
+        fun userAgentForImageUrl(url: String?): String {
+            val host = url?.trim()?.toHttpUrlOrNull()?.host?.lowercase(Locale.ROOT).orEmpty()
+            return when {
+                host == "smartprix.com" || host.endsWith(".smartprix.com") -> SMARTPRIX_USER_AGENT
+                host == "devicespecifications.com" || host.endsWith(".devicespecifications.com") -> SMARTPRIX_USER_AGENT
+                else -> GSM_USER_AGENT
+            }
+        }
+
         fun isTrustedDeviceImageUrl(url: String?): Boolean {
             val raw = url?.trim().orEmpty()
             if (!raw.startsWith("https://", ignoreCase = true)) return false
@@ -2337,6 +2780,7 @@ class GsmArenaRepository private constructor(context: Context) {
             if (path.endsWith(".svg") || path.contains("favicon") || path.contains("/logo")) return false
             return when {
                 host == "fdn2.gsmarena.com" || host == "fdn.gsmarena.com" -> true
+                host == "smartprix.com" || host.endsWith(".smartprix.com") -> true
                 host == "www.devicespecifications.com" || host == "devicespecifications.com" ->
                     path.contains("/images/model/")
                 host == "91-img.com" || host.endsWith(".91-img.com") -> true

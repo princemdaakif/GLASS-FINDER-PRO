@@ -314,4 +314,216 @@ class GsmArenaScraperAndVariantGateTest {
         assertFalse(result.siblingModels.any { it.contains("F-vi04", ignoreCase = true) })
         assertFalse(result.siblingModels.any { it.contains("W-V15", ignoreCase = true) })
     }
+
+    @Test
+    fun `Smartprix search parser isolates exact Vivo T5 variant and parses display inches and Punch Hole or Water Drop Notch`() {
+        val searchHtml = """
+            <html><body>
+              <div class="sm-product">
+                <img src="https://cdn1.smartprix.com/rx-it5pro-w280-h280/vivo-t5-pro.webp" />
+                <a class="name" href="/mobiles/vivo-t5-pro-5g-ppd111111">Vivo T5 Pro 5G</a>
+                <ul class="sm-feat specs">
+                  <li>6.78 inches, 1260 x 2800 px, 120 Hz Display with Punch Hole</li>
+                </ul>
+              </div>
+              <div class="sm-product">
+                <img src="https://cdn1.smartprix.com/rx-it5x-w280-h280/vivo-t5x.webp" />
+                <a class="name" href="/mobiles/vivo-t5x-5g-ppd222222">Vivo T5x 5G</a>
+                <ul class="sm-feat specs">
+                  <li>6.72 inches, 1080 x 2408 px, 120 Hz Display with Water Drop Notch</li>
+                </ul>
+              </div>
+              <div class="sm-product">
+                <img src="http://cdn1.smartprix.com/rx-it5-w280-h280/vivo-t5.webp" />
+                <a class="name" href="/mobiles/vivo-t5-5g-ppd333333">Vivo T5 5G</a>
+                <ul class="sm-feat specs">
+                  <li>6.76 inches, 1080 x 2344 px, 120 Hz Display with Punch Hole</li>
+                </ul>
+              </div>
+            </body></html>
+        """.trimIndent()
+
+        val cards = GsmArenaRepository.extractSmartprixSearchCards(searchHtml)
+        assertEquals(3, cards.size)
+
+        // Exact variant match selects Vivo T5 (never T5 Pro or T5x)
+        val pickedT5 = GsmArenaRepository.pickExactSmartprixCard("Vivo T5", cards)
+        assertNotNull(pickedT5)
+        assertEquals("Vivo T5 5G", pickedT5!!.title)
+        assertEquals("https://www.smartprix.com/mobiles/vivo-t5-5g-ppd333333", pickedT5.url)
+        assertEquals("https://cdn1.smartprix.com/rx-it5-w280-h280/vivo-t5.webp", pickedT5.thumbnailUrl)
+
+        val summarySpec = GsmArenaRepository.parseSmartprixCardSummary(pickedT5)
+        assertNotNull(summarySpec)
+        assertEquals("Vivo", summarySpec!!.brand)
+        assertEquals(6.76f, summarySpec.verifiedInches!!, 0.001f)
+        assertEquals("punch", summarySpec.verifiedCutoutType)
+        assertEquals("Punch-Hole", summarySpec.toBasicDeviceSpec().formattedCutoutLabel())
+        assertNull(summarySpec.verifiedIsCurved)
+
+        // Exact T5x selects Water Drop Notch
+        val pickedT5x = GsmArenaRepository.pickExactSmartprixCard("T5x", cards)
+        assertNotNull(pickedT5x)
+        val t5xSummary = GsmArenaRepository.parseSmartprixCardSummary(pickedT5x!!)
+        assertNotNull(t5xSummary)
+        assertEquals(6.72f, t5xSummary!!.verifiedInches!!, 0.001f)
+        assertEquals("waterdrop", t5xSummary.verifiedCutoutType)
+        assertEquals("Waterdrop", t5xSummary.toBasicDeviceSpec().formattedCutoutLabel())
+
+        // Unmatched variant must return null
+        assertNull(GsmArenaRepository.pickExactSmartprixCard("Vivo T5 Lite", cards))
+    }
+
+    @Test
+    fun `Smartprix detail page Full Specs parser extracts Height x Width mm and Curved vs unstated edge`() {
+        val card = GsmArenaRepository.Companion.SmartprixProductCard(
+            title = "Vivo T5",
+            url = "https://www.smartprix.com/mobiles/vivo-t5-5g-ppd333333",
+            thumbnailUrl = "https://cdn1.smartprix.com/rx-it5-w280-h280/vivo-t5.webp",
+            summaryText = "6.76 inches, 1080 x 2344 px, 120 Hz Display with Punch Hole"
+        )
+        val detailHtml = """
+            <html>
+              <head>
+                <meta property="og:image" content="https://cdn1.smartprix.com/rx-it5-w420-h420/vivo-t5.webp" />
+              </head>
+              <body>
+                <h1>Vivo T5 Price in India, Full Specs</h1>
+                <table class="sm-specs">
+                  <tr><td>Dimensions</td><td>163.7 x 76.2 x 7.9 mm</td></tr>
+                  <tr><td>Display Type</td><td>3D Curved AMOLED, 120 Hz</td></tr>
+                  <tr><td>Screen Size</td><td>6.76 inches</td></tr>
+                  <tr><td>Notch</td><td>Yes, Punch Hole</td></tr>
+                </table>
+              </body>
+            </html>
+        """.trimIndent()
+
+        val spec = GsmArenaRepository.parseSmartprixDetailHtml(detailHtml, card)
+        assertNotNull(spec)
+        assertEquals("Vivo T5", spec!!.model)
+        assertEquals("Vivo", spec.brand)
+        assertEquals("https://cdn1.smartprix.com/rx-it5-w420-h420/vivo-t5.webp", spec.imageUrl)
+        assertEquals(6.76f, spec.verifiedInches!!, 0.001f)
+        assertEquals(163.7f, spec.verifiedHeightMm!!, 0.01f)
+        assertEquals(76.2f, spec.verifiedWidthMm!!, 0.01f)
+        assertEquals(true, spec.verifiedIsCurved)
+        assertEquals("AMOLED", spec.displayPanel)
+        assertEquals("punch", spec.verifiedCutoutType)
+
+        val basic = spec.toBasicDeviceSpec()
+        assertEquals("6.76\" Curved", basic.formattedDisplayPill())
+        assertEquals("163.7 × 76.2 mm", basic.formattedDimensionsPill())
+        assertEquals("Punch-Hole", basic.formattedCutoutLabel())
+
+        // Separate Height/Width rows without Flat/Curved mention must NOT fake Flat
+        val noCurveHtml = """
+            <html><body>
+              <h1>Vivo Y04 Specifications</h1>
+              <table>
+                <tr><td>Height</td><td>167.3 mm</td></tr>
+                <tr><td>Width</td><td>76.9 mm</td></tr>
+                <tr><td>Type</td><td>IPS LCD</td></tr>
+                <tr><td>Size</td><td>6.74 inches</td></tr>
+              </table>
+            </body></html>
+        """.trimIndent()
+        val y04Card = card.copy(title = "Vivo Y04", summaryText = "6.74 inches")
+        val y04Spec = GsmArenaRepository.parseSmartprixDetailHtml(noCurveHtml, y04Card)
+        assertNotNull(y04Spec)
+        assertEquals(167.3f, y04Spec!!.verifiedHeightMm!!, 0.01f)
+        assertEquals(76.9f, y04Spec.verifiedWidthMm!!, 0.01f)
+        assertNull(y04Spec.verifiedIsCurved)
+        assertEquals("6.74\" IPS LCD", y04Spec.toBasicDeviceSpec().formattedDisplayPill())
+    }
+
+    @Test
+    fun `DeviceSpecifications detail parser extracts image Height x Width mm inches and 2_5D display info`() {
+        val candidate = AutocompletePhoneItem(
+            modelKey = "vivot5",
+            model = "Vivo T5",
+            brand = "Vivo",
+            imageUrl = "https://www.devicespecifications.com/images/model/abcd1234/320/main.jpg",
+            gsmArenaUrl = "https://www.devicespecifications.com/en/model/abcd1234"
+        )
+        val detailHtml = """
+            <html><body>
+              <h1>Vivo T5 - Specifications</h1>
+              <div id="model-image"><img src="/images/model/abcd1234/320/main.jpg" /></div>
+              <table class="model-information-table">
+                <tr><td>Width</td><td>76.2 mm (3 in)</td></tr>
+                <tr><td>Height</td><td>163.7 mm (6.44 in)</td></tr>
+                <tr><td>Display type</td><td>AMOLED, 2.5D curved glass screen</td></tr>
+                <tr><td>Diagonal size</td><td>6.76 in</td></tr>
+              </table>
+            </body></html>
+        """.trimIndent()
+
+        val spec = GsmArenaRepository.parseDeviceSpecificationsDetailHtml(detailHtml, candidate)
+        assertNotNull(spec)
+        assertEquals("Vivo T5", spec!!.model)
+        assertEquals("Vivo", spec.brand)
+        assertEquals("https://www.devicespecifications.com/images/model/abcd1234/320/main.jpg", spec.imageUrl)
+        assertEquals(163.7f, spec.verifiedHeightMm!!, 0.01f)
+        assertEquals(76.2f, spec.verifiedWidthMm!!, 0.01f)
+        assertEquals(6.76f, spec.verifiedInches!!, 0.001f)
+        assertEquals(true, spec.verifiedIsCurved) // 2.5D / curved display matched explicitly
+        assertEquals("AMOLED", spec.displayPanel)
+        assertEquals("6.76\" Curved", spec.toBasicDeviceSpec().formattedDisplayPill())
+        assertEquals("163.7 × 76.2 mm", spec.toBasicDeviceSpec().formattedDimensionsPill())
+    }
+
+    @Test
+    fun `cross-source spec merge combines Smartprix photo with DeviceSpecifications Height x Width mm and selects host headers`() {
+        val smartprixPartial = DeviceSpecEntity(
+            modelKey = "vivot5",
+            model = "Vivo T5",
+            brand = "Vivo",
+            displayInches = 6.76,
+            verifiedInches = 6.76f,
+            verifiedCutoutType = "punch",
+            cutoutType = "punch",
+            imageUrl = "https://cdn1.smartprix.com/rx-it5-w280-h280/vivo-t5.webp"
+        )
+        val deviceSpecsPartial = DeviceSpecEntity(
+            modelKey = "vivot5",
+            model = "Vivo T5",
+            brand = "Vivo",
+            heightMm = 163.7,
+            widthMm = 76.2,
+            verifiedHeightMm = 163.7f,
+            verifiedWidthMm = 76.2f,
+            displayPanel = "AMOLED",
+            imageUrl = "https://www.devicespecifications.com/images/model/abcd1234/320/main.jpg"
+        )
+
+        val merged = GsmArenaRepository.mergeDeviceSpecs(smartprixPartial, deviceSpecsPartial)
+        assertNotNull(merged)
+        // Keeps primary Smartprix photo while filling missing Height x Width mm and panel from DeviceSpecifications
+        assertEquals("https://cdn1.smartprix.com/rx-it5-w280-h280/vivo-t5.webp", merged!!.imageUrl)
+        assertEquals(6.76f, merged.verifiedInches!!, 0.001f)
+        assertEquals(163.7f, merged.verifiedHeightMm!!, 0.01f)
+        assertEquals(76.2f, merged.verifiedWidthMm!!, 0.01f)
+        assertEquals("AMOLED", merged.displayPanel)
+        assertEquals("punch", merged.verifiedCutoutType)
+
+        // Trusted CDN validation & host-aware Referer headers
+        assertTrue(GsmArenaRepository.isTrustedDeviceImageUrl("https://cdn1.smartprix.com/rx-it5-w280-h280/vivo-t5.webp"))
+        assertTrue(GsmArenaRepository.isTrustedDeviceImageUrl("https://www.devicespecifications.com/images/model/abcd1234/320/main.jpg"))
+        assertTrue(GsmArenaRepository.isTrustedDeviceImageUrl("https://fdn2.gsmarena.com/vv/bigpic/vivo-t5.jpg"))
+        assertFalse(GsmArenaRepository.isTrustedDeviceImageUrl("https://example.com/random.jpg"))
+
+        assertEquals(
+            "https://www.smartprix.com/",
+            GsmArenaRepository.refererForImageUrl("https://cdn1.smartprix.com/rx-it5-w280-h280/vivo-t5.webp")
+        )
+        assertEquals(
+            "https://www.devicespecifications.com/",
+            GsmArenaRepository.refererForImageUrl("https://www.devicespecifications.com/images/model/abcd1234/320/main.jpg")
+        )
+        assertEquals(
+            "https://www.gsmarena.com/",
+            GsmArenaRepository.refererForImageUrl("https://fdn2.gsmarena.com/vv/bigpic/vivo-t5.jpg")
+        )
+    }
 }

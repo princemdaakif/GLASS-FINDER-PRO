@@ -1309,6 +1309,9 @@ private fun CompactDeviceSpecHeaderCard(
     val verifiedDimensionsPill = remember(deviceSpec) {
         deviceSpec?.formattedDimensionsPill()
     }
+    val verifiedCutoutPill = remember(deviceSpec) {
+        deviceSpec?.formattedCutoutLabel()
+    }
 
     var fullSpecsExpanded by rememberSaveable(cardState.query, specs?.deviceUrl) {
         mutableStateOf(false)
@@ -1336,8 +1339,8 @@ private fun CompactDeviceSpecHeaderCard(
         } else {
             ImageRequest.Builder(context)
                 .data(photoUri)
-                .addHeader("User-Agent", "Mozilla/5.0")
-                .addHeader("Referer", "https://www.gsmarena.com/")
+                .addHeader("User-Agent", GsmArenaRepository.userAgentForImageUrl(photoUri))
+                .addHeader("Referer", GsmArenaRepository.refererForImageUrl(photoUri))
                 .crossfade(true)
                 .memoryCachePolicy(CachePolicy.ENABLED)
                 .diskCachePolicy(CachePolicy.ENABLED)
@@ -1528,6 +1531,27 @@ private fun CompactDeviceSpecHeaderCard(
                             ) {
                                 Text(
                                     text = verifiedDimensionsPill,
+                                    style = NeoTextStyles.MonoSmall.copy(
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+
+                        if (!verifiedCutoutPill.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = colors.secondaryCard,
+                                border = BorderStroke(0.8.dp, colors.border),
+                                modifier = Modifier.testTag("spec_header_cutout_pill")
+                            ) {
+                                Text(
+                                    text = verifiedCutoutPill,
                                     style = NeoTextStyles.MonoSmall.copy(
                                         fontSize = 9.5.sp,
                                         fontWeight = FontWeight.SemiBold
