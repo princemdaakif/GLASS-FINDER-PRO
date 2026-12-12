@@ -41,9 +41,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Layers
-import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Smartphone
@@ -138,9 +136,6 @@ fun UnifiedSearchScreen(
     onSearchQuery: (String) -> Unit,
     onRefreshAll: () -> Unit,
     onRetryAi: () -> Unit,
-    onSelectAiTabMode: (AiTabMode) -> Unit,
-    onVerifyAndSaveGeminiKey: suspend (String) -> GeminiKeyVerifyResult,
-    onRemoveGeminiKey: () -> Unit,
     onRetryMeibo: () -> Unit,
     onRetryNEMinute: () -> Unit,
     onSelectCatalogTab: (CatalogApiTab) -> Unit,
@@ -170,7 +165,6 @@ fun UnifiedSearchScreen(
     val cardRadius = uiConfig.cornerRadiusDp.coerceIn(10, 22).dp
     val navBarBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     var aiDisplayMode by rememberSaveable { mutableStateOf(AiOutputDisplayMode.CHIP_CLOUD) }
-    var showGeminiKeyDialog by remember { mutableStateOf(false) }
     var lightboxTarget by remember { mutableStateOf<Triple<String, String, String>?>(null) }
 
     val showScrollToTop by remember {
@@ -446,13 +440,6 @@ fun UnifiedSearchScreen(
                                     AiResponseLoadingCard(
                                         query = aiState.query.ifBlank { uiState.activeQuery },
                                         subtitle = aiState.stageSubtitle,
-                                        selectedMode = uiState.aiTabMode,
-                                        hasGeminiKey = uiState.hasGeminiApiKey,
-                                        onSelectMode = { mode ->
-                                            performConfiguredHaptic(view, uiConfig.hapticStrength)
-                                            onSelectAiTabMode(mode)
-                                        },
-                                        onOpenKeyEditor = { showGeminiKeyDialog = true },
                                         cardRadius = cardRadius
                                     )
                                 }
@@ -480,17 +467,6 @@ fun UnifiedSearchScreen(
                                     UnifiedAiOutputCard(
                                         response = resp,
                                         heroSpec = topSpec,
-                                        selectedMode = uiState.aiTabMode,
-                                        hasGeminiKey = uiState.hasGeminiApiKey,
-                                        currentGeminiKey = uiState.geminiApiKey,
-                                        onSelectMode = { mode ->
-                                            performConfiguredHaptic(view, uiConfig.hapticStrength)
-                                            onSelectAiTabMode(mode)
-                                        },
-                                        onOpenKeyEditor = { showGeminiKeyDialog = true },
-                                        onVerifyAndSaveGeminiKey = onVerifyAndSaveGeminiKey,
-                                        onRemoveGeminiKey = onRemoveGeminiKey,
-                                        showSnackbar = showSnackbar,
                                         displayMode = aiDisplayMode,
                                         onToggleDisplayMode = {
                                             performConfiguredHaptic(view, uiConfig.hapticStrength)
@@ -799,17 +775,6 @@ fun UnifiedSearchScreen(
         }
     }
 
-    if (showGeminiKeyDialog) {
-        GeminiKeyManageDialog(
-            currentApiKey = uiState.geminiApiKey,
-            isKeyConfigured = uiState.hasGeminiApiKey,
-            onVerifyAndSaveKey = onVerifyAndSaveGeminiKey,
-            onRemoveKey = onRemoveGeminiKey,
-            onDismiss = { showGeminiKeyDialog = false },
-            showSnackbar = showSnackbar
-        )
-    }
-
     lightboxTarget?.let { (url, title, subtitle) ->
         ImageLightboxDialog(
             imageUrl = url,
@@ -1110,130 +1075,14 @@ private fun CatalogSegmentTabItem(
 }
 
 /**
- * Sleek 2-Pill Segmented Switcher inside the Glass Finder AI header (`Server Merge` | `Gemini Real-Time`).
- */
-@Composable
-private fun AiModeSegmentedSwitcher(
-    selectedMode: AiTabMode,
-    hasGeminiKey: Boolean,
-    onSelectMode: (AiTabMode) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val colors = NeoTheme.colors
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("ai_mode_segmented_switcher"),
-        shape = RoundedCornerShape(11.dp),
-        color = colors.secondaryCard,
-        border = BorderStroke(1.dp, colors.border)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            AiModeSwitchPill(
-                label = AiTabMode.SERVER_MERGE.label,
-                icon = Icons.Default.Layers,
-                selected = selectedMode == AiTabMode.SERVER_MERGE,
-                showReadyDot = false,
-                onClick = { onSelectMode(AiTabMode.SERVER_MERGE) },
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("ai_mode_tab_server_merge")
-            )
-            AiModeSwitchPill(
-                label = AiTabMode.GEMINI_REALTIME.label,
-                icon = Icons.Default.AutoAwesome,
-                selected = selectedMode == AiTabMode.GEMINI_REALTIME,
-                showReadyDot = hasGeminiKey,
-                onClick = { onSelectMode(AiTabMode.GEMINI_REALTIME) },
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("ai_mode_tab_gemini_realtime")
-            )
-        }
-    }
-}
-
-@Composable
-private fun AiModeSwitchPill(
-    label: String,
-    icon: ImageVector,
-    selected: Boolean,
-    showReadyDot: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val colors = NeoTheme.colors
-    val containerColor by animateColorAsState(
-        targetValue = if (selected) colors.accent else Color.Transparent,
-        animationSpec = tween(160),
-        label = "aiModeContainer"
-    )
-    val contentColor by animateColorAsState(
-        targetValue = if (selected) colors.onAccent else colors.textSecondary,
-        animationSpec = tween(160),
-        label = "aiModeContent"
-    )
-
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(8.dp),
-        color = containerColor,
-        modifier = modifier.heightIn(min = 36.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = contentColor,
-                modifier = Modifier.size(14.dp)
-            )
-            Text(
-                text = label,
-                style = NeoTextStyles.MonoSmall.copy(
-                    fontFamily = SpaceGroteskFontFamily,
-                    fontSize = 12.sp,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
-                ),
-                color = contentColor,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (showReadyDot) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(if (selected) colors.onAccent else AccentEmerald)
-                )
-            }
-        }
-    }
-}
-
-/**
- * Balanced, non-overlapping AI loading status card with the 2-pill mode switcher preserved in the header.
+ * Balanced, non-overlapping AI loading status card:
+ * - Left: 24.dp CircularProgressIndicator centered inside a 42.dp soft primary tonal circle
+ * - Right: Title ("Glass Finder AI", 15.sp Bold) + 2-line status subtitle (13.sp)
  */
 @Composable
 private fun AiResponseLoadingCard(
     query: String,
     subtitle: String,
-    selectedMode: AiTabMode,
-    hasGeminiKey: Boolean,
-    onSelectMode: (AiTabMode) -> Unit,
-    onOpenKeyEditor: () -> Unit,
     cardRadius: androidx.compose.ui.unit.Dp
 ) {
     val colors = NeoTheme.colors
@@ -1248,70 +1097,52 @@ private fun AiResponseLoadingCard(
         backgroundColor = colors.card,
         contentPadding = PaddingValues(14.dp)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(colors.accentContainer)
+                    .border(1.dp, colors.accent.copy(alpha = 0.22f), CircleShape),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(colors.accentContainer)
-                        .border(1.dp, colors.accent.copy(alpha = 0.22f), CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(22.dp),
-                        strokeWidth = 2.4.dp,
-                        color = colors.accent
-                    )
-                }
-
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Text(
-                        text = "Glass Finder AI",
-                        style = NeoTextStyles.CardTitle.copy(
-                            fontFamily = SpaceGroteskFontFamily,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = colors.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = statusLine,
-                        style = NeoTextStyles.Body.copy(
-                            fontSize = 12.5.sp,
-                            lineHeight = 16.5.sp
-                        ),
-                        color = colors.textSecondary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                if (selectedMode == AiTabMode.GEMINI_REALTIME) {
-                    NeoIconButton(
-                        icon = Icons.Default.Key,
-                        contentDescription = "Manage Gemini API key",
-                        onClick = onOpenKeyEditor,
-                        size = 34.dp,
-                        iconSize = 16.dp
-                    )
-                }
+                CircularProgressIndicator(
+                    modifier = Modifier.size(24.dp),
+                    strokeWidth = 2.5.dp,
+                    color = colors.accent
+                )
             }
 
-            AiModeSegmentedSwitcher(
-                selectedMode = selectedMode,
-                hasGeminiKey = hasGeminiKey,
-                onSelectMode = onSelectMode
-            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = "Glass Finder AI",
+                    style = NeoTextStyles.CardTitle.copy(
+                        fontFamily = SpaceGroteskFontFamily,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = statusLine,
+                    style = NeoTextStyles.Body.copy(
+                        fontSize = 13.sp,
+                        lineHeight = 17.sp
+                    ),
+                    color = colors.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
@@ -1541,14 +1372,6 @@ private fun CompactDeviceSpecHeaderCard(
 private fun UnifiedAiOutputCard(
     response: AiCompatibilityResponse,
     heroSpec: DeviceSpecEntity?,
-    selectedMode: AiTabMode,
-    hasGeminiKey: Boolean,
-    currentGeminiKey: String,
-    onSelectMode: (AiTabMode) -> Unit,
-    onOpenKeyEditor: () -> Unit,
-    onVerifyAndSaveGeminiKey: suspend (String) -> GeminiKeyVerifyResult,
-    onRemoveGeminiKey: () -> Unit,
-    showSnackbar: (String) -> Unit,
     displayMode: AiOutputDisplayMode,
     onToggleDisplayMode: () -> Unit,
     onRefreshAi: () -> Unit,
@@ -1565,8 +1388,7 @@ private fun UnifiedAiOutputCard(
     val colors = NeoTheme.colors
     val latencyLabel = formatUnifiedLatencyBadge(response.latencyMs, response.fromCache)
     val matchCount = response.matchedModels.size
-    val isSetupRequired = response.requiresGeminiSetup && selectedMode == AiTabMode.GEMINI_REALTIME
-    val isExactFitOnly = !isSetupRequired && (response.isExactFitOnly || matchCount == 0)
+    val isExactFitOnly = response.isExactFitOnly || matchCount == 0
     val matchCountLabel = when {
         isExactFitOnly -> "EXACT FIT"
         matchCount == 1 -> "1 MATCH"
@@ -1581,7 +1403,7 @@ private fun UnifiedAiOutputCard(
         backgroundColor = colors.card,
         contentPadding = PaddingValues(16.dp)
     ) {
-        // Row 1: Sparkle icon + Glass Finder AI + Responding AI + Key/Edit + Refresh + Chips/Bullets toggle
+        // Row 1: Sparkle icon + Glass Finder AI + exact responding AI name + Refresh + Chips/Bullets toggle
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -1627,13 +1449,13 @@ private fun UnifiedAiOutputCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "Responding AI: ${response.respondingAiName} • $latencyLabel",
+                        text = "${response.respondingAiName} • $latencyLabel",
                         style = NeoTextStyles.MonoSmall.copy(
-                            fontSize = 10.5.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Medium
                         ),
                         color = colors.textSecondary,
-                        maxLines = 2,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -1643,29 +1465,16 @@ private fun UnifiedAiOutputCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (selectedMode == AiTabMode.GEMINI_REALTIME) {
-                    NeoIconButton(
-                        icon = Icons.Default.Key,
-                        contentDescription = "Edit Gemini API Key",
-                        onClick = onOpenKeyEditor,
-                        size = 36.dp,
-                        iconSize = 16.dp,
-                        modifier = Modifier.testTag("ai_edit_gemini_key_button")
-                    )
-                }
+                NeoIconButton(
+                    icon = Icons.Default.Refresh,
+                    contentDescription = "Refresh AI Response",
+                    onClick = onRefreshAi,
+                    size = 36.dp,
+                    iconSize = 16.dp,
+                    modifier = Modifier.testTag("ai_refresh_button")
+                )
 
-                if (!isSetupRequired) {
-                    NeoIconButton(
-                        icon = Icons.Default.Refresh,
-                        contentDescription = "Refresh AI Response",
-                        onClick = onRefreshAi,
-                        size = 36.dp,
-                        iconSize = 16.dp,
-                        modifier = Modifier.testTag("ai_refresh_button")
-                    )
-                }
-
-                if (!isSetupRequired && !isExactFitOnly) {
+                if (!isExactFitOnly) {
                     Surface(
                         onClick = onToggleDisplayMode,
                         shape = RoundedCornerShape(10.dp),
@@ -1710,59 +1519,7 @@ private fun UnifiedAiOutputCard(
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
-
-        // 2-Pill Mode Switcher (Server Merge | Gemini Real-Time) right inside the AI Header
-        AiModeSegmentedSwitcher(
-            selectedMode = selectedMode,
-            hasGeminiKey = hasGeminiKey,
-            onSelectMode = onSelectMode
-        )
-
-        if (response.isGroundedWithGoogleSearch && !isSetupRequired) {
-            Spacer(modifier = Modifier.height(8.dp))
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = AccentEmerald.copy(alpha = 0.13f),
-                border = BorderStroke(0.8.dp, AccentEmerald.copy(alpha = 0.35f)),
-                modifier = Modifier.testTag("ai_grounded_search_badge")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Public,
-                        contentDescription = null,
-                        tint = AccentEmerald,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Text(
-                        text = "Grounded with Google Search",
-                        style = NeoTextStyles.MonoSmall.copy(
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = AccentEmerald
-                    )
-                }
-            }
-        }
-
         Spacer(modifier = Modifier.height(12.dp))
-
-        if (isSetupRequired) {
-            GeminiSetupCard(
-                initialApiKey = currentGeminiKey,
-                isKeyConfigured = hasGeminiKey,
-                onVerifyAndSaveKey = onVerifyAndSaveGeminiKey,
-                onRemoveKey = if (hasGeminiKey) onRemoveGeminiKey else null,
-                showHeaderBanner = true,
-                showSnackbar = showSnackbar
-            )
-            return@NeoCard
-        }
 
         // Row 2: Searched device banner (★ <DEVICE NAME>) + crisp MATCHES / EXACT FIT pill
         Surface(

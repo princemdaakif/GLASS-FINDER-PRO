@@ -42,9 +42,7 @@ data class UnifiedSearchUiState(
     val showAutocompleteDropdown: Boolean = false,
     // Top Section: AI Response & Device Spec
     val aiState: AiResponseUiState = AiResponseUiState.Idle,
-    val aiTabMode: AiTabMode = AiTabMode.SERVER_MERGE,
     val aiModelPreference: AiModelPreference = AiModelPreference.AUTO,
-    val geminiApiKey: String = "",
     // Bottom Section: Instant 0ms 2-Tab Catalog Switcher (Meibo | NE-Minute)
     val selectedCatalogTab: CatalogApiTab = CatalogApiTab.MEIBO,
     // Tab 1: Meibo Catalog API
@@ -60,9 +58,6 @@ data class UnifiedSearchUiState(
     val isNEMinuteLoading: Boolean = false,
     val neMinuteError: String? = null
 ) {
-    val hasGeminiApiKey: Boolean
-        get() = geminiApiKey.isNotBlank()
-
     val isAnyLoading: Boolean
         get() = aiState is AiResponseUiState.Loading || isMeiboLoading || isNEMinuteLoading
 
@@ -89,7 +84,6 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
     private val neMinuteScraper by lazy { NEMinuteScraper(appContext) }
     private val gsmArenaRepository by lazy { GsmArenaRepository.getInstance(appContext) }
     private val searchDao by lazy { AppDatabase.getDatabase(appContext).searchDao() }
-    private val themePreferences by lazy { ThemePreferences(appContext) }
 
     private val meiboCache = object : LruCache<String, SearchResolutionResult<ProductItem>>(48) {}
     private val neMinuteCache = object : LruCache<String, SearchResolutionResult<NEMinuteItem>>(48) {}
@@ -119,33 +113,10 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
     private var aiJob: Job? = null
     private var meiboJob: Job? = null
     private var neMinuteJob: Job? = null
-    private var catalogSynthesisJob: Job? = null
     private var autocompleteJob: Job? = null
-    @Volatile
-    private var searchStartedAtMs: Long = 0L
 
     init {
-        observeAiPreferences()
         hydrateCacheThenRefreshInBackground()
-    }
-
-    private fun observeAiPreferences() {
-        viewModelScope.launch(Dispatchers.IO + safeHandler) {
-            val defaultMode = try {
-                themePreferences.getDefaultAiTabMode()
-            } catch (_: Throwable) {
-                AiTabMode.SERVER_MERGE
-            }
-            _uiState.update { state ->
-                if (!state.hasSearched) state.copy(aiTabMode = defaultMode) else state
-            }
-            themePreferences.geminiApiKey.collect { key ->
-                val cleanKey = key.trim()
-                _uiState.update { state ->
-                    if (state.geminiApiKey == cleanKey) state else state.copy(geminiApiKey = cleanKey)
-                }
-            }
-        }
     }
 
     private fun hydrateCacheThenRefreshInBackground() {
@@ -193,87 +164,6 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
     fun setAiModelPreference(preference: AiModelPreference) {
         if (_uiState.value.aiModelPreference != preference) {
             _uiState.update { it.copy(aiModelPreference = preference) }
-        }
-    }
-
-    fun applyDefaultAiTabMode(mode: AiTabMode) {
-        if (!_uiState.value.hasSearched && _uiState.value.aiTabMode != mode) {
-            _uiState.update { it.copy(aiTabMode = mode) }
-        }
-    }
-
-    fun selectAiTabMode(mode: AiTabMode) {
-        val state = _uiState.value
-        if (state.aiTabMode == mode) return
-        _uiState.update { it.copy(aiTabMode = mode) }
-
-        val q = state.activeQuery.trim()
-        if (q.isEmpty()) return
-
-        aiJob?.cancel()
-        val cached = aiRepository.getCachedResponse(q, state.aiModelPreference, mode)
-        if (cached != null) {
-            _uiState.update { curr ->
-                curr.copy(
-                    aiState = AiResponseUiState.Success(cached),
-                    activeDeviceSpec = curr.activeDeviceSpec ?: cached.heroSpec
-                )
-            }
-            if (mode == AiTabMode.SERVER_MERGE &&
-                (state.meiboProducts.isNotEmpty() || state.neMinuteItems.isNotEmpty())
-            ) {
-                triggerServerMergeCatalogSynthesis(q)
-            }
-            return
-        }
-
-        launchAiLookup(
-            query = q,
-            preference = state.aiModelPreference,
-            tabMode = mode,
-            bypassCache = false,
-            preferredGsmArenaUrl = state.activeDeviceSpec?.gsmArenaUrl?.ifBlank { null }
-        )
-    }
-
-    suspend fun verifyAndSaveGeminiKey(apiKey: String): GeminiKeyVerifyResult {
-        val result = aiRepository.verifyGeminiApiKey(apiKey)
-        if (result.isSuccess) {
-            val trimmed = apiKey.trim()
-            themePreferences.setGeminiApiKey(trimmed)
-            aiRepository.clearGeminiCache()
-            _uiState.update { it.copy(geminiApiKey = trimmed) }
-            val curr = _uiState.value
-            val q = curr.activeQuery.trim()
-            if (q.isNotEmpty() && curr.aiTabMode == AiTabMode.GEMINI_REALTIME) {
-                launchAiLookup(
-                    query = q,
-                    preference = curr.aiModelPreference,
-                    tabMode = AiTabMode.GEMINI_REALTIME,
-                    bypassCache = true,
-                    preferredGsmArenaUrl = curr.activeDeviceSpec?.gsmArenaUrl?.ifBlank { null }
-                )
-            }
-        }
-        return result
-    }
-
-    fun removeGeminiKey() {
-        viewModelScope.launch(Dispatchers.IO + safeHandler) {
-            themePreferences.setGeminiApiKey("")
-            aiRepository.clearGeminiCache()
-            _uiState.update { it.copy(geminiApiKey = "") }
-            val curr = _uiState.value
-            val q = curr.activeQuery.trim()
-            if (q.isNotEmpty() && curr.aiTabMode == AiTabMode.GEMINI_REALTIME) {
-                launchAiLookup(
-                    query = q,
-                    preference = curr.aiModelPreference,
-                    tabMode = AiTabMode.GEMINI_REALTIME,
-                    bypassCache = true,
-                    preferredGsmArenaUrl = curr.activeDeviceSpec?.gsmArenaUrl?.ifBlank { null }
-                )
-            }
         }
     }
 
@@ -516,13 +406,11 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
             )
         }
 
-        searchStartedAtMs = System.currentTimeMillis()
         searchMasterJob?.cancel()
         specJob?.cancel()
         aiJob?.cancel()
         meiboJob?.cancel()
         neMinuteJob?.cancel()
-        catalogSynthesisJob?.cancel()
 
         searchMasterJob = viewModelScope.launch(Dispatchers.IO + safeHandler) {
             coroutineScope {
@@ -537,7 +425,6 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                     runAiLookup(
                         query = q,
                         preference = pref,
-                        tabMode = _uiState.value.aiTabMode,
                         bypassCache = bypassCache,
                         preferredGsmArenaUrl = preferredGsmArenaUrl
                     )
@@ -607,124 +494,45 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                     state
                 }
             }
-            triggerServerMergeCatalogSynthesis(query)
-        }
-    }
-
-    private fun triggerServerMergeCatalogSynthesis(query: String) {
-        val q = query.trim()
-        if (q.isEmpty()) return
-        val snapshot = _uiState.value
-        if (snapshot.aiTabMode != AiTabMode.SERVER_MERGE) return
-        if (!snapshot.activeQuery.equals(q, ignoreCase = true)) return
-        if (snapshot.meiboProducts.isEmpty() && snapshot.neMinuteItems.isEmpty()) return
-
-        catalogSynthesisJob?.cancel()
-        catalogSynthesisJob = viewModelScope.launch(Dispatchers.IO + safeHandler) {
-            val latest = _uiState.value
-            if (latest.aiTabMode != AiTabMode.SERVER_MERGE ||
-                !latest.activeQuery.equals(q, ignoreCase = true) ||
-                (latest.meiboProducts.isEmpty() && latest.neMinuteItems.isEmpty())
-            ) {
-                return@launch
-            }
-            val existingResp = (latest.aiState as? AiResponseUiState.Success)?.response
-            val elapsed = if (searchStartedAtMs > 0L) {
-                (System.currentTimeMillis() - searchStartedAtMs).coerceAtLeast(1L)
-            } else {
-                0L
-            }
-            val synthesized = aiRepository.synthesizeFromCatalogs(
-                phoneModel = q,
-                meiboResults = latest.meiboProducts,
-                neMinuteResults = latest.neMinuteItems,
-                preference = latest.aiModelPreference,
-                knownHeroSpec = latest.activeDeviceSpec,
-                existingResponse = existingResp,
-                elapsedMs = elapsed
-            ) ?: return@launch
-
-            _uiState.update { curr ->
-                if (curr.aiTabMode != AiTabMode.SERVER_MERGE ||
-                    !curr.activeQuery.equals(q, ignoreCase = true)
-                ) {
-                    return@update curr
-                }
-                val resolvedSpec = synthesized.heroSpec?.takeIf {
-                    it.hasValidDimensions() || it.imageUrl.isNotBlank()
-                } ?: curr.activeDeviceSpec ?: synthesized.heroSpec
-                curr.copy(
-                    aiState = AiResponseUiState.Success(synthesized),
-                    activeDeviceSpec = resolvedSpec
-                )
-            }
         }
     }
 
     private fun launchAiLookup(
         query: String,
         preference: AiModelPreference,
-        tabMode: AiTabMode,
         bypassCache: Boolean,
         preferredGsmArenaUrl: String?
     ) {
         aiJob?.cancel()
         aiJob = viewModelScope.launch(Dispatchers.IO + safeHandler) {
-            runAiLookup(query, preference, tabMode, bypassCache, preferredGsmArenaUrl)
+            runAiLookup(query, preference, bypassCache, preferredGsmArenaUrl)
         }
     }
 
     private suspend fun runAiLookup(
         query: String,
         preference: AiModelPreference,
-        tabMode: AiTabMode,
         bypassCache: Boolean,
         preferredGsmArenaUrl: String?
     ) {
         if (!bypassCache && preferredGsmArenaUrl.isNullOrBlank()) {
-            aiRepository.getCachedResponse(query, preference, tabMode)?.let { cached ->
+            aiRepository.getCachedResponse(query, preference)?.let { cached ->
                 _uiState.update { state ->
-                    if (state.aiTabMode == tabMode && state.activeQuery.equals(query, ignoreCase = true)) {
-                        state.copy(
-                            aiState = AiResponseUiState.Success(cached),
-                            activeDeviceSpec = state.activeDeviceSpec ?: cached.heroSpec
-                        )
-                    } else {
-                        state
-                    }
-                }
-                if (tabMode == AiTabMode.SERVER_MERGE &&
-                    (_uiState.value.meiboProducts.isNotEmpty() || _uiState.value.neMinuteItems.isNotEmpty())
-                ) {
-                    triggerServerMergeCatalogSynthesis(query)
+                    state.copy(
+                        aiState = AiResponseUiState.Success(cached),
+                        activeDeviceSpec = state.activeDeviceSpec ?: cached.heroSpec
+                    )
                 }
                 return
             }
         }
 
-        val initialAiName = if (tabMode == AiTabMode.GEMINI_REALTIME) {
-            AiResponseRepository.AI_NAME_GEMINI_FLASH
-        } else {
-            AiResponseRepository.AI_NAME_SERVER_MERGE
-        }
-        val initialSubtitle = if (tabMode == AiTabMode.GEMINI_REALTIME) {
-            "Searching real-time specs via Gemini 2.5 Flash & Google Search for \"$query\"..."
-        } else {
-            "Checking factory molds, live GSMArena specs & consensus..."
-        }
-
-        _uiState.update { state ->
-            if (state.aiTabMode != tabMode) return@update state
-            if (state.aiState is AiResponseUiState.Success &&
-                !(state.aiState as AiResponseUiState.Success).response.isExactFitOnly
-            ) {
-                return@update state
-            }
-            state.copy(
+        _uiState.update {
+            it.copy(
                 aiState = AiResponseUiState.Loading(
                     query = query,
-                    stageAiName = initialAiName,
-                    stageSubtitle = initialSubtitle
+                    stageAiName = "Glass Finder AI",
+                    stageSubtitle = "Checking factory molds, live GSMArena specs & consensus..."
                 )
             )
         }
@@ -733,61 +541,26 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
             val response = aiRepository.fetchCompatibilityResponse(
                 phoneModel = query,
                 preference = preference,
-                tabMode = tabMode,
                 bypassCache = bypassCache,
                 preferredGsmArenaUrl = preferredGsmArenaUrl,
-                knownHeroSpec = _uiState.value.activeDeviceSpec,
                 onStageChanged = { stageAiName, stageSubtitle ->
-                    _uiState.update { state ->
-                        if (state.aiTabMode == tabMode &&
-                            state.activeQuery.equals(query, ignoreCase = true) &&
-                            state.aiState is AiResponseUiState.Loading
-                        ) {
-                            state.copy(
-                                aiState = AiResponseUiState.Loading(
-                                    query = query,
-                                    stageAiName = stageAiName,
-                                    stageSubtitle = stageSubtitle
-                                )
+                    _uiState.update {
+                        it.copy(
+                            aiState = AiResponseUiState.Loading(
+                                query = query,
+                                stageAiName = stageAiName,
+                                stageSubtitle = stageSubtitle
                             )
-                        } else {
-                            state
-                        }
+                        )
                     }
                 }
             )
-
-            val snapNow = _uiState.value
-            val finalResponse = if (tabMode == AiTabMode.SERVER_MERGE &&
-                snapNow.activeQuery.equals(query, ignoreCase = true) &&
-                (snapNow.meiboProducts.isNotEmpty() || snapNow.neMinuteItems.isNotEmpty())
-            ) {
-                aiRepository.synthesizeFromCatalogs(
-                    phoneModel = query,
-                    meiboResults = snapNow.meiboProducts,
-                    neMinuteResults = snapNow.neMinuteItems,
-                    preference = preference,
-                    knownHeroSpec = response.heroSpec ?: snapNow.activeDeviceSpec,
-                    existingResponse = response,
-                    elapsedMs = response.latencyMs
-                ) ?: response
-            } else {
-                response
-            }
-
             _uiState.update { state ->
-                if (state.aiTabMode != tabMode || !state.activeQuery.equals(query, ignoreCase = true)) {
-                    return@update state
-                }
-                val existingSuccess = (state.aiState as? AiResponseUiState.Success)?.response
-                if (existingSuccess != null && !existingSuccess.isExactFitOnly && finalResponse.isExactFitOnly) {
-                    return@update state
-                }
-                val resolvedSpec = finalResponse.heroSpec?.takeIf {
+                val resolvedSpec = response.heroSpec?.takeIf {
                     it.hasValidDimensions() || it.imageUrl.isNotBlank()
-                } ?: state.activeDeviceSpec ?: finalResponse.heroSpec
+                } ?: state.activeDeviceSpec ?: response.heroSpec
                 state.copy(
-                    aiState = AiResponseUiState.Success(finalResponse),
+                    aiState = AiResponseUiState.Success(response),
                     activeDeviceSpec = resolvedSpec
                 )
             }
@@ -798,18 +571,13 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
             val norm = SmartQueryEngine.normalizeQueryForAi(query)
             val cleanModel = norm.coreQuery.ifBlank { query }
             val currentSpec = _uiState.value.activeDeviceSpec
-            _uiState.update { state ->
-                if (state.aiTabMode != tabMode) return@update state
-                state.copy(
+            _uiState.update {
+                it.copy(
                     aiState = AiResponseUiState.Success(
                         AiCompatibilityResponse(
                             query = query,
                             normalizedQuery = cleanModel,
-                            respondingAiName = if (tabMode == AiTabMode.GEMINI_REALTIME) {
-                                AiResponseRepository.AI_NAME_GEMINI_FLASH
-                            } else {
-                                AiResponseRepository.AI_NAME_SERVER_MERGE
-                            },
+                            respondingAiName = AiResponseRepository.AI_NAME_EXACT_FIT,
                             respondingModelId = "exact-fit-lock",
                             matchedModels = emptyList(),
                             rawText = "",
@@ -821,8 +589,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                             heroSpec = currentSpec,
                             masterModelName = cleanModel,
                             isExactFitOnly = true,
-                            exactFitHint = AiResponseRepository.buildExactFitOnlyHint(cleanModel, currentSpec),
-                            aiTabMode = tabMode
+                            exactFitHint = AiResponseRepository.buildExactFitOnlyHint(cleanModel, currentSpec)
                         )
                     )
                 )
@@ -871,9 +638,6 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                     meiboError = null
                 )
             }
-            if (q.isNotEmpty() && cached.items.isNotEmpty()) {
-                triggerServerMergeCatalogSynthesis(q)
-            }
         } else {
             _uiState.update {
                 it.copy(
@@ -908,9 +672,6 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                     isMeiboLoading = false,
                     meiboError = null
                 )
-            }
-            if (q.isNotEmpty() && resolution.items.isNotEmpty()) {
-                triggerServerMergeCatalogSynthesis(q)
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -972,9 +733,6 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                     neMinuteError = null
                 )
             }
-            if (cached.items.isNotEmpty()) {
-                triggerServerMergeCatalogSynthesis(q)
-            }
         } else {
             _uiState.update {
                 it.copy(
@@ -1006,9 +764,6 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                     isNEMinuteLoading = false,
                     neMinuteError = null
                 )
-            }
-            if (resolution.items.isNotEmpty()) {
-                triggerServerMergeCatalogSynthesis(q)
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -1061,15 +816,13 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun retryAi() {
-        val state = _uiState.value
-        val q = state.activeQuery.trim()
+        val q = _uiState.value.activeQuery.trim()
         if (q.isNotEmpty()) {
             launchAiLookup(
                 query = q,
-                preference = state.aiModelPreference,
-                tabMode = state.aiTabMode,
+                preference = _uiState.value.aiModelPreference,
                 bypassCache = true,
-                preferredGsmArenaUrl = state.activeDeviceSpec?.gsmArenaUrl?.ifBlank { null }
+                preferredGsmArenaUrl = _uiState.value.activeDeviceSpec?.gsmArenaUrl?.ifBlank { null }
             )
         }
     }
@@ -1115,18 +868,13 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         aiJob?.cancel()
         meiboJob?.cancel()
         neMinuteJob?.cancel()
-        catalogSynthesisJob?.cancel()
         autocompleteJob?.cancel()
         val preservedCategories = _uiState.value.meiboCategories
         val preservedPref = _uiState.value.aiModelPreference
-        val preservedMode = _uiState.value.aiTabMode
-        val preservedGeminiKey = _uiState.value.geminiApiKey
         val preservedFilter = _uiState.value.autocompleteDeviceFilter
         _uiState.value = UnifiedSearchUiState(
             meiboCategories = preservedCategories,
             aiModelPreference = preservedPref,
-            aiTabMode = preservedMode,
-            geminiApiKey = preservedGeminiKey,
             autocompleteDeviceFilter = preservedFilter
         )
     }

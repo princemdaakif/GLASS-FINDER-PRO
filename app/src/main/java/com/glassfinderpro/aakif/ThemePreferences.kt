@@ -111,8 +111,6 @@ class ThemePreferences(private val context: Context) {
         val AI_AUTO_FETCH_KEY = booleanPreferencesKey("ai_auto_fetch_on_tab")
         val AI_CUSTOM_PROVIDER_KEY = stringPreferencesKey("ai_custom_provider")
         val AI_CUSTOM_API_KEY = stringPreferencesKey("ai_custom_api_key")
-        val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
-        val DEFAULT_AI_TAB_MODE_KEY = stringPreferencesKey("default_ai_tab_mode")
     }
 
     private val bootPrefs: SharedPreferences by lazy {
@@ -874,7 +872,6 @@ class ThemePreferences(private val context: Context) {
         json.put("show_offline_indicator", prefs[SHOW_OFFLINE_INDICATOR_KEY] ?: true)
         json.put("voice_search_enabled", prefs[VOICE_SEARCH_ENABLED_KEY] ?: true)
         json.put("auto_background_update", prefs[AUTO_BACKGROUND_UPDATE_KEY] ?: false)
-        json.put("default_ai_tab_mode", AiTabMode.fromKey(prefs[DEFAULT_AI_TAB_MODE_KEY]).key)
         json.toString(2)
     }
 
@@ -913,9 +910,6 @@ class ThemePreferences(private val context: Context) {
                 if (json.has("show_offline_indicator")) prefs[SHOW_OFFLINE_INDICATOR_KEY] = json.getBoolean("show_offline_indicator")
                 if (json.has("voice_search_enabled")) prefs[VOICE_SEARCH_ENABLED_KEY] = json.getBoolean("voice_search_enabled")
                 if (json.has("auto_background_update")) prefs[AUTO_BACKGROUND_UPDATE_KEY] = json.getBoolean("auto_background_update")
-                if (json.has("default_ai_tab_mode")) {
-                    prefs[DEFAULT_AI_TAB_MODE_KEY] = AiTabMode.fromKey(json.getString("default_ai_tab_mode")).key
-                }
                 mirrorBootPrefs(prefs)
             }
             true
@@ -960,8 +954,6 @@ class ThemePreferences(private val context: Context) {
             prefs[AI_AUTO_FETCH_KEY] = true
             prefs[AI_CUSTOM_PROVIDER_KEY] = "none"
             prefs[AI_CUSTOM_API_KEY] = ""
-            prefs[GEMINI_API_KEY] = ""
-            prefs[DEFAULT_AI_TAB_MODE_KEY] = AiTabMode.SERVER_MERGE.key
             prefs[AUTO_BACKGROUND_UPDATE_KEY] = false
             mirrorBootPrefs(prefs)
         }
@@ -978,27 +970,13 @@ class ThemePreferences(private val context: Context) {
         }
     }
 
-    // AI Response Engine & Gemini Real-Time preferences
+    // AI Response Engine preferences
     val aiModelPreference: Flow<AiModelPreference> = context.dataStore.data.map { prefs ->
         AiModelPreference.fromKey(prefs[AI_MODEL_PREF_KEY])
     }
 
     val aiAutoFetchOnTab: Flow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[AI_AUTO_FETCH_KEY] ?: true
-    }
-
-    val defaultAiTabMode: Flow<AiTabMode> = context.dataStore.data.map { prefs ->
-        AiTabMode.fromKey(prefs[DEFAULT_AI_TAB_MODE_KEY])
-    }
-
-    val geminiApiKey: Flow<String> = context.dataStore.data.map { prefs ->
-        val dedicated = (prefs[GEMINI_API_KEY] ?: "").trim()
-        if (dedicated.isNotEmpty()) {
-            dedicated
-        } else {
-            val legacyProvider = (prefs[AI_CUSTOM_PROVIDER_KEY] ?: "none").trim().lowercase()
-            if (legacyProvider == "gemini") (prefs[AI_CUSTOM_API_KEY] ?: "").trim() else ""
-        }
     }
 
     val customAiProvider: Flow<String> = context.dataStore.data.map { prefs ->
@@ -1010,37 +988,6 @@ class ThemePreferences(private val context: Context) {
 
     val customAiApiKey: Flow<String> = context.dataStore.data.map { prefs ->
         prefs[AI_CUSTOM_API_KEY] ?: ""
-    }
-
-    suspend fun getGeminiApiKey(): String {
-        val prefs = context.dataStore.data.first()
-        val dedicated = (prefs[GEMINI_API_KEY] ?: "").trim()
-        if (dedicated.isNotEmpty()) return dedicated
-        val legacyProvider = (prefs[AI_CUSTOM_PROVIDER_KEY] ?: "none").trim().lowercase()
-        return if (legacyProvider == "gemini") (prefs[AI_CUSTOM_API_KEY] ?: "").trim() else ""
-    }
-
-    suspend fun setGeminiApiKey(apiKey: String) {
-        val trimmed = apiKey.trim()
-        context.dataStore.edit { prefs ->
-            prefs[GEMINI_API_KEY] = trimmed
-            val curLegacy = (prefs[AI_CUSTOM_PROVIDER_KEY] ?: "none").trim().lowercase()
-            if (trimmed.isEmpty() && curLegacy == "gemini") {
-                prefs[AI_CUSTOM_PROVIDER_KEY] = "none"
-                prefs[AI_CUSTOM_API_KEY] = ""
-            }
-        }
-    }
-
-    suspend fun getDefaultAiTabMode(): AiTabMode {
-        val prefs = context.dataStore.data.first()
-        return AiTabMode.fromKey(prefs[DEFAULT_AI_TAB_MODE_KEY])
-    }
-
-    suspend fun setDefaultAiTabMode(mode: AiTabMode) {
-        context.dataStore.edit { prefs ->
-            prefs[DEFAULT_AI_TAB_MODE_KEY] = mode.key
-        }
     }
 
     suspend fun getCustomAiOverride(): Pair<String, String> {
@@ -1068,13 +1015,9 @@ class ThemePreferences(private val context: Context) {
             "gemini", "groq" -> provider.trim().lowercase()
             else -> "none"
         }
-        val cleanKey = if (cleanProvider == "none") "" else apiKey.trim()
         context.dataStore.edit { prefs ->
             prefs[AI_CUSTOM_PROVIDER_KEY] = cleanProvider
-            prefs[AI_CUSTOM_API_KEY] = cleanKey
-            if (cleanProvider == "gemini") {
-                prefs[GEMINI_API_KEY] = cleanKey
-            }
+            prefs[AI_CUSTOM_API_KEY] = if (cleanProvider == "none") "" else apiKey.trim()
         }
     }
 }
