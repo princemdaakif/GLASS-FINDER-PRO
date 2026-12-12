@@ -63,3 +63,14 @@
 -dontwarn javax.annotation.**
 -dontwarn org.codehaus.mojo.animal_sniffer.**
 
+# OkHttp optional TLS / BouncyCastle / Conscrypt & JDK 17/21 R8 full-mode safety
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**
+-dontwarn java.lang.invoke.StringConcatFactory
+-dontwarn com.google.errorprone.**
+-dontwarn java.awt.**
+-dontwarn javax.swing.**
+-dontwarn java.beans.**
+-dontwarn javax.naming.**
+-keep class org.json.** { *; }
