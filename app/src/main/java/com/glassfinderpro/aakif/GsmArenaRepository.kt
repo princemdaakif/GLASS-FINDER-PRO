@@ -646,6 +646,35 @@ class GsmArenaRepository private constructor(context: Context) {
         forceRefresh: Boolean = false
     ): DeviceSpecEntity? = getOrFetchDeviceSpec(query, preferredDetailUrl, forceRefresh)
 
+    suspend fun getDeviceSpecBySlug(
+        deviceSlug: String,
+        title: String = "",
+        fallbackImageUrl: String = ""
+    ): DeviceSpecEntity? {
+        val normalizedUrl = normalizeGsmUrl(deviceSlug)
+        val fallbackTitle = title.trim().ifBlank {
+            deviceSlug.substringAfterLast('/')
+                .substringBefore('-')
+                .replace('_', ' ')
+                .trim()
+        }
+        val spec = getOrFetchDeviceSpec(
+            query = fallbackTitle,
+            preferredDetailUrl = normalizedUrl.ifBlank { null },
+            forceRefresh = false
+        ) ?: return null
+
+        val normalizedFallbackImg = normalizeGsmUrl(fallbackImageUrl)
+        return if (spec.imageUrl.isBlank() && normalizedFallbackImg.isNotBlank()) {
+            val enriched = spec.copy(imageUrl = normalizedFallbackImg)
+            withContext(Dispatchers.IO) { dao.upsert(enriched) }
+            prefetchImage(normalizedFallbackImg)
+            enriched
+        } else {
+            spec
+        }
+    }
+
     suspend fun getOrFetchDeviceSpec(
         query: String,
         preferredDetailUrl: String? = null,
@@ -657,17 +686,31 @@ class GsmArenaRepository private constructor(context: Context) {
         val targetKey = SmartQueryEngine.normalizeModelKeyForMatch(cleanModel)
         if (targetKey.length < 2) return@withContext null
 
+        val normalizedPreferredUrl = preferredDetailUrl?.takeIf { it.isNotBlank() }?.let(::normalizeGsmUrl)
         val cached = findBestLocalSpec(cleanModel, targetKey)
-        if (cached != null && !forceRefresh && cached.hasValidDimensions() && cached.imageUrl.isNotBlank()) {
+        if (cached != null &&
+            !forceRefresh &&
+            cached.hasValidDimensions() &&
+            cached.imageUrl.isNotBlank() &&
+            (normalizedPreferredUrl.isNullOrBlank() ||
+                cached.gsmArenaUrl.isBlank() ||
+                cached.gsmArenaUrl.equals(normalizedPreferredUrl, ignoreCase = true))
+        ) {
             prefetchImage(cached.imageUrl)
             return@withContext cached
         }
 
-        val liveSpec = withTimeoutOrNull(GSM_DETAIL_TIMEOUT_MS + 4_000L) {
-            val directUrl = preferredDetailUrl?.takeIf { it.isNotBlank() }?.let(::normalizeGsmUrl)
+        val liveSpec = withTimeoutOrNull(GSM_DETAIL_TIMEOUT_MS + 4_500L) {
+            val directUrl = normalizedPreferredUrl
                 ?: cached?.gsmArenaUrl?.takeIf { it.isNotBlank() }?.let(::normalizeGsmUrl)
-            if (!directUrl.isNullOrBlank()) {
+            val directScraped = if (!directUrl.isNullOrBlank()) {
                 scrapeDeviceSpecPage(directUrl, cached)
+            } else {
+                null
+            }
+
+            if (directScraped != null) {
+                directScraped
             } else {
                 val resolvedItem = resolveBestGsmArenaItem(cleanModel)
                 val readySpec = resolvedItem?.cachedSpec
@@ -675,7 +718,11 @@ class GsmArenaRepository private constructor(context: Context) {
                     readySpec
                 } else {
                     val url = resolvedItem?.gsmArenaUrl?.takeIf { it.isNotBlank() }
-                    val scraped = if (url != null) scrapeDeviceSpecPage(url, cached) else null
+                    val scraped = if (url != null && !url.equals(directUrl, ignoreCase = true)) {
+                        scrapeDeviceSpecPage(url, cached)
+                    } else {
+                        null
+                    }
                     scraped?.let { spec ->
                         if (spec.imageUrl.isBlank() && resolvedItem?.imageUrl?.isNotBlank() == true) {
                             spec.copy(imageUrl = resolvedItem.imageUrl)
@@ -820,6 +867,7 @@ class GsmArenaRepository private constructor(context: Context) {
         if (title.isBlank()) return null
 
         val imgEl = doc.selectFirst(".specs-photo-main img")
+            ?: doc.selectFirst(".specs-photo-main a img")
         val ogImage = doc.selectFirst("meta[property=og:image]")?.attr("content")?.trim().orEmpty()
         val rawImgSrc = imgEl?.absUrl("src")?.trim().orEmpty()
             .ifBlank { imgEl?.attr("src")?.trim().orEmpty() }
@@ -1088,10 +1136,13 @@ class GsmArenaRepository private constructor(context: Context) {
     }
 
     fun prefetchImage(url: String) {
-        if (url.isBlank()) return
+        val normalized = normalizeGsmUrl(url)
+        if (normalized.isBlank()) return
         try {
             val req = ImageRequest.Builder(appContext)
-                .data(url)
+                .data(normalized)
+                .addHeader("User-Agent", GSM_USER_AGENT)
+                .addHeader("Referer", GSM_BASE_URL)
                 .diskCachePolicy(CachePolicy.ENABLED)
                 .memoryCachePolicy(CachePolicy.ENABLED)
                 .build()

@@ -59,10 +59,15 @@ fun ImageLightboxDialog(
     val imageRequest = remember(imageUrl, context) {
         ImageRequest.Builder(context)
             .data(imageUrl)
+            .addHeader(
+                "User-Agent",
+                "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36"
+            )
+            .addHeader("Referer", "https://www.gsmarena.com/")
             .size(Size.ORIGINAL)
             .bitmapConfig(Bitmap.Config.ARGB_8888)
             .allowHardware(true)
-            .crossfade(160)
+            .crossfade(true)
             .memoryCachePolicy(CachePolicy.ENABLED)
             .diskCachePolicy(CachePolicy.ENABLED)
             .build()

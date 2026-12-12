@@ -65,6 +65,9 @@ data class UnifiedSearchUiState(
 
     val showResultsLayout: Boolean
         get() = hasSearched || selectedMeiboCategoryId.isNotEmpty()
+
+    val selectedDeviceSpec: DeviceSpecEntity?
+        get() = activeDeviceSpec
 }
 
 /**
@@ -351,7 +354,16 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         val model = item.model.trim()
         if (model.isEmpty()) return
 
-        val immediateSpec = item.cachedSpec ?: DeviceSpecEntity(
+        val resolvedItemImage = item.imageUrl.ifBlank { item.cachedSpec?.imageUrl.orEmpty() }
+            .ifBlank { GsmArenaRepository.buildFallbackPhotoUrl(model) }
+
+        val immediateSpec = item.cachedSpec?.let { cached ->
+            if (cached.imageUrl.isBlank() && resolvedItemImage.isNotBlank()) {
+                cached.copy(imageUrl = resolvedItemImage)
+            } else {
+                cached
+            }
+        } ?: DeviceSpecEntity(
             modelKey = item.modelKey.ifBlank { SmartQueryEngine.normalizeModelKeyForMatch(model) },
             model = model,
             brand = item.brand.ifBlank { GsmArenaRepository.extractBrandFromModel(model) },
@@ -359,7 +371,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
             heightMm = item.heightMm,
             widthMm = item.widthMm,
             displayInches = item.displayInches,
-            imageUrl = item.imageUrl.ifBlank { GsmArenaRepository.buildFallbackPhotoUrl(model) },
+            imageUrl = resolvedItemImage,
             gsmArenaUrl = item.gsmArenaUrl
         )
 
@@ -406,6 +418,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         }
 
         val immediateTopSpec = initialDeviceSpec ?: GsmArenaRepository.buildFallbackDeviceSpec(q)
+        val initialImageUrl = initialDeviceSpec?.imageUrl?.takeIf { it.isNotBlank() }
         val snapshotBefore = _uiState.value
         val pref = preferenceOverride ?: snapshotBefore.aiModelPreference
         val currentCategoryId = snapshotBefore.selectedMeiboCategoryId
@@ -433,7 +446,8 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                     runDeviceSpecLookup(
                         query = q,
                         preferredGsmArenaUrl = preferredGsmArenaUrl,
-                        bypassCache = bypassCache
+                        bypassCache = bypassCache,
+                        fallbackImageUrl = initialImageUrl
                     )
                 }
                 async {
@@ -464,13 +478,17 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
     private suspend fun runDeviceSpecLookup(
         query: String,
         preferredGsmArenaUrl: String?,
-        bypassCache: Boolean
+        bypassCache: Boolean,
+        fallbackImageUrl: String? = null
     ) {
         // Instant 0ms Room upgrade if this device was previously viewed
         if (!bypassCache) {
             gsmArenaRepository.findBestLocalSpec(query)?.let { localSpec ->
                 val enrichedLocal = if (localSpec.imageUrl.isBlank()) {
-                    localSpec.copy(imageUrl = GsmArenaRepository.buildFallbackPhotoUrl(localSpec.model))
+                    localSpec.copy(
+                        imageUrl = fallbackImageUrl?.takeIf { it.isNotBlank() }
+                            ?: GsmArenaRepository.buildFallbackPhotoUrl(localSpec.model)
+                    )
                 } else {
                     localSpec
                 }
@@ -485,25 +503,33 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         }
 
         var fetched = try {
-            gsmArenaRepository.getDeviceSpec(
-                query = query,
-                preferredDetailUrl = preferredGsmArenaUrl,
-                forceRefresh = bypassCache
-            )
+            if (!preferredGsmArenaUrl.isNullOrBlank()) {
+                gsmArenaRepository.getDeviceSpecBySlug(
+                    deviceSlug = preferredGsmArenaUrl,
+                    title = query,
+                    fallbackImageUrl = fallbackImageUrl.orEmpty()
+                )
+            } else {
+                gsmArenaRepository.getDeviceSpec(
+                    query = query,
+                    preferredDetailUrl = null,
+                    forceRefresh = bypassCache
+                )
+            }
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Throwable) {
             null
         }
 
-        if (fetched == null && preferredGsmArenaUrl.isNullOrBlank()) {
+        if ((fetched == null || !fetched.hasValidDimensions()) && preferredGsmArenaUrl.isNullOrBlank()) {
             val aliasCand = SmartQueryEngine.getAliasGroupModels(query, limit = 4)
                 .firstOrNull { cand ->
                     !cand.equals(query, ignoreCase = true) &&
                         GsmArenaRepository.extractBrandFromModel(cand).isNotBlank()
                 }
             if (!aliasCand.isNullOrBlank()) {
-                fetched = try {
+                val aliasFetched = try {
                     gsmArenaRepository.getDeviceSpec(
                         query = aliasCand,
                         preferredDetailUrl = null,
@@ -514,21 +540,30 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                 } catch (_: Throwable) {
                     null
                 }
+                if (aliasFetched != null &&
+                    (fetched == null || aliasFetched.hasValidDimensions() ||
+                        (fetched.imageUrl.isBlank() && aliasFetched.imageUrl.isNotBlank()))
+                ) {
+                    fetched = aliasFetched
+                }
             }
         }
 
         if (fetched != null) {
-            val enrichedFetched = if (fetched.imageUrl.isBlank()) {
-                fetched.copy(imageUrl = GsmArenaRepository.buildFallbackPhotoUrl(fetched.model))
-            } else {
-                fetched
-            }
             _uiState.update { state ->
-                if (state.activeQuery.equals(query, ignoreCase = true)) {
-                    state.copy(activeDeviceSpec = enrichedFetched)
-                } else {
-                    state
+                if (!state.activeQuery.equals(query, ignoreCase = true)) return@update state
+                val existingImg = state.activeDeviceSpec?.imageUrl?.takeIf { it.isNotBlank() }
+                val finalImg = fetched.imageUrl.ifBlank {
+                    fallbackImageUrl?.takeIf { it.isNotBlank() }
+                        ?: existingImg
+                        ?: GsmArenaRepository.buildFallbackPhotoUrl(fetched.model)
                 }
+                val enrichedFetched = if (finalImg != fetched.imageUrl) {
+                    fetched.copy(imageUrl = finalImg)
+                } else {
+                    fetched
+                }
+                state.copy(activeDeviceSpec = enrichedFetched)
             }
             if (_uiState.value.meiboProducts.isNotEmpty() || _uiState.value.neMinuteItems.isNotEmpty()) {
                 onCatalogLoadedForQuery(query)
@@ -628,6 +663,39 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                     aiState = AiResponseUiState.Success(finalResponse),
                     activeDeviceSpec = resolvedSpec
                 )
+            }
+
+            // If Top Device Card is still a bare-code placeholder, resolve Brand+Model via AI response
+            val currentAfterAi = _uiState.value
+            val currentSpecAfterAi = currentAfterAi.activeDeviceSpec
+            if (currentAfterAi.activeQuery.equals(query, ignoreCase = true) &&
+                (currentSpecAfterAi == null ||
+                    !currentSpecAfterAi.hasValidDimensions() ||
+                    currentSpecAfterAi.gsmArenaUrl.isBlank() ||
+                    currentSpecAfterAi.imageUrl.isBlank())
+            ) {
+                val queryKey = SmartQueryEngine.normalizeModelKeyForMatch(
+                    SmartQueryEngine.stripBrand(query).ifBlank { query }
+                )
+                val brandCands = buildList {
+                    if (GsmArenaRepository.extractBrandFromModel(finalResponse.normalizedQuery).isNotBlank() &&
+                        finalResponse.normalizedQuery.contains(' ')
+                    ) {
+                        add(finalResponse.normalizedQuery)
+                    }
+                    finalResponse.matchedModels.forEach { m ->
+                        if (GsmArenaRepository.extractBrandFromModel(m).isNotBlank() && m.contains(' ')) {
+                            add(m)
+                        }
+                    }
+                }
+                val bestAiBrandCand = brandCands.firstOrNull { cand ->
+                    SmartQueryEngine.normalizeModelKeyForMatch(SmartQueryEngine.stripBrand(cand)) == queryKey
+                } ?: brandCands.firstOrNull()
+
+                if (!bestAiBrandCand.isNullOrBlank()) {
+                    triggerBackgroundSpecUpgrade(query = query, candidateModel = bestAiBrandCand)
+                }
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -916,69 +984,84 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
             currentSpec.gsmArenaUrl.isBlank() ||
             currentSpec.imageUrl.isBlank()
         if (needsSpecUpgrade) {
+            val cleanQueryKey = SmartQueryEngine.normalizeModelKeyForMatch(
+                SmartQueryEngine.stripBrand(query).ifBlank { query }
+            )
             val starred = aiRepository.extractStarredCatalogModels(
                 query = query,
                 meiboProducts = snapshot.meiboProducts,
                 neMinuteItems = snapshot.neMinuteItems
             )
-            val bestBrandModel = starred.firstOrNull { cand ->
+            val brandModels = starred.filter { cand ->
                 GsmArenaRepository.extractBrandFromModel(cand).isNotBlank() && cand.contains(' ')
             }
+            val bestBrandModel = brandModels.firstOrNull { cand ->
+                SmartQueryEngine.normalizeModelKeyForMatch(SmartQueryEngine.stripBrand(cand)) == cleanQueryKey
+            } ?: brandModels.firstOrNull()
+
             if (!bestBrandModel.isNullOrBlank()) {
-                val candKey = SmartQueryEngine.normalizeModelKeyForMatch(bestBrandModel)
-                if (candKey.isNotEmpty() && candKey != lastUpgradeCandidateKey) {
-                    lastUpgradeCandidateKey = candKey
-                    specUpgradeJob?.cancel()
-                    specUpgradeJob = viewModelScope.launch(Dispatchers.IO + safeHandler) {
-                        val upgradedSpec = try {
-                            gsmArenaRepository.getDeviceSpec(query = bestBrandModel)
-                        } catch (ce: CancellationException) {
-                            throw ce
-                        } catch (_: Throwable) {
-                            null
-                        } ?: return@launch
+                triggerBackgroundSpecUpgrade(query = query, candidateModel = bestBrandModel)
+            }
+        }
+    }
 
-                        val finalSpec = if (upgradedSpec.imageUrl.isBlank()) {
-                            upgradedSpec.copy(imageUrl = GsmArenaRepository.buildFallbackPhotoUrl(upgradedSpec.model))
-                        } else {
-                            upgradedSpec
-                        }
-                        _uiState.update { current ->
-                            if (current.activeQuery.equals(query, ignoreCase = true)) {
-                                current.copy(activeDeviceSpec = finalSpec)
-                            } else {
-                                current
-                            }
-                        }
+    private fun triggerBackgroundSpecUpgrade(query: String, candidateModel: String) {
+        val candKey = SmartQueryEngine.normalizeModelKeyForMatch(candidateModel)
+        if (candKey.isEmpty() || candKey == lastUpgradeCandidateKey) return
+        lastUpgradeCandidateKey = candKey
+        specUpgradeJob?.cancel()
+        specUpgradeJob = viewModelScope.launch(Dispatchers.IO + safeHandler) {
+            val upgradedSpec = try {
+                gsmArenaRepository.getDeviceSpec(query = candidateModel)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            } ?: return@launch
 
-                        // Re-attach upgraded spec (dimensions, photo, screen profile) to synthesized AI response
-                        val latest = _uiState.value
-                        if (latest.activeQuery.equals(query, ignoreCase = true) &&
-                            (latest.meiboProducts.isNotEmpty() || latest.neMinuteItems.isNotEmpty())
-                        ) {
-                            val resynth = aiRepository.synthesizeFromCatalogs(
-                                phoneModel = query,
-                                preference = latest.aiModelPreference,
-                                meiboProducts = latest.meiboProducts,
-                                neMinuteItems = latest.neMinuteItems,
-                                existingHeroSpec = finalSpec
-                            )
-                            _uiState.update { current ->
-                                if (!current.activeQuery.equals(query, ignoreCase = true)) return@update current
-                                val existing = (current.aiState as? AiResponseUiState.Success)?.response
-                                if (existing == null ||
-                                    existing.isFuzzyFallback ||
-                                    resynth.matchedModels.size >= existing.matchedModels.size
-                                ) {
-                                    current.copy(
-                                        aiState = AiResponseUiState.Success(resynth),
-                                        activeDeviceSpec = finalSpec
-                                    )
-                                } else {
-                                    current
-                                }
-                            }
-                        }
+            _uiState.update { current ->
+                if (!current.activeQuery.equals(query, ignoreCase = true)) return@update current
+                val existingSpec = current.activeDeviceSpec
+                val mergedImage = upgradedSpec.imageUrl.ifBlank {
+                    existingSpec?.imageUrl.orEmpty()
+                }.ifBlank {
+                    GsmArenaRepository.buildFallbackPhotoUrl(upgradedSpec.model)
+                }
+                val finalSpec = if (mergedImage != upgradedSpec.imageUrl) {
+                    upgradedSpec.copy(imageUrl = mergedImage)
+                } else {
+                    upgradedSpec
+                }
+                current.copy(activeDeviceSpec = finalSpec)
+            }
+
+            // Re-attach upgraded spec (dimensions, photo, screen profile) to synthesized AI response
+            val latest = _uiState.value
+            val attachedSpec = latest.activeDeviceSpec
+            if (attachedSpec != null &&
+                latest.activeQuery.equals(query, ignoreCase = true) &&
+                (latest.meiboProducts.isNotEmpty() || latest.neMinuteItems.isNotEmpty())
+            ) {
+                val resynth = aiRepository.synthesizeFromCatalogs(
+                    phoneModel = query,
+                    preference = latest.aiModelPreference,
+                    meiboProducts = latest.meiboProducts,
+                    neMinuteItems = latest.neMinuteItems,
+                    existingHeroSpec = attachedSpec
+                )
+                _uiState.update { current ->
+                    if (!current.activeQuery.equals(query, ignoreCase = true)) return@update current
+                    val existing = (current.aiState as? AiResponseUiState.Success)?.response
+                    if (existing == null ||
+                        existing.isFuzzyFallback ||
+                        resynth.matchedModels.size >= existing.matchedModels.size
+                    ) {
+                        current.copy(
+                            aiState = AiResponseUiState.Success(resynth),
+                            activeDeviceSpec = attachedSpec
+                        )
+                    } else {
+                        current
                     }
                 }
             }

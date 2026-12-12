@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -167,9 +168,9 @@ enum class SmartScannerMode(val label: String) {
 private data class ZoomPreset(val label: String, val linearZoom: Float)
 
 private val SCANNER_ZOOM_PRESETS = listOf(
-    ZoomPreset("1.0x", 0f),
+    ZoomPreset("1x", 0f),
     ZoomPreset("1.5x", 0.25f),
-    ZoomPreset("2.0x", 0.50f)
+    ZoomPreset("2x", 0.50f)
 )
 
 @Immutable
@@ -192,7 +193,7 @@ private sealed class SmartScanDetection {
 
 private val ScannerGlassBg = Color(0xCC0D1118)
 private val ScannerGlassBorder = Color(0x40FFFFFF)
-private val ScannerScrimColor = Color(0x8807090D)
+private val ScannerScrimColor = Color.Black.copy(alpha = 0.52f)
 
 private fun extractLiveTickerPreview(fullText: String, mode: SmartScannerMode): String? {
     if (fullText.isBlank()) return null
@@ -218,14 +219,12 @@ private fun extractLiveTickerPreview(fullText: String, mode: SmartScannerMode): 
 }
 
 /**
- * Unified Full-Screen Smart Scanner Studio for Glass Finder by AAKIF.
+ * Compact Single-Screen Smart Scanner Studio for Glass Finder by AAKIF.
  * Features:
- * - Crisp CameraX PreviewView (ImplementationMode.COMPATIBLE + ScaleType.FILL_CENTER) with smooth Rear/Front rebinding
- * - Adaptive animated viewfinder frame height per mode (Auto/Lens 220dp, IMEI 160dp, Model Code 130dp)
- * - Live Detected Text Ticker above viewfinder & dynamic instructional pill below viewfinder
- * - Centered Capture / Scan Now shutter button between Zoom presets and *#06# / Code manual entry
- * - Full navigationBarsPadding + generous bottom clearance so Recent Scans chips are never clipped
- * - Theme-aware Material 3 Manual Entry dialog & Detection Result card matching all Dark, AMOLED, Navy & Light themes
+ * - Live CameraX PreviewView (ImplementationMode.COMPATIBLE + ScaleType.FILL_CENTER) over transparent root/HUD layers
+ * - Compact 44dp header + 36dp 4-mode bar + animated viewfinder frame (Auto/Lens 175dp, IMEI 120dp, Model Code 96dp)
+ * - Compact 48dp shutter button between 34dp Zoom (1x/1.5x/2x) & *#06# / Code controls + 30dp Recent Scans strip
+ * - Theme-aware Material 3 Manual Entry dialog & Detection Result card matching all Dark, AMOLED, and Light themes
  */
 @Composable
 fun SmartScannerScreen(
@@ -462,13 +461,14 @@ fun SmartScannerScreen(
     val onImeiFoundState by rememberUpdatedState(::handleImeiDetected)
     val onModelCodeFoundState by rememberUpdatedState(::handleModelCodeDetected)
 
-    // Stable PreviewView with COMPATIBLE mode + FILL_CENTER so Rear/Front flips never flash blank
+    // Stable PreviewView with COMPATIBLE TextureView mode + FILL_CENTER so live camera never turns black
     val previewView = remember(context) {
         PreviewView(context).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
+            setBackgroundColor(android.graphics.Color.TRANSPARENT)
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
             scaleType = PreviewView.ScaleType.FILL_CENTER
         }
@@ -851,23 +851,23 @@ fun SmartScannerScreen(
         }
     }
 
-    // Adaptive animated viewfinder height per mode
+    // Compact animated viewfinder height per mode
     val targetFrameHeight = when (activeMode) {
-        SmartScannerMode.IMEI -> 160.dp
-        SmartScannerMode.MODEL_CODE -> 130.dp
-        SmartScannerMode.AUTO, SmartScannerMode.GOOGLE_LENS -> 220.dp
+        SmartScannerMode.IMEI -> 120.dp
+        SmartScannerMode.MODEL_CODE -> 96.dp
+        SmartScannerMode.AUTO, SmartScannerMode.GOOGLE_LENS -> 175.dp
     }
     val animatedFrameHeight by animateDpAsState(
         targetValue = targetFrameHeight,
-        animationSpec = tween(durationMillis = if (uiConfig.animationsDisabled) 0 else 220, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = if (uiConfig.animationsDisabled) 0 else 200, easing = FastOutSlowInEasing),
         label = "ViewfinderFrameHeight"
     )
 
     val modeInstructionText = when (activeMode) {
-        SmartScannerMode.AUTO -> "Point camera at IMEI barcode or printed model code"
-        SmartScannerMode.IMEI -> "Align 15-digit IMEI barcode or *#06# screen inside frame"
-        SmartScannerMode.MODEL_CODE -> "Focus on printed code (V2321, SM-*, CPH*, RMX*) on back/box"
-        SmartScannerMode.GOOGLE_LENS -> "Tap Capture below to search this item with Google Lens"
+        SmartScannerMode.AUTO -> "Align IMEI barcode or printed model code"
+        SmartScannerMode.IMEI -> "Align 15-digit IMEI barcode inside frame"
+        SmartScannerMode.MODEL_CODE -> "Focus on printed code (V2321, SM-*, CPH*)"
+        SmartScannerMode.GOOGLE_LENS -> "Tap shutter below to search via Google Lens"
     }
 
     Dialog(
@@ -877,29 +877,33 @@ fun SmartScannerScreen(
             decorFitsSystemWindows = false
         )
     ) {
-        // Ensure full edge-to-edge inset dispatch inside the Dialog window
+        // Ensure full edge-to-edge transparent window dispatch for live CameraX TextureView visibility
         val dialogView = LocalView.current
         SideEffect {
             val window = (dialogView.parent as? DialogWindowProvider)?.window
             if (window != null) {
                 WindowCompat.setDecorFitsSystemWindows(window, false)
+                window.setDimAmount(0f)
+                window.setBackgroundDrawableResource(android.R.color.transparent)
             }
         }
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF07090D))
+                .background(Color.Transparent)
                 .testTag("smart_scanner_screen")
         ) {
-            // 1. Live CameraX Preview + Tap-to-Focus + Adaptive Viewfinder HUD
+            // 1. Live CameraX Preview + Tap-to-Focus + Transparent Scrim Viewfinder HUD
             if (hasCameraPermission) {
                 AndroidView(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Transparent),
                     factory = { previewView }
                 )
 
-                // 2. Adaptive Viewfinder HUD with Live Text Ticker above & Instructional Pill below
+                // 2. Compact Viewfinder HUD with Offscreen Clear Cutout & Single-Line Tip
                 SmartScannerViewfinderOverlay(
                     activeMode = activeMode,
                     frameHeightDp = animatedFrameHeight,
@@ -919,79 +923,79 @@ fun SmartScannerScreen(
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
-                // Clean Centered "Enable Camera Access" Card inside viewfinder (Gallery & Manual stay usable)
+                // Compact Centered "Enable Camera" Card (Gallery & Manual stay usable)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .background(Color(0xFF0A0D13))
                         .padding(horizontal = 24.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .widthIn(max = 360.dp)
+                            .widthIn(max = 330.dp)
                             .testTag("scanner_permission_card"),
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(20.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                     ) {
                         Column(
-                            modifier = Modifier.padding(24.dp),
+                            modifier = Modifier.padding(20.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Surface(
                                 shape = CircleShape,
                                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
-                                modifier = Modifier.size(60.dp)
+                                modifier = Modifier.size(50.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = Icons.Default.QrCodeScanner,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(28.dp)
+                                        modifier = Modifier.size(24.dp)
                                     )
                                 }
                             }
                             Text(
-                                text = "Enable Camera Access",
-                                style = NeoTextStyles.CardTitle.copy(fontSize = 18.sp),
+                                text = "Enable Camera",
+                                style = NeoTextStyles.CardTitle.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.onSurface,
                                 textAlign = TextAlign.Center
                             )
                             Text(
                                 text = if (permissionDenied) {
-                                    "Allow camera access to scan live IMEI barcodes and hardware model codes, or continue with Gallery Pick or Manual Entry below."
+                                    "Allow camera to scan IMEI or model codes, or use Gallery / Manual below."
                                 } else {
-                                    "Point your camera at an IMEI barcode or printed model code for instant glass lookup."
+                                    "Grant camera access for live IMEI and model code scanning."
                                 },
-                                style = NeoTextStyles.Body.copy(fontSize = 13.sp),
+                                style = NeoTextStyles.Body.copy(fontSize = 12.5.sp),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
                             )
-                            Spacer(modifier = Modifier.height(4.dp))
                             Button(
                                 onClick = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) },
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = MaterialTheme.colorScheme.primary,
                                     contentColor = MaterialTheme.colorScheme.onPrimary
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
+                                    .heightIn(min = 44.dp)
                                     .testTag("scanner_grant_camera_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.CameraAlt,
                                     contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
-                                Spacer(modifier = Modifier.width(8.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "Allow Camera",
+                                    text = "Allow",
                                     style = NeoTextStyles.Button
                                 )
                             }
@@ -1005,11 +1009,11 @@ fun SmartScannerScreen(
                                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                         )
                                     },
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .heightIn(min = 44.dp)
+                                        .heightIn(min = 40.dp)
                                         .testTag("scanner_perm_gallery_button")
                                 ) {
                                     Text(
@@ -1020,11 +1024,11 @@ fun SmartScannerScreen(
                                 }
                                 OutlinedButton(
                                     onClick = { showManualDialog = true },
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .heightIn(min = 44.dp)
+                                        .heightIn(min = 40.dp)
                                         .testTag("scanner_perm_manual_button")
                                 ) {
                                     Text(
@@ -1039,21 +1043,24 @@ fun SmartScannerScreen(
                 }
             }
 
-            // 4. Top Floating Translucent Dark Glass Header + Segmented Pill Mode Switcher
+            // 4. Compact Top Header (44.dp) + Compact 4-Mode Bar (36.dp) with 8.dp gap
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(
+                        modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
@@ -1061,34 +1068,24 @@ fun SmartScannerScreen(
                             icon = Icons.Default.Close,
                             contentDescription = "Close scanner",
                             onClick = onDismiss,
+                            size = 36.dp,
+                            iconSize = 18.dp,
                             modifier = Modifier.testTag("scanner_close_button")
                         )
-                        Column {
-                            Text(
-                                text = "Smart Scanner",
-                                style = NeoTextStyles.ScreenTitle.copy(
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = Color.White,
-                                maxLines = 1
-                            )
-                            Text(
-                                text = when (activeMode) {
-                                    SmartScannerMode.AUTO -> "IMEI + Model Code Auto"
-                                    SmartScannerMode.IMEI -> "15-Digit IMEI & Barcode"
-                                    SmartScannerMode.MODEL_CODE -> "Offline Hardware Code OCR"
-                                    SmartScannerMode.GOOGLE_LENS -> "Visual Search via Lens"
-                                },
-                                style = NeoTextStyles.MonoSmall.copy(fontSize = 11.sp),
-                                color = Color(0xFFD0D8E4),
-                                maxLines = 1
-                            )
-                        }
+                        Text(
+                            text = "Smart Scanner",
+                            style = NeoTextStyles.ScreenTitle.copy(
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
 
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (!isFrontCamera && hasCameraPermission) {
@@ -1098,6 +1095,8 @@ fun SmartScannerScreen(
                                 isActive = isTorchOn,
                                 activeColor = colors.accent,
                                 onClick = { isTorchOn = !isTorchOn },
+                                size = 36.dp,
+                                iconSize = 18.dp,
                                 modifier = Modifier.testTag("scanner_torch_button")
                             )
                         }
@@ -1111,6 +1110,8 @@ fun SmartScannerScreen(
                                     isFrontCamera = !isFrontCamera
                                     if (isFrontCamera) isTorchOn = false
                                 },
+                                size = 36.dp,
+                                iconSize = 18.dp,
                                 modifier = Modifier.testTag("scanner_flip_button")
                             )
                         }
@@ -1122,22 +1123,26 @@ fun SmartScannerScreen(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                 )
                             },
+                            size = 36.dp,
+                            iconSize = 18.dp,
                             modifier = Modifier.testTag("scanner_gallery_button")
                         )
                     }
                 }
 
-                // Segmented Pill Mode Switcher
+                // Compact Mode Bar (36.dp height, 4 equal-weight pills, 12.sp)
                 Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(36.dp),
+                    shape = RoundedCornerShape(12.dp),
                     color = ScannerGlassBg,
                     border = BorderStroke(1.dp, ScannerGlassBorder)
                 ) {
                     Row(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(4.dp),
+                            .fillMaxSize()
+                            .padding(3.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         SmartScannerMode.entries.forEach { mode ->
@@ -1145,8 +1150,8 @@ fun SmartScannerScreen(
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(38.dp)
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(9.dp))
                                     .background(if (selected) colors.accent else Color.Transparent)
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
@@ -1169,11 +1174,12 @@ fun SmartScannerScreen(
                                 Text(
                                     text = mode.label,
                                     style = NeoTextStyles.MonoSmall.copy(
-                                        fontSize = 11.5.sp,
+                                        fontSize = 12.sp,
                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                                     ),
                                     color = if (selected) colors.onAccent else Color(0xFFD7DEE9),
                                     maxLines = 1,
+                                    softWrap = false,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
@@ -1203,20 +1209,20 @@ fun SmartScannerScreen(
                         modifier = Modifier.align(Alignment.CenterHorizontally)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             if (isGalleryProcessing || isCapturingFrame) {
                                 CircularProgressIndicator(
-                                    modifier = Modifier.size(13.dp),
+                                    modifier = Modifier.size(12.dp),
                                     strokeWidth = 2.dp,
                                     color = colors.accent
                                 )
                             }
                             Text(
                                 text = bannerText.orEmpty(),
-                                style = NeoTextStyles.MonoSmall.copy(fontSize = 11.5.sp),
+                                style = NeoTextStyles.MonoSmall.copy(fontSize = 11.sp),
                                 color = Color.White,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -1226,14 +1232,14 @@ fun SmartScannerScreen(
                 }
             }
 
-            // 5. Bottom Controls Dock with full navigationBarsPadding() + generous bottom clearance
+            // 5. Compact Bottom Control Dock (navigationBarsPadding + 10.dp bottom padding — Zero Clipping)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.BottomCenter)
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, Color(0xC807090D), Color(0xEB07090D))
+                            colors = listOf(Color.Transparent, Color(0xB805070B), Color(0xE005070B))
                         )
                     )
             ) {
@@ -1243,18 +1249,18 @@ fun SmartScannerScreen(
                         .widthIn(max = 600.dp)
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
-                        .padding(start = 14.dp, end = 14.dp, top = 16.dp, bottom = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                        .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    // Zoom Pills + Centered Capture / Scan Now Shutter + *#06# / Code Pill
+                    // Row 1: Compact Zoom Pill (34.dp) + Centered 48.dp Capture Shutter + Compact Manual Button (34.dp)
                     if (detection == null) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            // Left: Zoom Presets (1.0x / 1.5x / 2.0x)
+                            // Left: Compact Zoom Pill (1x | 1.5x | 2x, 11.sp Space Mono, 34.dp height)
                             Box(
                                 modifier = Modifier.weight(1f),
                                 contentAlignment = Alignment.CenterStart
@@ -1263,10 +1269,13 @@ fun SmartScannerScreen(
                                     Surface(
                                         shape = CircleShape,
                                         color = ScannerGlassBg,
-                                        border = BorderStroke(1.dp, ScannerGlassBorder)
+                                        border = BorderStroke(1.dp, ScannerGlassBorder),
+                                        modifier = Modifier.height(34.dp)
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(horizontal = 3.dp, vertical = 3.dp),
+                                            modifier = Modifier
+                                                .fillMaxHeight()
+                                                .padding(horizontal = 3.dp, vertical = 3.dp),
                                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
@@ -1274,24 +1283,26 @@ fun SmartScannerScreen(
                                                 val isSelected = selectedZoomPreset == preset
                                                 Box(
                                                     modifier = Modifier
+                                                        .fillMaxHeight()
                                                         .clip(CircleShape)
                                                         .background(if (isSelected) colors.accent else Color.Transparent)
                                                         .clickable {
                                                             performConfiguredHaptic(view, uiConfig.hapticStrength)
                                                             selectedZoomPreset = preset
                                                         }
-                                                        .padding(horizontal = 9.dp, vertical = 7.dp)
+                                                        .padding(horizontal = 8.dp)
                                                         .testTag("scanner_zoom_${preset.label}"),
                                                     contentAlignment = Alignment.Center
                                                 ) {
                                                     Text(
                                                         text = preset.label,
                                                         style = NeoTextStyles.MonoSmall.copy(
-                                                            fontSize = 10.5.sp,
+                                                            fontSize = 11.sp,
                                                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                                                         ),
                                                         color = if (isSelected) colors.onAccent else Color.White,
-                                                        maxLines = 1
+                                                        maxLines = 1,
+                                                        softWrap = false
                                                     )
                                                 }
                                             }
@@ -1300,9 +1311,9 @@ fun SmartScannerScreen(
                                 }
                             }
 
-                            // Center: Sleek Capture / Scan Now Shutter Button
+                            // Center: Compact 48.dp Primary Circular Capture / Scan Now Button
                             Box(
-                                modifier = Modifier.padding(horizontal = 8.dp),
+                                modifier = Modifier.padding(horizontal = 6.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Surface(
@@ -1319,23 +1330,23 @@ fun SmartScannerScreen(
                                     },
                                     shape = CircleShape,
                                     color = ScannerGlassBg,
-                                    border = BorderStroke(2.5.dp, Color.White),
+                                    border = BorderStroke(2.dp, Color.White),
                                     modifier = Modifier
-                                        .size(60.dp)
+                                        .size(48.dp)
                                         .testTag("scanner_capture_button")
                                 ) {
                                     Box(
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .padding(5.dp)
+                                            .padding(4.dp)
                                             .clip(CircleShape)
                                             .background(colors.accent),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         if (isCapturingFrame) {
                                             CircularProgressIndicator(
-                                                modifier = Modifier.size(20.dp),
-                                                strokeWidth = 2.2.dp,
+                                                modifier = Modifier.size(18.dp),
+                                                strokeWidth = 2.dp,
                                                 color = colors.onAccent
                                             )
                                         } else if (activeMode == SmartScannerMode.GOOGLE_LENS) {
@@ -1343,21 +1354,21 @@ fun SmartScannerScreen(
                                                 imageVector = Icons.Default.Search,
                                                 contentDescription = "Capture with Google Lens",
                                                 tint = colors.onAccent,
-                                                modifier = Modifier.size(24.dp)
+                                                modifier = Modifier.size(20.dp)
                                             )
                                         } else {
                                             Icon(
                                                 imageVector = Icons.Default.CameraAlt,
                                                 contentDescription = "Capture and scan now",
                                                 tint = colors.onAccent,
-                                                modifier = Modifier.size(24.dp)
+                                                modifier = Modifier.size(20.dp)
                                             )
                                         }
                                     }
                                 }
                             }
 
-                            // Right: Manual Entry Pill (*#06# / Code)
+                            // Right: Compact Manual Entry Button (*#06# / Code, 11.sp, 34.dp height)
                             Box(
                                 modifier = Modifier.weight(1f),
                                 contentAlignment = Alignment.CenterEnd
@@ -1371,28 +1382,31 @@ fun SmartScannerScreen(
                                     color = ScannerGlassBg,
                                     border = BorderStroke(1.dp, ScannerGlassBorder),
                                     modifier = Modifier
-                                        .heightIn(min = 42.dp)
+                                        .height(34.dp)
                                         .testTag("scanner_manual_entry_button")
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                        modifier = Modifier
+                                            .fillMaxHeight()
+                                            .padding(horizontal = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Keyboard,
                                             contentDescription = null,
                                             tint = colors.accent,
-                                            modifier = Modifier.size(15.dp)
+                                            modifier = Modifier.size(14.dp)
                                         )
                                         Text(
                                             text = "*#06# / Code",
                                             style = NeoTextStyles.MonoSmall.copy(
-                                                fontSize = 10.5.sp,
+                                                fontSize = 11.sp,
                                                 fontWeight = FontWeight.SemiBold
                                             ),
                                             color = Color.White,
                                             maxLines = 1,
+                                            softWrap = false,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
@@ -1425,94 +1439,83 @@ fun SmartScannerScreen(
                         }
                     }
 
-                    // Compact Horizontal Recent Scans Chip Strip (100% visible above gesture/nav bar)
+                    // Row 2: Compact Horizontal Recent Scans Strip (30.dp height, 13.dp History icon + 28.dp chips)
                     if (detection == null && recentScans.isNotEmpty()) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        LazyRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(30.dp)
+                                .testTag("scanner_recent_scans_row"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            contentPadding = PaddingValues(horizontal = 2.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.padding(horizontal = 4.dp)
-                            ) {
+                            item(key = "scanner_recent_icon", contentType = "recent_icon") {
                                 Icon(
                                     imageVector = Icons.Default.History,
-                                    contentDescription = null,
-                                    tint = Color(0xFFB6C0CF),
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Text(
-                                    text = "RECENT SCANS",
-                                    style = NeoTextStyles.MonoSmall.copy(
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        letterSpacing = 0.6.sp
-                                    ),
-                                    color = Color(0xFFB6C0CF)
+                                    contentDescription = "Recent scans",
+                                    tint = Color(0xFFD0D8E4),
+                                    modifier = Modifier
+                                        .padding(end = 2.dp)
+                                        .size(13.dp)
                                 )
                             }
-                            LazyRow(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("scanner_recent_scans_row"),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp)
-                            ) {
-                                items(
-                                    items = recentScans.take(10),
-                                    key = { "${it.imei}_${it.timestamp}" },
-                                    contentType = { "recent_scan_chip" }
-                                ) { record ->
-                                    val displayLabel = remember(record) {
-                                        when {
-                                            !record.model.isNullOrBlank() -> record.model
-                                            else -> record.imei
-                                        }
+
+                            items(
+                                items = recentScans.take(10),
+                                key = { "${it.imei}_${it.timestamp}" },
+                                contentType = { "recent_scan_chip" }
+                            ) { record ->
+                                val displayLabel = remember(record) {
+                                    when {
+                                        !record.model.isNullOrBlank() -> record.model
+                                        else -> record.imei
                                     }
-                                    val searchTarget = remember(record) {
-                                        buildString {
-                                            if (!record.make.isNullOrBlank() &&
-                                                !record.make.equals("CODE", ignoreCase = true) &&
-                                                !record.model.isNullOrBlank() &&
-                                                !record.model.startsWith(record.make, ignoreCase = true)
-                                            ) {
-                                                append(record.make.trim())
-                                                append(" ")
-                                            }
-                                            if (!record.model.isNullOrBlank()) {
-                                                append(record.model.trim())
-                                            } else {
-                                                append(record.imei)
-                                            }
-                                        }.trim()
-                                    }
-                                    Surface(
-                                        onClick = {
-                                            performConfiguredHaptic(view, uiConfig.hapticStrength)
-                                            onSearchModel(searchTarget)
-                                        },
-                                        shape = CircleShape,
-                                        color = ScannerGlassBg,
-                                        border = BorderStroke(1.dp, ScannerGlassBorder),
-                                        modifier = Modifier.heightIn(min = 38.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                }
+                                val searchTarget = remember(record) {
+                                    buildString {
+                                        if (!record.make.isNullOrBlank() &&
+                                            !record.make.equals("CODE", ignoreCase = true) &&
+                                            !record.model.isNullOrBlank() &&
+                                            !record.model.startsWith(record.make, ignoreCase = true)
                                         ) {
-                                            Text(
-                                                text = displayLabel,
-                                                style = NeoTextStyles.MonoSmall.copy(
-                                                    fontSize = 11.5.sp,
-                                                    fontWeight = FontWeight.Medium
-                                                ),
-                                                color = Color.White,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                            append(record.make.trim())
+                                            append(" ")
                                         }
+                                        if (!record.model.isNullOrBlank()) {
+                                            append(record.model.trim())
+                                        } else {
+                                            append(record.imei)
+                                        }
+                                    }.trim()
+                                }
+                                Surface(
+                                    onClick = {
+                                        performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                        onSearchModel(searchTarget)
+                                    },
+                                    shape = CircleShape,
+                                    color = ScannerGlassBg,
+                                    border = BorderStroke(1.dp, ScannerGlassBorder),
+                                    modifier = Modifier.height(28.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxHeight()
+                                            .padding(horizontal = 10.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = displayLabel,
+                                            style = NeoTextStyles.MonoSmall.copy(
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Medium
+                                            ),
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                 }
                             }
@@ -1545,6 +1548,8 @@ private fun ScannerGlassIconButton(
     contentDescription: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    size: Dp = 36.dp,
+    iconSize: Dp = 18.dp,
     isActive: Boolean = false,
     activeColor: Color = NeoTheme.colors.accent
 ) {
@@ -1553,24 +1558,24 @@ private fun ScannerGlassIconButton(
         shape = CircleShape,
         color = if (isActive) activeColor else ScannerGlassBg,
         border = BorderStroke(1.dp, if (isActive) activeColor else ScannerGlassBorder),
-        modifier = modifier.size(44.dp)
+        modifier = modifier.size(size)
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
                 imageVector = icon,
                 contentDescription = contentDescription,
                 tint = if (isActive) NeoTheme.colors.onAccent else Color.White,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(iconSize)
             )
         }
     }
 }
 
 /**
- * Hardware-accelerated adaptive Viewfinder HUD with:
- * - Animated frame height (IMEI 160dp, Model Code 130dp, Auto/Lens 220dp)
- * - Subtle Live Detected Text Ticker directly above the frame
- * - Mode-specific Instructional Pill directly below the frame
+ * Hardware-accelerated compact Viewfinder HUD with:
+ * - Animated frame height (IMEI 120dp, Model Code 96dp, Auto/Lens 175dp, width 0.84f)
+ * - Live Detected Text Ticker directly above the frame
+ * - Compact single-line 11.sp Instructional Pill 10.dp below the frame
  */
 @Composable
 private fun SmartScannerViewfinderOverlay(
@@ -1601,58 +1606,58 @@ private fun SmartScannerViewfinderOverlay(
         )
     }
 
-    BoxWithConstraints(modifier = modifier) {
-        val frameWidthDp = when (activeMode) {
-            SmartScannerMode.IMEI -> (maxWidth * 0.88f).coerceIn(248.dp, 368.dp)
-            SmartScannerMode.MODEL_CODE -> (maxWidth * 0.82f).coerceIn(236.dp, 340.dp)
-            else -> (maxWidth * 0.84f).coerceIn(244.dp, 352.dp)
-        }
-
+    BoxWithConstraints(
+        modifier = modifier.background(Color.Transparent)
+    ) {
+        val frameWidthDp = maxWidth * 0.84f
         val frameWidthPx = with(density) { frameWidthDp.toPx() }
         val frameHeightPx = with(density) { frameHeightDp.toPx() }
         val containerHeightPx = with(density) { maxHeight.toPx() }
-        val topPx = (containerHeightPx - frameHeightPx) * 0.44f
+        val minTopPx = with(density) { 126.dp.toPx() }
+        val bottomDockReservedPx = with(density) { 132.dp.toPx() }
+        val middleAvailable = (containerHeightPx - minTopPx - bottomDockReservedPx - frameHeightPx).coerceAtLeast(0f)
+        val topPx = minTopPx + middleAvailable * 0.44f
         val topDp = with(density) { topPx.toDp() }
 
-        // Scrim + cutout + crisp corner brackets
+        // Transparent Canvas with semi-transparent scrim & Offscreen BlendMode.Clear cutout
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .background(Color.Transparent)
                 .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                 .drawWithCache {
                     val left = (size.width - frameWidthPx) / 2f
-                    val top = (size.height - frameHeightPx) * 0.44f
-                    val cornerRadiusPx = 18.dp.toPx()
-                    val bracketLen = 28.dp.toPx()
-                    val strokePx = 3.2.dp.toPx()
+                    val cornerRadiusPx = 16.dp.toPx()
+                    val bracketLen = 24.dp.toPx()
+                    val strokePx = 3.dp.toPx()
 
                     onDrawBehind {
                         drawRect(color = ScannerScrimColor)
                         drawRoundRect(
                             color = Color.Transparent,
-                            topLeft = Offset(left, top),
+                            topLeft = Offset(left, topPx),
                             size = Size(frameWidthPx, frameHeightPx),
                             cornerRadius = CornerRadius(cornerRadiusPx, cornerRadiusPx),
                             blendMode = BlendMode.Clear
                         )
                         drawRoundRect(
                             color = Color.White.copy(alpha = 0.25f),
-                            topLeft = Offset(left, top),
+                            topLeft = Offset(left, topPx),
                             size = Size(frameWidthPx, frameHeightPx),
                             cornerRadius = CornerRadius(cornerRadiusPx, cornerRadiusPx),
                             style = Stroke(width = 1.dp.toPx())
                         )
 
                         val right = left + frameWidthPx
-                        val bottom = top + frameHeightPx
+                        val bottom = topPx + frameHeightPx
 
                         // Top-left bracket
-                        drawLine(bracketColor, Offset(left, top + bracketLen), Offset(left, top + cornerRadiusPx * 0.4f), strokePx, StrokeCap.Round)
-                        drawLine(bracketColor, Offset(left + cornerRadiusPx * 0.4f, top), Offset(left + bracketLen, top), strokePx, StrokeCap.Round)
+                        drawLine(bracketColor, Offset(left, topPx + bracketLen), Offset(left, topPx + cornerRadiusPx * 0.4f), strokePx, StrokeCap.Round)
+                        drawLine(bracketColor, Offset(left + cornerRadiusPx * 0.4f, topPx), Offset(left + bracketLen, topPx), strokePx, StrokeCap.Round)
 
                         // Top-right bracket
-                        drawLine(bracketColor, Offset(right - bracketLen, top), Offset(right - cornerRadiusPx * 0.4f, top), strokePx, StrokeCap.Round)
-                        drawLine(bracketColor, Offset(right, top + cornerRadiusPx * 0.4f), Offset(right, top + bracketLen), strokePx, StrokeCap.Round)
+                        drawLine(bracketColor, Offset(right - bracketLen, topPx), Offset(right - cornerRadiusPx * 0.4f, topPx), strokePx, StrokeCap.Round)
+                        drawLine(bracketColor, Offset(right, topPx + cornerRadiusPx * 0.4f), Offset(right, topPx + bracketLen), strokePx, StrokeCap.Round)
 
                         // Bottom-left bracket
                         drawLine(bracketColor, Offset(left, bottom - bracketLen), Offset(left, bottom - cornerRadiusPx * 0.4f), strokePx, StrokeCap.Round)
@@ -1672,7 +1677,7 @@ private fun SmartScannerViewfinderOverlay(
             exit = fadeOut(tween(220)),
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .offset(y = (topDp - 40.dp).coerceAtLeast(136.dp))
+                .offset(y = (topDp - 34.dp).coerceAtLeast(108.dp))
                 .padding(horizontal = 20.dp)
         ) {
             Surface(
@@ -1682,20 +1687,20 @@ private fun SmartScannerViewfinderOverlay(
                 modifier = Modifier.testTag("scanner_live_text_ticker")
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(7.dp)
+                            .size(6.dp)
                             .clip(CircleShape)
                             .background(AccentEmerald)
                     )
                     Text(
                         text = "Seeing: ${liveTickerText.orEmpty()}",
                         style = NeoTextStyles.MonoSmall.copy(
-                            fontSize = 11.sp,
+                            fontSize = 10.5.sp,
                             fontWeight = FontWeight.SemiBold
                         ),
                         color = Color.White,
@@ -1712,7 +1717,7 @@ private fun SmartScannerViewfinderOverlay(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .width(frameWidthDp - 24.dp)
-                    .height(3.dp)
+                    .height(2.5.dp)
                     .graphicsLayer {
                         translationY = topPx + frameHeightPx * laserFraction
                     }
@@ -1736,18 +1741,18 @@ private fun SmartScannerViewfinderOverlay(
             )
         }
 
-        // Dynamic Instructional Pill directly BELOW viewfinder frame
+        // Single-line compact instructional pill 10.dp directly below viewfinder frame
         AnimatedVisibility(
             visible = !instructionText.isNullOrBlank(),
             enter = fadeIn(tween(150)),
             exit = fadeOut(tween(150)),
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .offset(y = topDp + frameHeightDp + 14.dp)
-                .padding(horizontal = 22.dp)
+                .offset(y = topDp + frameHeightDp + 10.dp)
+                .padding(horizontal = 18.dp)
         ) {
             Surface(
-                shape = RoundedCornerShape(14.dp),
+                shape = CircleShape,
                 color = ScannerGlassBg,
                 border = BorderStroke(1.dp, ScannerGlassBorder),
                 modifier = Modifier.testTag("scanner_instruction_pill")
@@ -1755,14 +1760,14 @@ private fun SmartScannerViewfinderOverlay(
                 Text(
                     text = instructionText.orEmpty(),
                     style = NeoTextStyles.Body.copy(
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Medium
                     ),
                     color = Color(0xFFE6ECF5),
                     textAlign = TextAlign.Center,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                 )
             }
         }
@@ -2219,14 +2224,14 @@ private fun SmartManualEntryDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("scanner_manual_dialog"),
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(22.dp),
             color = scheme.surfaceContainerHigh,
             border = BorderStroke(1.dp, scheme.outlineVariant),
             tonalElevation = 0.dp
         ) {
             Column(
-                modifier = Modifier.padding(22.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

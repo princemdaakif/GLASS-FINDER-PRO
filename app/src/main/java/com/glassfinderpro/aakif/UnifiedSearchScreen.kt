@@ -53,6 +53,7 @@ import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -1255,13 +1256,13 @@ private fun CompactDeviceSpecHeaderCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Left: 64.dp × 84.dp rounded product photo in crisp white frame (tap to zoom)
+            // Left: 58.dp × 78.dp rounded product photo in crisp white frame (tap to zoom)
             Box(
                 modifier = Modifier
-                    .size(width = 64.dp, height = 84.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .size(width = 58.dp, height = 78.dp)
+                    .clip(RoundedCornerShape(10.dp))
                     .background(Color.White)
-                    .border(1.dp, colors.border, RoundedCornerShape(12.dp))
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
                     .clickable(enabled = photoUrl.isNotBlank()) {
                         onPhotoClick(
                             photoUrl,
@@ -1269,7 +1270,7 @@ private fun CompactDeviceSpecHeaderCard(
                             listOfNotNull(displayProfilePill, dimensionsPill).joinToString(" • ")
                         )
                     }
-                    .padding(4.dp)
+                    .padding(3.dp)
                     .testTag("spec_header_photo"),
                 contentAlignment = Alignment.Center
             ) {
@@ -1289,13 +1290,18 @@ private fun CompactDeviceSpecHeaderCard(
                     val headerImageRequest = remember(photoUrl, context) {
                         ImageRequest.Builder(context)
                             .data(photoUrl)
+                            .addHeader(
+                                "User-Agent",
+                                "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36"
+                            )
+                            .addHeader("Referer", "https://www.gsmarena.com/")
                             .bitmapConfig(Bitmap.Config.ARGB_8888)
                             .allowHardware(true)
                             .precision(Precision.INEXACT)
                             .size(480, 640)
                             .diskCachePolicy(CachePolicy.ENABLED)
                             .memoryCachePolicy(CachePolicy.ENABLED)
-                            .crossfade(140)
+                            .crossfade(true)
                             .build()
                     }
                     AsyncImage(

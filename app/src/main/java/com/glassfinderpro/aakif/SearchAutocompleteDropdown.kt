@@ -235,13 +235,18 @@ fun SearchAutocompleteDropdown(
                                     val rowImageRequest = remember(item.imageUrl, context) {
                                         ImageRequest.Builder(context)
                                             .data(item.imageUrl)
+                                            .addHeader(
+                                                "User-Agent",
+                                                "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36"
+                                            )
+                                            .addHeader("Referer", "https://www.gsmarena.com/")
                                             .bitmapConfig(Bitmap.Config.ARGB_8888)
                                             .allowHardware(true)
                                             .precision(Precision.INEXACT)
                                             .size(220, 280)
                                             .diskCachePolicy(CachePolicy.ENABLED)
                                             .memoryCachePolicy(CachePolicy.ENABLED)
-                                            .crossfade(false)
+                                            .crossfade(true)
                                             .build()
                                     }
                                     AsyncImage(
