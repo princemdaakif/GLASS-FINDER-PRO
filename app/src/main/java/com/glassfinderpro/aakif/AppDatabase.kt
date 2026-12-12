@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [RecentSearch::class, DeviceSpecEntity::class, GsmArenaModelCardEntity::class],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -74,6 +74,7 @@ abstract class AppDatabase : RoomDatabase() {
                     `chipset` TEXT,
                     `memory` TEXT,
                     `battery` TEXT,
+                    `photoUrl` TEXT,
                     `localImagePath` TEXT,
                     `fetchedAt` INTEGER NOT NULL,
                     PRIMARY KEY(`queryKey`)
@@ -88,6 +89,12 @@ abstract class AppDatabase : RoomDatabase() {
             )
         }
 
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `gsmarena_model_cards` ADD COLUMN `photoUrl` TEXT")
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -95,7 +102,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "a2z_finder_database"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_6, MIGRATION_5_6)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_6, MIGRATION_5_6, MIGRATION_6_7)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
                     .build()

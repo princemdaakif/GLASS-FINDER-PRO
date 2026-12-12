@@ -134,12 +134,7 @@ class MainActivity : ComponentActivity() {
             val pinnedItems by pinnedStorage.pinnedItems.collectAsStateWithLifecycle(initialValue = emptyList())
             val pinnedIds by pinnedStorage.pinnedIds.collectAsStateWithLifecycle(initialValue = emptySet())
             val recentScans by themePreferences.scanHistory.collectAsStateWithLifecycle(initialValue = emptyList())
-            val aiModelPref by themePreferences.aiModelPreference.collectAsStateWithLifecycle(initialValue = AiModelPreference.AUTO)
             val unifiedUiState by unifiedSearchViewModel.uiState.collectAsStateWithLifecycle()
-
-            LaunchedEffect(aiModelPref) {
-                unifiedSearchViewModel.setAiModelPreference(aiModelPref)
-            }
 
             val reduceAnimations = appUiConfig.animationsDisabled
 
@@ -336,7 +331,6 @@ class MainActivity : ComponentActivity() {
                     unifiedSearchViewModel.searchAll(
                         query = q,
                         bypassCache = bypassCache,
-                        preferenceOverride = aiModelPref,
                         saveHistory = !noSearchHistory
                     )
                 }
@@ -349,8 +343,7 @@ class MainActivity : ComponentActivity() {
                     searchInputText = q
                     unifiedSearchViewModel.selectAutocompletePhone(
                         item = item,
-                        saveHistory = !noSearchHistory,
-                        preferenceOverride = aiModelPref
+                        saveHistory = !noSearchHistory
                     )
                 }
 
@@ -597,7 +590,7 @@ class MainActivity : ComponentActivity() {
                                                     unifiedSearchViewModel.refreshAll()
                                                 }
                                                 scope.launch {
-                                                    snackbarHostState.showSnackbar("Refreshing AI, Meibo & NE-Minute...")
+                                                    snackbarHostState.showSnackbar("Refreshing Meibo & NE-Minute catalogs...")
                                                 }
                                             }
                                         )
@@ -874,9 +867,6 @@ class MainActivity : ComponentActivity() {
                                             },
                                             onSelectMeiboCategory = { categoryId ->
                                                 unifiedSearchViewModel.selectMeiboCategory(categoryId)
-                                            },
-                                            buildExternalAiPrompt = { query ->
-                                                unifiedSearchViewModel.buildExternalAiPrompt(query)
                                             },
                                             includeDetailsShare = includeDetailsShare,
                                             shareMethod = shareMethod,

@@ -33,6 +33,7 @@ data class GsmArenaModelCardEntity(
     val chipset: String? = null,
     val memory: String? = null,
     val battery: String? = null,
+    val photoUrl: String? = null,
     val localImagePath: String? = null,
     val fetchedAt: Long = System.currentTimeMillis()
 ) {

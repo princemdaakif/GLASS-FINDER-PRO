@@ -25,6 +25,20 @@ class GsmArenaModelCardRepositoryTest {
     }
 
     @Test
+    fun exactMatch_handlesCompoundBrandPrefixes_suchAsNothingCmfXiaomiPocoVivoIqoo() {
+        assertTrue(GsmArenaModelCardRepository.isExactModelMatch("CMF Phone 2 Pro", "Nothing CMF Phone 2 Pro"))
+        assertTrue(GsmArenaModelCardRepository.isExactModelMatch("Nothing CMF Phone 2 Pro", "CMF Phone 2 Pro"))
+        assertTrue(GsmArenaModelCardRepository.isExactModelMatch("POCO X6", "Xiaomi POCO X6"))
+        assertTrue(GsmArenaModelCardRepository.isExactModelMatch("iQOO Z7", "vivo iQOO Z7"))
+        assertTrue(GsmArenaModelCardRepository.isExactModelMatch("Moto G54", "Motorola Moto G54"))
+
+        // Subbrands with distinct lineups must stay separate from parent numbered line
+        assertFalse(GsmArenaModelCardRepository.isExactModelMatch("Xiaomi 13", "Xiaomi Redmi 13"))
+        assertFalse(GsmArenaModelCardRepository.isExactModelMatch("Redmi 13", "Xiaomi 13"))
+        assertFalse(GsmArenaModelCardRepository.isExactModelMatch("CMF Phone 2 Pro", "Nothing Phone (2)"))
+    }
+
+    @Test
     fun searchResultsSelector_extractsExactMakersAnchorHandlingBrTags() {
         val searchHtml = """
             <html><body>
@@ -102,6 +116,30 @@ class GsmArenaModelCardRepositoryTest {
         assertEquals("128GB 8GB RAM, 256GB 8GB RAM", specs.memory)
         assertEquals("Li-Ion 4000 mAh, non-removable", specs.battery)
         assertTrue(specs.hasAnySpecs())
+    }
+
+    @Test
+    fun devicePageParser_extractsDataSrcPhotoWhenSrcMissing() {
+        val html = """
+            <html><body>
+              <h1 class="specs-phone-name-title" data-spec="modelname">Nothing CMF Phone 2 Pro</h1>
+              <div class="specs-photo-main">
+                <a href="nothing_cmf_phone_2_pro-pictures-13800.php">
+                  <img alt="CMF Phone 2 Pro" data-src="https://fdn2.gsmarena.com/vv/bigpic/nothing-cmf-phone-2-pro.jpg">
+                </a>
+              </div>
+              <table>
+                <tr><td class="nfo" data-spec="displaysize">6.77 inches, 110.2 cm2</td></tr>
+              </table>
+            </body></html>
+        """.trimIndent()
+        val doc = Jsoup.parse(html, "https://www.gsmarena.com/nothing_cmf_phone_2_pro-13800.php")
+        val parsed = GsmArenaModelCardRepository.parseDevicePageDocument(
+            doc = doc,
+            deviceUrl = "https://www.gsmarena.com/nothing_cmf_phone_2_pro-13800.php"
+        )
+        assertNotNull(parsed)
+        assertEquals("https://fdn2.gsmarena.com/vv/bigpic/nothing-cmf-phone-2-pro.jpg", parsed?.photoUrl)
     }
 
     @Test

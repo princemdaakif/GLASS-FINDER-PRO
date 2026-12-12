@@ -3,6 +3,7 @@ package com.glassfinderpro.aakif
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.util.Log
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -30,13 +31,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.GridView
@@ -131,7 +132,7 @@ private fun shouldShowFallbackBanner(resolution: SearchResolutionInfo?): Boolean
  * Clean Two-Tier Unified Search Screen for Glass Finder by AAKIF:
  *   - Home State: Interactive Room Recent Searches card (tappable chips, × remove, Clear All) + Pinned Glasses
  *   - Top Section (Always First): Compact Basic Device Spec Card (60×80dp photo, model, brand, 2 basic pills)
- *     + Glass Finder AI Response Card (Keyless, Free, Unlimited)
+ *     + Compatible Models Card (Meibo + NE-Minute Instant Local Index)
  *   - Bottom Section (Directly Below AI): Instant 0ms Segmented 2-Tab Switcher (`Meibo` | `NE-Minute`)
  */
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
@@ -148,7 +149,6 @@ fun UnifiedSearchScreen(
     onRetryNEMinute: () -> Unit,
     onSelectCatalogTab: (CatalogApiTab) -> Unit,
     onSelectMeiboCategory: (String) -> Unit,
-    buildExternalAiPrompt: (String) -> String,
     includeDetailsShare: Boolean,
     shareMethod: String,
     shareAllSeparator: String,
@@ -200,7 +200,7 @@ fun UnifiedSearchScreen(
 
     fun buildAiSharePayload(resp: AiCompatibilityResponse): String = buildString {
         appendLine("Tempered Glass Match for ${resp.normalizedQuery.uppercase(Locale.ROOT)}")
-        appendLine("Engine: Glass Finder AI (${resp.respondingAiName})")
+        appendLine("Source: ${resp.respondingAiName}")
         val basicSpec = uiState.selectedDeviceSpec ?: resp.heroSpec?.toBasicDeviceSpec()
         val dimText = basicSpec?.formattedDimensionsPill()
         if (basicSpec != null && dimText != null) {
@@ -228,17 +228,6 @@ fun UnifiedSearchScreen(
         } catch (_: Throwable) {
             clipboardManager.setText(AnnotatedString(text))
             showSnackbar("Copied list to clipboard")
-        }
-    }
-
-    fun launchExternalAi(providerName: String, baseUrl: String, query: String) {
-        val prompt = buildExternalAiPrompt(query)
-        val encoded = Uri.encode(prompt)
-        clipboardManager.setText(AnnotatedString(prompt))
-        try {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$baseUrl$encoded")))
-        } catch (_: Throwable) {
-            showSnackbar("Prompt copied — paste into $providerName")
         }
     }
 
@@ -362,7 +351,7 @@ fun UnifiedSearchScreen(
 
                     item(key = "home_ready_card", contentType = "home_ready") {
                         NeoHomeReadyCard(
-                            readyStickerText = "LIVE GSMARENA · AI + MEIBO + NE-MINUTE",
+                            readyStickerText = "MEIBO + NE-MINUTE · INSTANT LOCAL INDEX",
                             pinnedItems = pinnedItems,
                             onPinnedClick = { pinned ->
                                 performConfiguredHaptic(view, uiConfig.hapticStrength)
@@ -398,6 +387,14 @@ fun UnifiedSearchScreen(
                     uiState.neMinuteResolution?.matchedQuery?.takeIf { it.isNotBlank() } ?: uiState.activeQuery
                 }
                 val activeTab = if (uiState.hasSearched) uiState.selectedCatalogTab else CatalogApiTab.MEIBO
+                val aiSuccessResponse = (uiState.aiState as? AiResponseUiState.Success)?.response
+                val chipRows = remember(aiSuccessResponse, aiDisplayMode) {
+                    if (aiSuccessResponse != null && aiDisplayMode == AiOutputDisplayMode.CHIP_CLOUD) {
+                        aiSuccessResponse.matchedModels.chunked(2)
+                    } else {
+                        emptyList()
+                    }
+                }
 
                 LazyColumn(
                     state = listState,
@@ -410,10 +407,10 @@ fun UnifiedSearchScreen(
                         top = 4.dp,
                         bottom = navBarBottomPadding + 24.dp
                     ),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(0.dp)
                 ) {
                     // ==============================================================
-                    // TOP SECTION (ALWAYS FIRST): DIRECT GSMARENA MODEL CARD + AI
+                    // TOP SECTION: DIRECT GSMARENA MODEL CARD + COMPATIBLE MODELS
                     // ==============================================================
                     if (uiState.hasSearched) {
                         item(key = "top_device_spec_header", contentType = "device_spec_header") {
@@ -433,7 +430,8 @@ fun UnifiedSearchScreen(
                                     } catch (_: Throwable) {
                                         showSnackbar("Could not open browser for GSMArena")
                                     }
-                                }
+                                },
+                                modifier = Modifier.padding(bottom = 12.dp)
                             )
                         }
 
@@ -445,125 +443,135 @@ fun UnifiedSearchScreen(
                                     AiResponseLoadingCard(
                                         query = aiState.query.ifBlank { uiState.activeQuery },
                                         subtitle = aiState.stageSubtitle,
-                                        cardRadius = cardRadius
+                                        cardRadius = cardRadius,
+                                        modifier = Modifier.padding(bottom = 12.dp)
                                     )
                                 }
                                 item(key = "top_ai_loading_shimmer", contentType = "shimmer") {
                                     val shimmerProgress = rememberNeoShimmerProgress()
-                                    NeoSkeletonShimmerCard(shimmerProgress = shimmerProgress)
+                                    NeoSkeletonShimmerCard(
+                                        shimmerProgress = shimmerProgress,
+                                        modifier = Modifier.padding(bottom = 12.dp)
+                                    )
                                 }
                             }
 
                             is AiResponseUiState.Error -> {
                                 item(key = "top_ai_error", contentType = "error_card") {
                                     UnifiedSectionEmptyOrErrorCard(
-                                        title = "AI lookup paused",
+                                        title = "Catalog lookup paused",
                                         subtitle = aiState.message,
-                                        retryLabel = "Retry AI",
-                                        onRetry = onRetryAi
+                                        retryLabel = "Retry",
+                                        onRetry = onRetryAi,
+                                        modifier = Modifier.padding(bottom = 12.dp)
                                     )
                                 }
                             }
 
-                                is AiResponseUiState.Success -> {
-                                    val resp = aiState.response
+                            is AiResponseUiState.Success -> {
+                                val resp = aiState.response
 
-                                    item(key = "top_ai_output_card", contentType = "ai_output_card") {
-                                        UnifiedAiOutputCard(
-                                            response = resp,
-                                            displayMode = aiDisplayMode,
-                                            onToggleDisplayMode = {
-                                                performConfiguredHaptic(view, uiConfig.hapticStrength)
-                                                aiDisplayMode = if (aiDisplayMode == AiOutputDisplayMode.CHIP_CLOUD) {
-                                                    AiOutputDisplayMode.BULLET_LIST
-                                                } else {
-                                                    AiOutputDisplayMode.CHIP_CLOUD
-                                                }
-                                            },
-                                            onRefreshAi = {
-                                                performConfiguredHaptic(view, uiConfig.hapticStrength)
-                                                onRetryAi()
-                                            },
+                                item(key = "compat_models_header", contentType = "compat_header") {
+                                    CompatibleModelsHeaderCard(
+                                        response = resp,
+                                        displayMode = aiDisplayMode,
+                                        onToggleDisplayMode = {
+                                            performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                            aiDisplayMode = if (aiDisplayMode == AiOutputDisplayMode.CHIP_CLOUD) {
+                                                AiOutputDisplayMode.BULLET_LIST
+                                            } else {
+                                                AiOutputDisplayMode.CHIP_CLOUD
+                                            }
+                                        },
+                                        onRefresh = {
+                                            performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                            onRetryAi()
+                                        },
+                                        cardRadius = cardRadius,
+                                        modifier = Modifier.padding(
+                                            bottom = if (resp.matchedModels.isEmpty()) 8.dp else 8.dp
+                                        )
+                                    )
+                                }
+
+                                if (resp.matchedModels.isEmpty()) {
+                                    item(key = "compat_models_empty", contentType = "compat_empty") {
+                                        NeoCard(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(bottom = 8.dp)
+                                                .testTag("compat_empty_card"),
+                                            cornerRadius = cardRadius,
+                                            backgroundColor = colors.card,
+                                            contentPadding = PaddingValues(14.dp)
+                                        ) {
+                                            Text(
+                                                text = "No match found",
+                                                style = NeoTextStyles.Body.copy(
+                                                    fontSize = 14.sp,
+                                                    fontWeight = FontWeight.Medium
+                                                ),
+                                                color = colors.textSecondary
+                                            )
+                                        }
+                                    }
+                                } else if (aiDisplayMode == AiOutputDisplayMode.CHIP_CLOUD) {
+                                    itemsIndexed(
+                                        items = chipRows,
+                                        key = { rowIdx, pair -> "compat_chip_row_${rowIdx}_${pair.firstOrNull().orEmpty()}" },
+                                        contentType = { _, _ -> "compat_chip_row" }
+                                    ) { rowIdx, pair ->
+                                        CompatibleModelLazyChipRow(
+                                            models = pair,
+                                            baseIndex = rowIdx * 2,
+                                            searchedNormalized = resp.normalizedQuery,
                                             onChipClick = { model ->
                                                 performConfiguredHaptic(view, uiConfig.hapticStrength)
                                                 onSearchQuery(model)
                                             },
-                                            onCopyList = {
-                                                val bullets = resp.rawText.ifBlank {
-                                                    resp.matchedModels.joinToString("\n") { "- $it" }
-                                                }
-                                                onCopyText(bullets.ifBlank { resp.normalizedQuery })
-                                            },
-                                            onWhatsApp = {
-                                                performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
-                                                shareToWhatsApp(context, buildAiSharePayload(resp))
-                                            },
-                                            onShare = {
-                                                performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
-                                                shareAiSystem(resp)
-                                            },
-                                            cardRadius = cardRadius
+                                            modifier = Modifier.padding(bottom = 7.dp)
                                         )
                                     }
-
-                                    if (resp.isFuzzyFallback || resp.matchedModels.isEmpty()) {
-                                        item(key = "top_external_ai_fallback", contentType = "external_ai_card") {
-                                            NeoCard(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .testTag("ai_external_fallback_card"),
-                                                cornerRadius = cardRadius,
-                                                backgroundColor = colors.secondaryCard,
-                                                contentPadding = PaddingValues(14.dp)
-                                            ) {
-                                                Text(
-                                                    text = "Need a second opinion for \"${resp.normalizedQuery}\"?",
-                                                    style = NeoTextStyles.CardTitle.copy(fontSize = 14.sp),
-                                                    color = colors.textPrimary
-                                                )
-                                                Spacer(modifier = Modifier.height(4.dp))
-                                                Text(
-                                                    text = "Open Gemini or ChatGPT with a pre-filled tempered glass prompt.",
-                                                    style = NeoTextStyles.Body.copy(fontSize = 12.5.sp),
-                                                    color = colors.textSecondary
-                                                )
-                                                Spacer(modifier = Modifier.height(10.dp))
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                                ) {
-                                                    NeoSecondaryButton(
-                                                        text = "Ask Gemini",
-                                                        leadingIcon = Icons.AutoMirrored.Filled.OpenInNew,
-                                                        onClick = {
-                                                            performConfiguredHaptic(view, uiConfig.hapticStrength)
-                                                            launchExternalAi("Gemini", "https://gemini.google.com/app?q=", resp.normalizedQuery)
-                                                        },
-                                                        modifier = Modifier
-                                                            .weight(1f)
-                                                            .height(44.dp)
-                                                            .testTag("ai_open_gemini_button"),
-                                                        contentPadding = PaddingValues(horizontal = 8.dp)
-                                                    )
-                                                    NeoSecondaryButton(
-                                                        text = "Ask ChatGPT",
-                                                        leadingIcon = Icons.AutoMirrored.Filled.OpenInNew,
-                                                        onClick = {
-                                                            performConfiguredHaptic(view, uiConfig.hapticStrength)
-                                                            launchExternalAi("ChatGPT", "https://chatgpt.com/?q=", resp.normalizedQuery)
-                                                        },
-                                                        modifier = Modifier
-                                                            .weight(1f)
-                                                            .height(44.dp)
-                                                            .testTag("ai_open_chatgpt_button"),
-                                                        contentPadding = PaddingValues(horizontal = 8.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
+                                } else {
+                                    itemsIndexed(
+                                        items = resp.matchedModels,
+                                        key = { idx, modelName -> "compat_bullet_${idx}_$modelName" },
+                                        contentType = { _, _ -> "compat_bullet_row" }
+                                    ) { idx, modelName ->
+                                        CompatibleModelLazyBulletRow(
+                                            index = idx,
+                                            modelName = modelName,
+                                            onClick = {
+                                                performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                                onSearchQuery(modelName)
+                                            },
+                                            modifier = Modifier.padding(bottom = 6.dp)
+                                        )
                                     }
                                 }
+
+                                item(key = "compat_models_footer", contentType = "compat_footer") {
+                                    CompatibleModelsActionFooter(
+                                        cardRadius = cardRadius,
+                                        onCopyList = {
+                                            val bullets = resp.rawText.ifBlank {
+                                                resp.matchedModels.joinToString("\n") { "- $it" }
+                                            }
+                                            onCopyText(bullets.ifBlank { "No match found" })
+                                        },
+                                        onWhatsApp = {
+                                            performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
+                                            shareToWhatsApp(context, buildAiSharePayload(resp))
+                                        },
+                                        onShare = {
+                                            performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
+                                            shareAiSystem(resp)
+                                        },
+                                        modifier = Modifier.padding(top = 2.dp, bottom = 12.dp)
+                                    )
+                                }
                             }
+                        }
                     }
 
                     // ==============================================================
@@ -573,7 +581,10 @@ fun UnifiedSearchScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = if (uiState.hasSearched) 4.dp else 0.dp),
+                                .padding(
+                                    top = if (uiState.hasSearched) 4.dp else 0.dp,
+                                    bottom = 12.dp
+                                ),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             CatalogSegmentedTabBar(
@@ -654,7 +665,8 @@ fun UnifiedSearchScreen(
                                 CategoryChipRow(
                                     categories = uiState.meiboCategories,
                                     selectedCategoryId = uiState.selectedMeiboCategoryId,
-                                    onCategorySelected = onSelectMeiboCategory
+                                    onCategorySelected = onSelectMeiboCategory,
+                                    modifier = Modifier.padding(bottom = 12.dp)
                                 )
                             }
                         }
@@ -664,7 +676,8 @@ fun UnifiedSearchScreen(
                                 item(key = "tab_meibo_fallback", contentType = "fallback_banner") {
                                     NeoFallbackMatchBanner(
                                         resolution = res,
-                                        onQueryChipClick = onSearchQuery
+                                        onQueryChipClick = onSearchQuery,
+                                        modifier = Modifier.padding(bottom = 12.dp)
                                     )
                                 }
                             }
@@ -674,17 +687,26 @@ fun UnifiedSearchScreen(
                             uiState.isMeiboLoading && uiState.meiboProducts.isEmpty() -> {
                                 item(key = "tab_meibo_shimmer_1", contentType = "shimmer") {
                                     val shimmerProgress = rememberNeoShimmerProgress()
-                                    NeoSkeletonShimmerCard(shimmerProgress = shimmerProgress)
+                                    NeoSkeletonShimmerCard(
+                                        shimmerProgress = shimmerProgress,
+                                        modifier = Modifier.padding(bottom = 12.dp)
+                                    )
                                 }
                                 item(key = "tab_meibo_shimmer_2", contentType = "shimmer") {
                                     val shimmerProgress = rememberNeoShimmerProgress()
-                                    NeoSkeletonShimmerCard(shimmerProgress = shimmerProgress)
+                                    NeoSkeletonShimmerCard(
+                                        shimmerProgress = shimmerProgress,
+                                        modifier = Modifier.padding(bottom = 12.dp)
+                                    )
                                 }
                             }
 
                             uiState.meiboError != null && uiState.meiboProducts.isEmpty() -> {
                                 item(key = "tab_meibo_error", contentType = "error_card") {
-                                    AirplaneModeAlertCard(onRetry = onRetryMeibo)
+                                    AirplaneModeAlertCard(
+                                        onRetry = onRetryMeibo,
+                                        modifier = Modifier.padding(bottom = 12.dp)
+                                    )
                                 }
                             }
 
@@ -698,7 +720,8 @@ fun UnifiedSearchScreen(
                                             "No items found in this Meibo category."
                                         },
                                         retryLabel = "Retry Meibo",
-                                        onRetry = onRetryMeibo
+                                        onRetry = onRetryMeibo,
+                                        modifier = Modifier.padding(bottom = 12.dp)
                                     )
                                 }
                             }
@@ -709,7 +732,11 @@ fun UnifiedSearchScreen(
                                     key = { "meibo_${it.id}" },
                                     contentType = { "meibo_product_card" }
                                 ) { product ->
-                                    val itemMod = if (!uiConfig.animationsDisabled) Modifier.animateItem() else Modifier
+                                    val itemMod = if (!uiConfig.animationsDisabled) {
+                                        Modifier.padding(bottom = 12.dp).animateItem()
+                                    } else {
+                                        Modifier.padding(bottom = 12.dp)
+                                    }
                                     ProductCard(
                                         product = product,
                                         searchHighlight = meiboHighlight,
@@ -734,7 +761,8 @@ fun UnifiedSearchScreen(
                                 item(key = "tab_neminute_fallback", contentType = "fallback_banner") {
                                     NeoFallbackMatchBanner(
                                         resolution = res,
-                                        onQueryChipClick = onSearchQuery
+                                        onQueryChipClick = onSearchQuery,
+                                        modifier = Modifier.padding(bottom = 12.dp)
                                     )
                                 }
                             }
@@ -744,17 +772,26 @@ fun UnifiedSearchScreen(
                             uiState.isNEMinuteLoading && uiState.neMinuteItems.isEmpty() -> {
                                 item(key = "tab_neminute_shimmer_1", contentType = "shimmer") {
                                     val shimmerProgress = rememberNeoShimmerProgress()
-                                    NeoSkeletonShimmerCard(shimmerProgress = shimmerProgress)
+                                    NeoSkeletonShimmerCard(
+                                        shimmerProgress = shimmerProgress,
+                                        modifier = Modifier.padding(bottom = 12.dp)
+                                    )
                                 }
                                 item(key = "tab_neminute_shimmer_2", contentType = "shimmer") {
                                     val shimmerProgress = rememberNeoShimmerProgress()
-                                    NeoSkeletonShimmerCard(shimmerProgress = shimmerProgress)
+                                    NeoSkeletonShimmerCard(
+                                        shimmerProgress = shimmerProgress,
+                                        modifier = Modifier.padding(bottom = 12.dp)
+                                    )
                                 }
                             }
 
                             uiState.neMinuteError != null && uiState.neMinuteItems.isEmpty() -> {
                                 item(key = "tab_neminute_error", contentType = "error_card") {
-                                    AirplaneModeAlertCard(onRetry = onRetryNEMinute)
+                                    AirplaneModeAlertCard(
+                                        onRetry = onRetryNEMinute,
+                                        modifier = Modifier.padding(bottom = 12.dp)
+                                    )
                                 }
                             }
 
@@ -764,7 +801,8 @@ fun UnifiedSearchScreen(
                                         title = "No NE-Minute entry found",
                                         subtitle = "No tempered glass matched \"${uiState.activeQuery}\" in NE-Minute Catalog.",
                                         retryLabel = "Retry NE-Minute",
-                                        onRetry = onRetryNEMinute
+                                        onRetry = onRetryNEMinute,
+                                        modifier = Modifier.padding(bottom = 12.dp)
                                     )
                                 }
                             }
@@ -775,7 +813,11 @@ fun UnifiedSearchScreen(
                                     key = { item -> "neminute_${item.title}_${item.type}_${item.imageUrl}" },
                                     contentType = { "neminute_product_card" }
                                 ) { item ->
-                                    val itemMod = if (!uiConfig.animationsDisabled) Modifier.animateItem() else Modifier
+                                    val itemMod = if (!uiConfig.animationsDisabled) {
+                                        Modifier.padding(bottom = 12.dp).animateItem()
+                                    } else {
+                                        Modifier.padding(bottom = 12.dp)
+                                    }
                                     NEMinuteProductCard(
                                         item = item,
                                         searchHighlight = neMinuteHighlight,
@@ -1128,14 +1170,15 @@ private fun CatalogSegmentTabItem(
 private fun AiResponseLoadingCard(
     query: String,
     subtitle: String,
-    cardRadius: androidx.compose.ui.unit.Dp
+    cardRadius: androidx.compose.ui.unit.Dp,
+    modifier: Modifier = Modifier
 ) {
     val colors = NeoTheme.colors
     val statusLine = subtitle.ifBlank {
-        "Checking factory molds & screen specs for \"$query\"..."
+        "Searching Meibo & NE-Minute catalogs for \"$query\"..."
     }
     NeoCard(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .testTag("ai_loading_card"),
         cornerRadius = cardRadius,
@@ -1167,7 +1210,7 @@ private fun AiResponseLoadingCard(
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Text(
-                    text = "Glass Finder AI",
+                    text = "Compatible Models",
                     style = NeoTextStyles.CardTitle.copy(
                         fontFamily = SpaceGroteskFontFamily,
                         fontSize = 15.sp,
@@ -1194,13 +1237,9 @@ private fun AiResponseLoadingCard(
 
 /**
  * Top Model Card reading GSMArena web pages directly (no API keys or paid services):
- * - Left: 72.dp × 98.dp fitted photo frame (no cropping, skeleton while loading, phone/tablet
- *   placeholder when missing/blocked/offline, tap for full-screen zoomable lightbox).
- * - Right: Model Name + Brand Badge + Smartphone/Tablet label, followed immediately by
- *   Screen Size and Dimensions first, or skeleton while loading, or "View on GSMArena" button
- *   when blocked, rate-limited, offline, or not found.
- * - Bottom section (only when available): Resolution, Display Type, Launch Date, Chipset,
- *   Memory, and Battery — strictly omitting missing fields.
+ * - Left: 72.dp × 98.dp fitted photo frame loaded via Coil with User-Agent & Referer headers.
+ * - Right: Model Name + Brand Badge + Smartphone/Tablet label, Screen Size & Dimensions first.
+ * - Bottom: Resolution, Display Type, Launch Date, Chipset, Memory, Battery (omits missing fields).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -1209,7 +1248,8 @@ private fun CompactDeviceSpecHeaderCard(
     fallbackTitle: String,
     cardRadius: androidx.compose.ui.unit.Dp,
     onPhotoClick: (url: String, title: String, subtitle: String) -> Unit,
-    onViewOnGsmArena: (searchUrl: String) -> Unit
+    onViewOnGsmArena: (searchUrl: String) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val colors = NeoTheme.colors
     val uiConfig = NeoTheme.uiConfig
@@ -1284,7 +1324,7 @@ private fun CompactDeviceSpecHeaderCard(
     }
 
     NeoCard(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .testTag("compact_device_spec_card"),
         cornerRadius = cardRadius,
@@ -1327,6 +1367,12 @@ private fun CompactDeviceSpecHeaderCard(
                         val headerImageRequest = remember(photoUri, context) {
                             ImageRequest.Builder(context)
                                 .data(photoUri)
+                                .apply {
+                                    if (photoUri.startsWith("http", ignoreCase = true)) {
+                                        addHeader("User-Agent", GSM_CARD_USER_AGENT)
+                                        addHeader("Referer", "https://www.gsmarena.com/")
+                                    }
+                                }
                                 .bitmapConfig(Bitmap.Config.ARGB_8888)
                                 .allowHardware(true)
                                 .precision(Precision.INEXACT)
@@ -1341,7 +1387,13 @@ private fun CompactDeviceSpecHeaderCard(
                             contentDescription = displayTitle,
                             contentScale = ContentScale.Fit,
                             filterQuality = FilterQuality.High,
-                            onError = { isPhotoError = true },
+                            onError = { err ->
+                                Log.w(
+                                    "CompactDeviceSpecCard",
+                                    "Coil image load failed for url=$photoUri: ${err.result.throwable.message}"
+                                )
+                                isPhotoError = true
+                            },
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -1565,25 +1617,14 @@ private fun CompactDeviceSpecHeaderCard(
     }
 }
 
-/**
- * Clean Two-Line Executive AI Compatibility Output Card:
- * - Row 1: Sparkle icon + Glass Finder AI + concise consensus subtitle + Refresh + Chips/Bullets toggle pill
- * - Row 2: Searched device banner (★ <DEVICE NAME>) + crisp MATCHES count badge
- * - Spacious Space Grotesk 14.sp SemiBold chip cloud (or `- Model Name` bullet list)
- * - 1-tap Copy List / WhatsApp / Share action row
- */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun UnifiedAiOutputCard(
+private fun CompatibleModelsHeaderCard(
     response: AiCompatibilityResponse,
     displayMode: AiOutputDisplayMode,
     onToggleDisplayMode: () -> Unit,
-    onRefreshAi: () -> Unit,
-    onChipClick: (String) -> Unit,
-    onCopyList: () -> Unit,
-    onWhatsApp: () -> Unit,
-    onShare: () -> Unit,
-    cardRadius: androidx.compose.ui.unit.Dp
+    onRefresh: () -> Unit,
+    cardRadius: androidx.compose.ui.unit.Dp,
+    modifier: Modifier = Modifier
 ) {
     val colors = NeoTheme.colors
     val latencyLabel = formatUnifiedLatencyBadge(response.latencyMs, response.fromCache)
@@ -1595,14 +1636,13 @@ private fun UnifiedAiOutputCard(
     }
 
     NeoCard(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .testTag("ai_output_card"),
         cornerRadius = cardRadius,
         backgroundColor = colors.card,
-        contentPadding = PaddingValues(16.dp)
+        contentPadding = PaddingValues(14.dp)
     ) {
-        // Row 1: Sparkle icon + Glass Finder AI + concise engine subtitle + Chips/Bullets toggle pill
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -1625,8 +1665,8 @@ private fun UnifiedAiOutputCard(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Default.AutoAwesome,
-                        contentDescription = "Glass Finder AI",
+                        imageVector = Icons.Default.Layers,
+                        contentDescription = "Compatible Models",
                         tint = colors.onAccentContainer,
                         modifier = Modifier.size(18.dp)
                     )
@@ -1637,7 +1677,7 @@ private fun UnifiedAiOutputCard(
                     verticalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
                     Text(
-                        text = "Glass Finder AI",
+                        text = "Compatible Models",
                         style = NeoTextStyles.CardTitle.copy(
                             fontFamily = SpaceGroteskFontFamily,
                             fontSize = 16.sp,
@@ -1666,8 +1706,8 @@ private fun UnifiedAiOutputCard(
             ) {
                 NeoIconButton(
                     icon = Icons.Default.Refresh,
-                    contentDescription = "Refresh AI Response",
-                    onClick = onRefreshAi,
+                    contentDescription = "Refresh Compatible Models",
+                    onClick = onRefresh,
                     size = 36.dp,
                     iconSize = 16.dp,
                     modifier = Modifier.testTag("ai_refresh_button")
@@ -1716,9 +1756,8 @@ private fun UnifiedAiOutputCard(
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
-        // Row 2: Searched device banner (★ <DEVICE NAME>) + crisp MATCHES pill
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = colors.secondaryCard,
@@ -1771,106 +1810,131 @@ private fun UnifiedAiOutputCard(
                 }
             }
         }
+    }
+}
 
-        Spacer(modifier = Modifier.height(12.dp))
-
-        // Compatible Models Output (Chip Cloud or Bullet List)
-        if (response.matchedModels.isEmpty()) {
-            Text(
-                text = "No verified direct tempered glass twin found for \"${response.normalizedQuery}\". Switch between Meibo and NE-Minute tabs below.",
-                style = NeoTextStyles.Body.copy(fontSize = 13.5.sp),
-                color = colors.textSecondary
+@Composable
+private fun CompatibleModelLazyChipRow(
+    models: List<String>,
+    baseIndex: Int,
+    searchedNormalized: String,
+    onChipClick: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = NeoTheme.colors
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("ai_compatible_chip_cloud"),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        models.forEachIndexed { offset, modelName ->
+            val idx = baseIndex + offset
+            val isSearched = BrandNormalization.isExactMatch(
+                BrandNormalization.parseIdentity(modelName),
+                BrandNormalization.parseIdentity(searchedNormalized)
             )
-        } else if (displayMode == AiOutputDisplayMode.CHIP_CLOUD) {
-            FlowRow(
+            Surface(
+                onClick = { onChipClick(modelName) },
+                shape = RoundedCornerShape(11.dp),
+                color = if (isSearched) colors.accentContainer else colors.card,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (isSearched) colors.accent.copy(alpha = 0.55f) else colors.border
+                ),
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("ai_compatible_chip_cloud"),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(9.dp)
+                    .weight(1f)
+                    .heightIn(min = 44.dp)
+                    .testTag("ai_model_chip_$idx")
             ) {
-                response.matchedModels.forEachIndexed { idx, modelName ->
-                    val isSearched = SmartQueryEngine.normalizeModelKeyForMatch(modelName) ==
-                        SmartQueryEngine.normalizeModelKeyForMatch(response.normalizedQuery)
-                    Surface(
-                        onClick = { onChipClick(modelName) },
-                        shape = RoundedCornerShape(11.dp),
-                        color = if (isSearched) colors.accentContainer else colors.secondaryCard,
-                        border = BorderStroke(
-                            width = 1.dp,
-                            color = if (isSearched) colors.accent.copy(alpha = 0.55f) else colors.border
+                Box(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Text(
+                        text = modelName,
+                        style = NeoTextStyles.Body.copy(
+                            fontFamily = SpaceGroteskFontFamily,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold
                         ),
-                        modifier = Modifier
-                            .heightIn(min = 40.dp)
-                            .testTag("ai_model_chip_$idx")
-                    ) {
-                        Box(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = modelName,
-                                style = NeoTextStyles.Body.copy(
-                                    fontFamily = SpaceGroteskFontFamily,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = if (isSearched) colors.onAccentContainer else colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(colors.secondaryCard)
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
-                    .testTag("ai_compatible_bullet_list"),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                response.matchedModels.forEach { modelName ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { onChipClick(modelName) }
-                            .padding(vertical = 4.dp, horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = "-",
-                            style = NeoTextStyles.MonoSmall.copy(
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = colors.accent
-                        )
-                        Text(
-                            text = modelName,
-                            style = NeoTextStyles.Body.copy(
-                                fontFamily = SpaceGroteskFontFamily,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold
-                            ),
-                            color = colors.textPrimary,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
+                        color = if (isSearched) colors.onAccentContainer else colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
+        if (models.size == 1) {
+            Spacer(modifier = Modifier.weight(1f))
+        }
+    }
+}
 
-        Spacer(modifier = Modifier.height(14.dp))
-        NeoDivider()
-        Spacer(modifier = Modifier.height(10.dp))
+@Composable
+private fun CompatibleModelLazyBulletRow(
+    index: Int,
+    modelName: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = NeoTheme.colors
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = colors.card,
+        border = BorderStroke(0.8.dp, colors.border),
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 42.dp)
+            .testTag("ai_compatible_bullet_row_$index")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "-",
+                style = NeoTextStyles.MonoSmall.copy(
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                ),
+                color = colors.accent
+            )
+            Text(
+                text = modelName,
+                style = NeoTextStyles.Body.copy(
+                    fontFamily = SpaceGroteskFontFamily,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
 
-        // 1-Tap Copy List / WhatsApp / Share Action Row
+@Composable
+private fun CompatibleModelsActionFooter(
+    cardRadius: androidx.compose.ui.unit.Dp,
+    onCopyList: () -> Unit,
+    onWhatsApp: () -> Unit,
+    onShare: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = NeoTheme.colors
+    NeoCard(
+        modifier = modifier.fillMaxWidth(),
+        cornerRadius = cardRadius,
+        backgroundColor = colors.card,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1914,11 +1978,12 @@ private fun UnifiedSectionEmptyOrErrorCard(
     title: String,
     subtitle: String,
     retryLabel: String,
-    onRetry: () -> Unit
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val colors = NeoTheme.colors
     NeoCard(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         cornerRadius = NeoDimens.CardRadius,
         backgroundColor = colors.card,
         contentPadding = PaddingValues(14.dp)

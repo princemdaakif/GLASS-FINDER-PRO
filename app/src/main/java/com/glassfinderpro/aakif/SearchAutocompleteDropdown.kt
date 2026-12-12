@@ -421,7 +421,7 @@ fun SearchAutocompleteDropdown(
                             text = if (isLiveSearching) {
                                 "Fetching live GSMArena models..."
                             } else {
-                                "Run AI Response + Meibo + NE-Minute lookup now"
+                                "Search Meibo & NE-Minute catalogs now"
                             },
                             style = NeoTextStyles.Subtitle.copy(fontSize = 11.5.sp),
                             color = colors.textSecondary,
