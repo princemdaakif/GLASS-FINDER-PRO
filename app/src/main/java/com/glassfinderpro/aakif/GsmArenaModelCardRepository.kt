@@ -7,6 +7,7 @@ import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -14,6 +15,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.ConnectionPool
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
@@ -195,6 +197,32 @@ class GsmArenaModelCardRepository private constructor(context: Context) {
         val photoUrl: String?,
         val specs: GsmArenaModelCardSpecs
     )
+
+    /**
+     * Background prefetch helper used by [BackgroundSyncWorker] for recently searched models.
+     * Skips network I/O when a fresh cached card already exists in Room.
+     */
+    suspend fun prefetchIfMissingOrStale(
+        rawQuery: String,
+        maxAgeMs: Long = DEFAULT_PREFETCH_MAX_AGE_MS
+    ): Boolean = withContext(Dispatchers.IO) {
+        val cleanQuery = rawQuery.trim()
+        if (cleanQuery.length < 2) return@withContext false
+
+        val queryKey = normalizeIgnoreCaseAndSpaces(stripNetworkTags(cleanQuery))
+        val canonicalKey = normalizeWithoutBrandPrefix(cleanQuery)
+        val cached = findCachedExactMatch(cleanQuery, queryKey, canonicalKey)
+        val now = System.currentTimeMillis()
+        if (cached != null &&
+            (cached.hasAnySpecs() || !cached.photoUrl.isNullOrBlank()) &&
+            (now - cached.fetchedAt) < maxAgeMs
+        ) {
+            return@withContext false
+        }
+
+        loadModelCard(cleanQuery) { /* Background warm-up into Room */ }
+        true
+    }
 
     suspend fun loadModelCard(
         rawQuery: String,
@@ -486,65 +514,107 @@ class GsmArenaModelCardRepository private constructor(context: Context) {
         url: String,
         referer: String
     ): FetchResult<Pair<String, String>> {
-        val req = buildGsmRequest(url, referer)
+        val retryDelays = NetworkHelper.DEFAULT_RETRY_DELAYS_MS
+        val maxAttempts = 1 + retryDelays.size
+        var lastReason = "Network error"
 
-        return try {
-            executeCancellable(req) { resp ->
-                val httpStatus = resp.code
-                val finalUrl = normalizeAbsoluteGsmUrl(resp.request.url.toString()).ifBlank { url }
-                val html = resp.body?.string().orEmpty()
-                val pageTitle = extractHtmlTitle(html)
-
-                safeLogI(
-                    "GSMArena HTTP $httpStatus | title=\"$pageTitle\" | finalUrl=$finalUrl | bytes=${html.length}"
-                )
-
-                val blockedByStatus = httpStatus == 401 || httpStatus == 403 || httpStatus == 429 || httpStatus == 503
-                val blockedByContent = isBlockedOrTurnstileHtml(html, pageTitle)
-
-                if (blockedByStatus || blockedByContent) {
-                    safeLogW(
-                        "GSMArena verification/block page detected (NOT bypassed): HTTP $httpStatus | title=\"$pageTitle\" | url=$finalUrl"
-                    )
-                    return@executeCancellable FetchResult.Failed(
-                        blockedOrRateLimited = true,
-                        reason = "Blocked/verification page (HTTP $httpStatus, title=\"$pageTitle\")"
-                    )
-                }
-
-                if (!resp.isSuccessful) {
-                    safeLogW("GSMArena HTTP $httpStatus (unsuccessful) | title=\"$pageTitle\" | url=$finalUrl")
-                    return@executeCancellable FetchResult.Failed(
-                        blockedOrRateLimited = false,
-                        reason = "HTTP $httpStatus (title=\"$pageTitle\")"
-                    )
-                }
-
-                if (html.isBlank()) {
-                    return@executeCancellable FetchResult.Failed(
-                        blockedOrRateLimited = false,
-                        reason = "Empty HTML body (HTTP $httpStatus)"
-                    )
-                }
-
-                FetchResult.Ok(finalUrl to html)
+        for (attempt in 0 until maxAttempts) {
+            currentCoroutineContext().ensureActive()
+            val isRetry = attempt > 0
+            val baseReq = buildGsmRequest(url, referer)
+            val attemptReq = if (isRetry) {
+                baseReq.newBuilder().header("Connection", "close").build()
+            } else {
+                baseReq
             }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (t: Throwable) {
-            safeLogW("HTTP error on $url: ${t.javaClass.simpleName}: ${t.message}")
-            FetchResult.Failed(
-                blockedOrRateLimited = false,
-                reason = t.message ?: "Network error"
-            )
+            val attemptClient = if (isRetry) {
+                NetworkHelper.evictIdleConnections()
+                client.newBuilder()
+                    .connectionPool(ConnectionPool(0, 1L, TimeUnit.MILLISECONDS))
+                    .build()
+            } else {
+                client
+            }
+
+            try {
+                var shouldRetryStatus = false
+                val outcome = executeCancellable(attemptClient, attemptReq) { resp ->
+                    val httpStatus = resp.code
+                    val finalUrl = normalizeAbsoluteGsmUrl(resp.request.url.toString()).ifBlank { url }
+                    val html = resp.body?.string().orEmpty()
+                    val pageTitle = extractHtmlTitle(html)
+
+                    safeLogI(
+                        "GSMArena HTTP $httpStatus | title=\"$pageTitle\" | finalUrl=$finalUrl | bytes=${html.length}"
+                    )
+
+                    val blockedByStatus = httpStatus == 401 || httpStatus == 403 || httpStatus == 429 || httpStatus == 503
+                    val blockedByContent = isBlockedOrTurnstileHtml(html, pageTitle)
+
+                    if (blockedByStatus || blockedByContent) {
+                        safeLogW(
+                            "GSMArena verification/block page detected (NOT bypassed): HTTP $httpStatus | title=\"$pageTitle\" | url=$finalUrl"
+                        )
+                        return@executeCancellable FetchResult.Failed(
+                            blockedOrRateLimited = true,
+                            reason = "Blocked/verification page (HTTP $httpStatus, title=\"$pageTitle\")"
+                        )
+                    }
+
+                    if (!resp.isSuccessful) {
+                        if (httpStatus in setOf(408, 500, 502, 504) && attempt < maxAttempts - 1) {
+                            shouldRetryStatus = true
+                            lastReason = "HTTP $httpStatus (title=\"$pageTitle\")"
+                            return@executeCancellable null
+                        }
+                        safeLogW("GSMArena HTTP $httpStatus (unsuccessful) | title=\"$pageTitle\" | url=$finalUrl")
+                        return@executeCancellable FetchResult.Failed(
+                            blockedOrRateLimited = false,
+                            reason = "HTTP $httpStatus (title=\"$pageTitle\")"
+                        )
+                    }
+
+                    if (html.isBlank()) {
+                        return@executeCancellable FetchResult.Failed(
+                            blockedOrRateLimited = false,
+                            reason = "Empty HTML body (HTTP $httpStatus)"
+                        )
+                    }
+
+                    FetchResult.Ok(finalUrl to html)
+                }
+
+                if (outcome != null) {
+                    return outcome
+                }
+                if (shouldRetryStatus && attempt < retryDelays.size) {
+                    delay(retryDelays[attempt])
+                    continue
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                lastReason = t.message ?: "Network error"
+                safeLogW("HTTP error on $url (attempt ${attempt + 1}/$maxAttempts): ${t.javaClass.simpleName}: $lastReason")
+                if (attempt < retryDelays.size) {
+                    delay(retryDelays[attempt])
+                    continue
+                }
+            }
         }
+
+        return FetchResult.Failed(
+            blockedOrRateLimited = false,
+            reason = lastReason
+        )
     }
 
     private suspend fun <T> executeCancellable(
+        httpClient: OkHttpClient,
         request: Request,
         handler: (Response) -> T
     ): T = suspendCancellableCoroutine { cont ->
-        val call = client.newCall(request)
+        val call = httpClient.newCall(request)
         cont.invokeOnCancellation {
             call.cancel()
         }
@@ -606,6 +676,8 @@ class GsmArenaModelCardRepository private constructor(context: Context) {
     )
 
     companion object {
+        private const val DEFAULT_PREFETCH_MAX_AGE_MS = 7L * 24L * 60L * 60L * 1000L
+
         @Volatile
         private var instance: GsmArenaModelCardRepository? = null
 

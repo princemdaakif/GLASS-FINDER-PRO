@@ -223,7 +223,8 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Staged post-frame background initialization: let Frame 1 & cached catalog render first
+                // Staged post-frame cleanup only — heavy catalog & APK downloads run via
+                // BackgroundSyncWorker when the app goes to background, or via manual Refresh / Check for Updates.
                 LaunchedEffect(Unit) {
                     delay(400L)
                     val appCtx = applicationContext
@@ -233,54 +234,18 @@ class MainActivity : ComponentActivity() {
                             AppUpdateManager.cleanupOldApksAsync(appCtx)
                         } catch (_: Throwable) {}
                     }
-                    launch(Dispatchers.IO + startupExceptionHandler) {
-                        try {
-                            when (val res = AppUpdateManager.checkForUpdate(
-                                context = appCtx,
-                                themePreferences = themePreferences,
-                                force = false
-                            )) {
-                                is UpdateCheckResult.UpdateAvailable -> {
-                                    withContext(Dispatchers.Main) {
-                                        handleDiscoveredRelease(res.release)
-                                    }
-                                }
-                                else -> Unit
-                            }
-                        } catch (_: Throwable) {}
-                    }
                 }
 
-                // Also check on ON_RESUME (unrestricted, guarded by AtomicBoolean + ETag 304)
-                DisposableEffect(activityLifecycleOwner, autoBackgroundUpdate) {
-                    val resumeHandler = CoroutineExceptionHandler { _, _ -> }
-                    var hasResumedOnce = false
+                // On every ON_RESUME: re-check the current validated network and evict stale keep-alive
+                // sockets so returning after minutes in the background never shows a false Offline state.
+                DisposableEffect(activityLifecycleOwner) {
                     val observer = LifecycleEventObserver { _, event ->
                         if (event == Lifecycle.Event.ON_RESUME) {
-                            if (hasResumedOnce) {
-                                if (!AppUpdateManager.isUpdateWorkActive() &&
-                                    !AppUpdateManager.isAwaitingInstallConfirmation()
-                                ) {
-                                    scope.launch(Dispatchers.IO + resumeHandler) {
-                                        try {
-                                            when (val res = AppUpdateManager.checkForUpdate(
-                                                context = applicationContext,
-                                                themePreferences = themePreferences,
-                                                force = false
-                                            )) {
-                                                is UpdateCheckResult.UpdateAvailable -> {
-                                                    withContext(Dispatchers.Main) {
-                                                        handleDiscoveredRelease(res.release)
-                                                    }
-                                                }
-                                                else -> Unit
-                                            }
-                                        } catch (_: Throwable) {}
-                                    }
-                                }
-                            } else {
-                                hasResumedOnce = true
-                            }
+                            val onlineNow = NetworkMonitor.refreshNow(
+                                context = applicationContext,
+                                evictStaleConnections = true
+                            )
+                            unifiedSearchViewModel.onNetworkRestoredOrResumed(onlineNow)
                         }
                     }
                     activityLifecycleOwner.lifecycle.addObserver(observer)
@@ -289,10 +254,11 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Auto-refresh data when connection returns
+                // When validated connection returns after offline, only finish missing first-launch catalog
+                // or active model photo/specs (never trigger large catalog downloads while using the app).
                 LaunchedEffect(isOnline) {
                     if (wasOffline && isOnline) {
-                        unifiedSearchViewModel.refreshAll()
+                        unifiedSearchViewModel.onNetworkRestoredOrResumed(true)
                     }
                     wasOffline = !isOnline
                 }
@@ -619,6 +585,7 @@ class MainActivity : ComponentActivity() {
                             modifier = Modifier.fillMaxSize(),
                             containerColor = Color.Transparent,
                             topBar = {
+                                val showOfflineBanner = showOfflineIndicator && activeTool == null && !isOnline
                                 Column {
                                     if (showOfflineIndicator && activeTool == null) {
                                         OfflineBanner(visible = !isOnline)
@@ -626,6 +593,7 @@ class MainActivity : ComponentActivity() {
 
                                     if (!showSettings && activeTool == null) {
                                         OptInTopBar(
+                                            applyStatusBarPadding = !showOfflineBanner,
                                             onToolsClick = {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 showToolsMenu = true
@@ -694,21 +662,25 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         ) { innerPadding ->
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .then(
-                                        if (activeTool == null && !showSettings) {
-                                            Modifier
-                                                .padding(top = innerPadding.calculateTopPadding())
-                                                .imePadding()
-                                        } else if (activeTool == null) {
-                                            Modifier.padding(innerPadding)
-                                        } else {
-                                            Modifier
-                                        }
-                                    )
+                            val bannerConsumesStatusBar = showOfflineIndicator && activeTool == null && !isOnline
+                            CompositionLocalProvider(
+                                LocalStatusBarConsumedByBanner provides bannerConsumesStatusBar
                             ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .then(
+                                            if (activeTool == null && !showSettings) {
+                                                Modifier
+                                                    .padding(top = innerPadding.calculateTopPadding())
+                                                    .imePadding()
+                                            } else if (activeTool == null) {
+                                                Modifier.padding(innerPadding)
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
+                                ) {
                                 val currentTool = activeTool
                                 if (currentTool != null) {
                                     when (currentTool) {
@@ -965,6 +937,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             }
+                            }
                         }
 
                         if (showSmartScanner) {
@@ -1135,6 +1108,7 @@ fun NeoSnackbar(message: String) {
  */
 @Composable
 fun OptInTopBar(
+    applyStatusBarPadding: Boolean = true,
     onToolsClick: () -> Unit,
     onTitleClick: () -> Unit,
     onScanClick: () -> Unit,
@@ -1150,11 +1124,12 @@ fun OptInTopBar(
         modifier = Modifier
             .fillMaxWidth()
             .background(colors.background)
+            .testTag("opt_in_top_bar")
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
+                .then(if (applyStatusBarPadding) Modifier.statusBarsPadding() else Modifier)
                 .padding(horizontal = NeoDimens.ScreenPadding, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween

@@ -68,55 +68,42 @@ import com.glassfinderpro.aakif.ui.theme.*
 import kotlinx.coroutines.delay
 
 /**
- * Checks connectivity and emits live internet status.
+ * Observes live validated internet connectivity via [NetworkMonitor]
+ * (`registerDefaultNetworkCallback` + `NET_CAPABILITY_VALIDATED`) and re-checks on every ON_RESUME.
  */
 @Composable
 fun checkConnectionState(): State<Boolean> {
     val context = LocalContext.current
-    val isConnected = remember { mutableStateOf(true) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
 
-    DisposableEffect(context) {
-        val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        if (connectivityManager != null) {
-            try {
-                val activeNetwork = connectivityManager.activeNetwork
-                val capabilities = connectivityManager.getNetworkCapabilities(activeNetwork)
-                isConnected.value = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
-            } catch (_: Exception) {}
-
-            val callback = object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) {
-                    isConnected.value = true
-                }
-                override fun onLost(network: Network) {
-                    isConnected.value = false
-                }
+    DisposableEffect(context, lifecycleOwner) {
+        NetworkMonitor.start(context)
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                NetworkMonitor.refreshNow(context, evictStaleConnections = true)
             }
-            val request = NetworkRequest.Builder()
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .build()
-            try {
-                connectivityManager.registerNetworkCallback(request, callback)
-            } catch (_: Exception) {}
-            onDispose {
-                try {
-                    connectivityManager.unregisterNetworkCallback(callback)
-                } catch (_: Exception) {}
-            }
-        } else {
-            onDispose {}
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
-    return isConnected
+
+    return NetworkMonitor.isOnline.collectAsState()
 }
 
 /**
  * Clean Material 3 status banner when offline and cached data exists.
+ * Applies statusBarsPadding once (top bar skips its own statusBarsPadding while this banner is shown).
  */
 @Composable
 fun OfflineBanner(visible: Boolean? = null) {
-    val liveConnected by checkConnectionState()
-    val isShowing = visible ?: !liveConnected
+    val isShowing = if (visible != null) {
+        visible
+    } else {
+        val liveConnected by checkConnectionState()
+        !liveConnected
+    }
     val colors = NeoTheme.colors
 
     AnimatedVisibility(
@@ -124,7 +111,11 @@ fun OfflineBanner(visible: Boolean? = null) {
         enter = expandVertically() + fadeIn(),
         exit = shrinkVertically() + fadeOut()
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("offline_banner")
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

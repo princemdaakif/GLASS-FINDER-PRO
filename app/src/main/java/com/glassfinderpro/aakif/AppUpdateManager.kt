@@ -215,7 +215,6 @@ object AppUpdateManager {
         val appCtx = context.applicationContext
         updaterScope.launch {
             AppUpdateScheduler.schedulePeriodicChecks(appCtx, replaceExisting = false)
-            AppUpdateScheduler.enqueueStartupCheck(appCtx)
         }
     }
 

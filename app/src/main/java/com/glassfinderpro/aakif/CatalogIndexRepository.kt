@@ -511,11 +511,21 @@ internal class CatalogSearchIndex private constructor(
 }
 
 /**
- * Persists BOTH full API catalogs (Meibo + NE-Minute) permanently in `filesDir`,
- * refreshes both in the background in parallel, and builds [CatalogSearchIndex] once
- * on [Dispatchers.Default] for instantaneous 0-network local searches.
+ * Persists BOTH full API catalogs (Meibo + NE-Minute) permanently in Room (`CatalogDao`),
+ * searches the saved Room copy first (instant online or offline), supports HTTP ETag
+ * (`If-None-Match`) and `Last-Modified` (`If-Modified-Since`) conditional syncs, replaces saved
+ * data atomically ONLY after a complete valid download, and skips background catalog checks when
+ * already checked within the last 1 hour.
  */
-class CatalogIndexRepository private constructor(context: Context) {
+class CatalogIndexRepository internal constructor(
+    context: Context,
+    private val catalogDao: CatalogDao,
+    private val clock: () -> Long = { System.currentTimeMillis() },
+    private val meiboFetcher: ((etag: String?, lastModified: String?) -> ConditionalCatalogResult<ProductItem>)? = null,
+    private val neMinuteFetcher: ((etag: String?, lastModified: String?) -> ConditionalCatalogResult<NEMinuteItem>)? = null,
+    private val categoriesFetcher: ((etag: String?, lastModified: String?) -> ConditionalCatalogResult<CategoryItem>)? = null,
+    private val enableLegacyFileImport: Boolean = true
+) {
 
     private val appContext = context.applicationContext
 
@@ -526,18 +536,16 @@ class CatalogIndexRepository private constructor(context: Context) {
     private val meiboRepository by lazy { WeilitelRepository() }
     private val neMinuteScraper by lazy { NEMinuteScraper(appContext) }
 
-    private val meiboFile: File by lazy { File(appContext.filesDir, "meibo_full_catalog_v1.json") }
-    private val neMinuteFile: File by lazy { File(appContext.filesDir, "neminute_full_catalog_v1.json") }
-    private val categoriesFile: File by lazy { File(appContext.filesDir, "meibo_categories_full_v1.json") }
+    // Legacy filesDir paths (one-time transparent migration into Room if present)
+    private val legacyMeiboFile: File by lazy { File(appContext.filesDir, "meibo_full_catalog_v1.json") }
+    private val legacyNeMinuteFile: File by lazy { File(appContext.filesDir, "neminute_full_catalog_v1.json") }
+    private val legacyCategoriesFile: File by lazy { File(appContext.filesDir, "meibo_categories_full_v1.json") }
 
     @Volatile
     private var currentIndex: CatalogSearchIndex = CatalogSearchIndex.EMPTY
 
     private val loadMutex = Mutex()
     private val refreshMutex = Mutex()
-
-    @Volatile
-    private var lastRefreshCompletedMs: Long = 0L
 
     private val _indexVersion = MutableStateFlow(0L)
     val indexVersion: StateFlow<Long> = _indexVersion.asStateFlow()
@@ -551,8 +559,8 @@ class CatalogIndexRepository private constructor(context: Context) {
     internal fun getCurrentIndex(): CatalogSearchIndex = currentIndex
 
     /**
-     * Loads saved local catalogs from `filesDir` and builds [CatalogSearchIndex] ONCE
-     * off the main thread ([Dispatchers.Default]). Safe to call repeatedly.
+     * Loads saved catalogs from Room (importing legacy filesDir JSON once if Room is empty)
+     * and builds [CatalogSearchIndex] ONCE off the main thread ([Dispatchers.Default]).
      */
     internal suspend fun ensureLocalIndexLoaded(): CatalogSearchIndex {
         if (!currentIndex.isEmpty) return currentIndex
@@ -560,13 +568,71 @@ class CatalogIndexRepository private constructor(context: Context) {
             if (!currentIndex.isEmpty) return@withLock currentIndex
 
             val (meiboList, neMinuteList, catsList) = withContext(Dispatchers.IO) {
-                val cats = loadCategoriesFromFile().ifEmpty {
-                    meiboRepository.loadCategoriesFromDisk(appContext)
+                var cats = catalogDao.getAllMeiboCategories().map(CatalogEntityMapper::toDomain)
+                var meibo = catalogDao.getAllMeiboProducts().map(CatalogEntityMapper::toDomain)
+                var neMinute = catalogDao.getAllNeMinuteItems().map(CatalogEntityMapper::toDomain)
+
+                if (enableLegacyFileImport && meibo.isEmpty()) {
+                    val legacyMeibo = loadLegacyMeiboFromFile().ifEmpty {
+                        meiboRepository.loadProductsSnapshotFromDisk(appContext)
+                    }
+                    if (legacyMeibo.isNotEmpty()) {
+                        val entities = legacyMeibo.mapIndexed { idx, p ->
+                            CatalogEntityMapper.toMeiboEntity(p, idx)
+                        }
+                        catalogDao.replaceMeiboCatalogAtomically(
+                            products = entities,
+                            meta = CatalogSyncMetaEntity(
+                                sourceKey = CatalogSyncMetaEntity.SOURCE_MEIBO,
+                                lastCheckedAtMs = 0L,
+                                lastUpdatedAtMs = clock(),
+                                itemCount = entities.size
+                            )
+                        )
+                        meibo = legacyMeibo
+                    }
                 }
-                val meibo = loadMeiboCatalogFromFile().ifEmpty {
-                    meiboRepository.loadProductsSnapshotFromDisk(appContext)
+
+                if (enableLegacyFileImport && neMinute.isEmpty()) {
+                    val legacyNeMinute = loadLegacyNeMinuteFromFile()
+                    if (legacyNeMinute.isNotEmpty()) {
+                        val entities = legacyNeMinute.mapIndexed { idx, item ->
+                            CatalogEntityMapper.toNeMinuteEntity(item, idx)
+                        }
+                        catalogDao.replaceNeMinuteCatalogAtomically(
+                            items = entities,
+                            meta = CatalogSyncMetaEntity(
+                                sourceKey = CatalogSyncMetaEntity.SOURCE_NEMINUTE,
+                                lastCheckedAtMs = 0L,
+                                lastUpdatedAtMs = clock(),
+                                itemCount = entities.size
+                            )
+                        )
+                        neMinute = legacyNeMinute
+                    }
                 }
-                val neMinute = loadNeMinuteCatalogFromFile()
+
+                if (enableLegacyFileImport && cats.isEmpty()) {
+                    val legacyCats = loadLegacyCategoriesFromFile().ifEmpty {
+                        meiboRepository.loadCategoriesFromDisk(appContext)
+                    }
+                    if (legacyCats.isNotEmpty()) {
+                        val entities = legacyCats.mapIndexed { idx, c ->
+                            CatalogEntityMapper.toCategoryEntity(c, idx)
+                        }
+                        catalogDao.replaceMeiboCategoriesAtomically(
+                            categories = entities,
+                            meta = CatalogSyncMetaEntity(
+                                sourceKey = CatalogSyncMetaEntity.SOURCE_MEIBO_CATEGORIES,
+                                lastCheckedAtMs = 0L,
+                                lastUpdatedAtMs = clock(),
+                                itemCount = entities.size
+                            )
+                        )
+                        cats = legacyCats
+                    }
+                }
+
                 Triple(meibo, neMinute, cats)
             }
 
@@ -580,9 +646,8 @@ class CatalogIndexRepository private constructor(context: Context) {
                 }
                 currentIndex = built
                 _indexVersion.value += 1L
-                Log.i(
-                    CATALOG_INDEX_TAG,
-                    "Loaded local catalog index | meibo=${meiboList.size} neMinute=${neMinuteList.size}"
+                safeLogIndex(
+                    "Loaded Room catalog index | meibo=${meiboList.size} neMinute=${neMinuteList.size}"
                 )
             }
             currentIndex
@@ -590,8 +655,29 @@ class CatalogIndexRepository private constructor(context: Context) {
     }
 
     /**
-     * Searches the on-device index instantly if already cached locally; if neither catalog
-     * has ever been saved yet, waits for an initial parallel catalog fetch first.
+     * First-launch download ONLY: ensures both Meibo and NE-Minute catalogs exist in Room.
+     * If both catalogs are already saved locally, does zero network I/O so foreground usage
+     * stays fast and never triggers large background downloads while using the app.
+     */
+    internal suspend fun downloadInitialCatalogsIfEmpty(): CatalogSearchIndex {
+        val loaded = ensureLocalIndexLoaded()
+        val (meiboCount, neMinuteCount) = withContext(Dispatchers.IO) {
+            catalogDao.getMeiboCount() to catalogDao.getNeMinuteCount()
+        }
+        if (meiboCount > 0 && neMinuteCount > 0) {
+            return loaded
+        }
+        // Only download whichever catalog is missing in Room
+        return refreshBothCatalogsInParallel(
+            force = false,
+            minCheckIntervalMs = Long.MAX_VALUE
+        )
+    }
+
+    /**
+     * Always searches the saved Room copy first so results appear instantly online or offline.
+     * Downloads from network ONLY on manual Refresh (`forceRefresh = true`) or on first launch
+     * when Room has no saved catalog yet.
      */
     internal suspend fun searchLocalInstantOrFetch(
         query: String,
@@ -599,11 +685,18 @@ class CatalogIndexRepository private constructor(context: Context) {
         forceRefresh: Boolean = false
     ): CatalogSearchOutcome {
         val index = ensureLocalIndexLoaded()
-        if (forceRefresh || index.isEmpty) {
+        if (forceRefresh) {
             val refreshed = refreshBothCatalogsInParallel(force = true)
             if (!refreshed.isEmpty) {
                 return withContext(Dispatchers.Default) {
                     refreshed.search(rawQuery = query, meiboCategoryId = meiboCategoryId)
+                }
+            }
+        } else if (index.isEmpty) {
+            val initial = downloadInitialCatalogsIfEmpty()
+            if (!initial.isEmpty) {
+                return withContext(Dispatchers.Default) {
+                    initial.search(rawQuery = query, meiboCategoryId = meiboCategoryId)
                 }
             }
         }
@@ -613,71 +706,205 @@ class CatalogIndexRepository private constructor(context: Context) {
     }
 
     /**
-     * Fetches BOTH full catalogs (Meibo + NE-Minute) strictly in parallel on [Dispatchers.IO],
-     * persists them permanently in `filesDir`, and rebuilds [CatalogSearchIndex] ONCE on
-     * [Dispatchers.Default].
+     * Refreshes Meibo and NE-Minute catalogs in parallel using conditional HTTP requests
+     * (`If-None-Match` / `If-Modified-Since`), 3-retry fresh-connection execution, and atomic
+     * Room replacement ONLY after a complete, valid download.
+     *
+     * When [force] is false, any catalog already saved in Room and checked within
+     * [minCheckIntervalMs] (default 1 hour) is skipped without making any network call.
      */
-    internal suspend fun refreshBothCatalogsInParallel(force: Boolean = false): CatalogSearchIndex {
+    internal suspend fun refreshBothCatalogsInParallel(
+        force: Boolean = false,
+        minCheckIntervalMs: Long = ONE_HOUR_MS
+    ): CatalogSearchIndex {
         return refreshMutex.withLock {
-            val now = System.currentTimeMillis()
-            if (!force && !currentIndex.isEmpty && (now - lastRefreshCompletedMs) < 120_000L) {
-                return@withLock currentIndex
+            val existingSnapshot = ensureLocalIndexLoaded()
+            val now = clock()
+
+            val (meiboMeta, neMinuteMeta, catsMeta) = withContext(Dispatchers.IO) {
+                Triple(
+                    catalogDao.getSyncMeta(CatalogSyncMetaEntity.SOURCE_MEIBO),
+                    catalogDao.getSyncMeta(CatalogSyncMetaEntity.SOURCE_NEMINUTE),
+                    catalogDao.getSyncMeta(CatalogSyncMetaEntity.SOURCE_MEIBO_CATEGORIES)
+                )
+            }
+
+            val hasSavedMeibo = existingSnapshot.meiboProducts.isNotEmpty()
+            val hasSavedNeMinute = existingSnapshot.neMinuteItems.isNotEmpty()
+            val hasSavedCats = _meiboCategories.value.isNotEmpty()
+
+            val meiboDue = force || !hasSavedMeibo || isCheckDue(meiboMeta, now, minCheckIntervalMs)
+            val neMinuteDue = force || !hasSavedNeMinute || isCheckDue(neMinuteMeta, now, minCheckIntervalMs)
+            val catsDue = force || !hasSavedCats || isCheckDue(catsMeta, now, minCheckIntervalMs)
+
+            if (!meiboDue && !neMinuteDue && !catsDue) {
+                safeLogIndex("Skipping catalog check (already checked within last ${minCheckIntervalMs / 60_000L}m)")
+                return@withLock existingSnapshot
             }
 
             _isRefreshing.value = true
             try {
-                // Ensure existing disk copy is loaded first if needed as fallback
-                val existingSnapshot = ensureLocalIndexLoaded()
-
                 val fetchResult = withContext(Dispatchers.IO) {
                     coroutineScope {
-                        val meiboDeferred: Deferred<List<ProductItem>?> = async {
+                        val meiboDeferred: Deferred<ConditionalCatalogResult<ProductItem>?> = async {
+                            if (!meiboDue) return@async null
                             try {
-                                fetchFullMeiboCatalog()
+                                val reqEtag = if (hasSavedMeibo) meiboMeta?.etag else null
+                                val reqLastMod = if (hasSavedMeibo) meiboMeta?.lastModified else null
+                                invokeMeiboFetcher(reqEtag, reqLastMod)
                             } catch (ce: CancellationException) {
                                 throw ce
                             } catch (t: Throwable) {
-                                Log.w(CATALOG_INDEX_TAG, "Parallel Meibo full fetch failed: ${t.message}")
-                                null
-                            }
-                        }
-                        val neMinuteDeferred: Deferred<List<NEMinuteItem>?> = async {
-                            try {
-                                fetchFullNeMinuteCatalog()
-                            } catch (ce: CancellationException) {
-                                throw ce
-                            } catch (t: Throwable) {
-                                Log.w(CATALOG_INDEX_TAG, "Parallel NE-Minute full fetch failed: ${t.message}")
-                                null
-                            }
-                        }
-                        val catsDeferred: Deferred<List<CategoryItem>?> = async {
-                            try {
-                                meiboRepository.fetchCategories(forceRefresh = true, context = appContext)
-                            } catch (ce: CancellationException) {
-                                throw ce
-                            } catch (t: Throwable) {
-                                Log.w(CATALOG_INDEX_TAG, "Category refresh failed: ${t.message}")
+                                safeLogWarn("Parallel Meibo full fetch failed (keeping saved Room copy): ${t.message}")
                                 null
                             }
                         }
 
-                        val freshMeibo = meiboDeferred.await()
-                        val freshNeMinute = neMinuteDeferred.await()
-                        val freshCats = catsDeferred.await()
+                        val neMinuteDeferred: Deferred<ConditionalCatalogResult<NEMinuteItem>?> = async {
+                            if (!neMinuteDue) return@async null
+                            try {
+                                val reqEtag = if (hasSavedNeMinute) neMinuteMeta?.etag else null
+                                val reqLastMod = if (hasSavedNeMinute) neMinuteMeta?.lastModified else null
+                                invokeNeMinuteFetcher(reqEtag, reqLastMod)
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (t: Throwable) {
+                                safeLogWarn("Parallel NE-Minute full fetch failed (keeping saved Room copy): ${t.message}")
+                                null
+                            }
+                        }
 
-                        if (!freshMeibo.isNullOrEmpty()) {
-                            saveMeiboCatalogToFile(freshMeibo)
-                        }
-                        if (!freshNeMinute.isNullOrEmpty()) {
-                            saveNeMinuteCatalogToFile(freshNeMinute)
-                        }
-                        if (!freshCats.isNullOrEmpty()) {
-                            saveCategoriesToFile(freshCats)
-                            meiboRepository.saveCategoriesToDisk(appContext, freshCats)
+                        val catsDeferred: Deferred<ConditionalCatalogResult<CategoryItem>?> = async {
+                            if (!catsDue) return@async null
+                            try {
+                                val reqEtag = if (hasSavedCats) catsMeta?.etag else null
+                                val reqLastMod = if (hasSavedCats) catsMeta?.lastModified else null
+                                invokeCategoriesFetcher(reqEtag, reqLastMod)
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (t: Throwable) {
+                                safeLogWarn("Category refresh failed (keeping saved Room copy): ${t.message}")
+                                null
+                            }
                         }
 
-                        Triple(freshMeibo, freshNeMinute, freshCats)
+                        val meiboRes = meiboDeferred.await()
+                        val neMinuteRes = neMinuteDeferred.await()
+                        val catsRes = catsDeferred.await()
+
+                        val completedAt = clock()
+                        var updatedMeibo: List<ProductItem>? = null
+                        var updatedNeMinute: List<NEMinuteItem>? = null
+                        var updatedCats: List<CategoryItem>? = null
+
+                        when (meiboRes) {
+                            is ConditionalCatalogResult.Updated -> {
+                                if (meiboRes.items.isNotEmpty()) {
+                                    val entities = meiboRes.items.mapIndexed { idx, p ->
+                                        CatalogEntityMapper.toMeiboEntity(p, idx)
+                                    }
+                                    catalogDao.replaceMeiboCatalogAtomically(
+                                        products = entities,
+                                        meta = CatalogSyncMetaEntity(
+                                            sourceKey = CatalogSyncMetaEntity.SOURCE_MEIBO,
+                                            etag = meiboRes.etag,
+                                            lastModified = meiboRes.lastModified,
+                                            lastCheckedAtMs = completedAt,
+                                            lastUpdatedAtMs = completedAt,
+                                            itemCount = entities.size
+                                        )
+                                    )
+                                    updatedMeibo = meiboRes.items
+                                }
+                            }
+                            is ConditionalCatalogResult.NotModified -> {
+                                catalogDao.upsertSyncMeta(
+                                    CatalogSyncMetaEntity(
+                                        sourceKey = CatalogSyncMetaEntity.SOURCE_MEIBO,
+                                        etag = meiboRes.etag ?: meiboMeta?.etag,
+                                        lastModified = meiboRes.lastModified ?: meiboMeta?.lastModified,
+                                        lastCheckedAtMs = completedAt,
+                                        lastUpdatedAtMs = meiboMeta?.lastUpdatedAtMs ?: completedAt,
+                                        itemCount = existingSnapshot.meiboProducts.size
+                                    )
+                                )
+                                safeLogIndex("Meibo catalog 304 Not Modified — kept existing Room copy")
+                            }
+                            null -> Unit
+                        }
+
+                        when (neMinuteRes) {
+                            is ConditionalCatalogResult.Updated -> {
+                                if (neMinuteRes.items.isNotEmpty()) {
+                                    val entities = neMinuteRes.items.mapIndexed { idx, item ->
+                                        CatalogEntityMapper.toNeMinuteEntity(item, idx)
+                                    }
+                                    catalogDao.replaceNeMinuteCatalogAtomically(
+                                        items = entities,
+                                        meta = CatalogSyncMetaEntity(
+                                            sourceKey = CatalogSyncMetaEntity.SOURCE_NEMINUTE,
+                                            etag = neMinuteRes.etag,
+                                            lastModified = neMinuteRes.lastModified,
+                                            lastCheckedAtMs = completedAt,
+                                            lastUpdatedAtMs = completedAt,
+                                            itemCount = entities.size
+                                        )
+                                    )
+                                    updatedNeMinute = neMinuteRes.items
+                                }
+                            }
+                            is ConditionalCatalogResult.NotModified -> {
+                                catalogDao.upsertSyncMeta(
+                                    CatalogSyncMetaEntity(
+                                        sourceKey = CatalogSyncMetaEntity.SOURCE_NEMINUTE,
+                                        etag = neMinuteRes.etag ?: neMinuteMeta?.etag,
+                                        lastModified = neMinuteRes.lastModified ?: neMinuteMeta?.lastModified,
+                                        lastCheckedAtMs = completedAt,
+                                        lastUpdatedAtMs = neMinuteMeta?.lastUpdatedAtMs ?: completedAt,
+                                        itemCount = existingSnapshot.neMinuteItems.size
+                                    )
+                                )
+                                safeLogIndex("NE-Minute catalog 304 Not Modified — kept existing Room copy")
+                            }
+                            null -> Unit
+                        }
+
+                        when (catsRes) {
+                            is ConditionalCatalogResult.Updated -> {
+                                if (catsRes.items.isNotEmpty()) {
+                                    val entities = catsRes.items.mapIndexed { idx, c ->
+                                        CatalogEntityMapper.toCategoryEntity(c, idx)
+                                    }
+                                    catalogDao.replaceMeiboCategoriesAtomically(
+                                        categories = entities,
+                                        meta = CatalogSyncMetaEntity(
+                                            sourceKey = CatalogSyncMetaEntity.SOURCE_MEIBO_CATEGORIES,
+                                            etag = catsRes.etag,
+                                            lastModified = catsRes.lastModified,
+                                            lastCheckedAtMs = completedAt,
+                                            lastUpdatedAtMs = completedAt,
+                                            itemCount = entities.size
+                                        )
+                                    )
+                                    updatedCats = catsRes.items
+                                }
+                            }
+                            is ConditionalCatalogResult.NotModified -> {
+                                catalogDao.upsertSyncMeta(
+                                    CatalogSyncMetaEntity(
+                                        sourceKey = CatalogSyncMetaEntity.SOURCE_MEIBO_CATEGORIES,
+                                        etag = catsRes.etag ?: catsMeta?.etag,
+                                        lastModified = catsRes.lastModified ?: catsMeta?.lastModified,
+                                        lastCheckedAtMs = completedAt,
+                                        lastUpdatedAtMs = catsMeta?.lastUpdatedAtMs ?: completedAt,
+                                        itemCount = _meiboCategories.value.size
+                                    )
+                                )
+                            }
+                            null -> Unit
+                        }
+
+                        Triple(updatedMeibo, updatedNeMinute, updatedCats)
                     }
                 }
 
@@ -694,11 +921,9 @@ class CatalogIndexRepository private constructor(context: Context) {
                         CatalogSearchIndex.build(nextMeibo, nextNeMinute)
                     }
                     currentIndex = rebuilt
-                    lastRefreshCompletedMs = System.currentTimeMillis()
                     _indexVersion.value += 1L
-                    Log.i(
-                        CATALOG_INDEX_TAG,
-                        "Parallel catalog refresh complete | meibo=${nextMeibo.size} neMinute=${nextNeMinute.size}"
+                    safeLogIndex(
+                        "Room catalog sync updated | meibo=${nextMeibo.size} neMinute=${nextNeMinute.size}"
                     )
                 }
                 currentIndex
@@ -708,66 +933,58 @@ class CatalogIndexRepository private constructor(context: Context) {
         }
     }
 
-    private fun fetchFullMeiboCatalog(): List<ProductItem> {
-        val all = ArrayList<ProductItem>(1024)
-        val seenIds = HashSet<String>(1024)
-        var pageIndex = 1
-        while (pageIndex <= 10) {
-            val page = meiboRepository.fetchProducts(
-                categoryId = "",
-                keyword = "",
-                pageIndex = pageIndex,
-                context = appContext,
-                bypassCache = true
-            )
-            if (page.isEmpty()) break
-            for (item in page) {
-                if (seenIds.add(item.id)) {
-                    all.add(item)
-                }
-            }
-            if (page.size < 2000) break
-            pageIndex++
-        }
-        return all
+    private fun isCheckDue(
+        meta: CatalogSyncMetaEntity?,
+        nowMs: Long,
+        minCheckIntervalMs: Long
+    ): Boolean {
+        if (minCheckIntervalMs == Long.MAX_VALUE) return false
+        if (meta == null || meta.lastCheckedAtMs <= 0L) return true
+        return (nowMs - meta.lastCheckedAtMs) >= minCheckIntervalMs
     }
 
-    private fun fetchFullNeMinuteCatalog(): List<NEMinuteItem> {
-        return neMinuteScraper.scrapeProductModels(keyword = "", bypassCache = true)
+    private fun invokeMeiboFetcher(
+        etag: String?,
+        lastModified: String?
+    ): ConditionalCatalogResult<ProductItem> {
+        val custom = meiboFetcher
+        if (custom != null) return custom(etag, lastModified)
+        return meiboRepository.fetchFullCatalogConditional(
+            etag = etag,
+            lastModified = lastModified,
+            context = appContext
+        )
     }
 
-    private fun saveMeiboCatalogToFile(products: List<ProductItem>) {
-        if (products.isEmpty()) return
-        try {
-            val arr = JSONArray()
-            for (p in products) {
-                val mobArr = JSONArray()
-                p.mobiles.forEach { mobArr.put(it) }
-                arr.put(
-                    JSONObject().apply {
-                        put("id", p.id)
-                        put("title", p.title)
-                        put("goodsNo", p.goodsNo)
-                        put("description", p.description)
-                        put("categoryId", p.categoryId)
-                        put("categoryTitle", p.categoryTitle)
-                        put("imageUrl", p.imageUrl)
-                        put("mobiles", mobArr)
-                        put("stock", p.stock)
-                        put("price", p.price)
-                    }
-                )
-            }
-            writeAtomicText(meiboFile, arr.toString())
-        } catch (t: Throwable) {
-            Log.w(CATALOG_INDEX_TAG, "Failed saving Meibo catalog: ${t.message}")
-        }
+    private fun invokeNeMinuteFetcher(
+        etag: String?,
+        lastModified: String?
+    ): ConditionalCatalogResult<NEMinuteItem> {
+        val custom = neMinuteFetcher
+        if (custom != null) return custom(etag, lastModified)
+        return neMinuteScraper.fetchFullCatalogConditional(
+            etag = etag,
+            lastModified = lastModified
+        )
     }
 
-    private fun loadMeiboCatalogFromFile(): List<ProductItem> {
+    private fun invokeCategoriesFetcher(
+        etag: String?,
+        lastModified: String?
+    ): ConditionalCatalogResult<CategoryItem> {
+        val custom = categoriesFetcher
+        if (custom != null) return custom(etag, lastModified)
+        return meiboRepository.fetchCategoriesConditional(
+            etag = etag,
+            lastModified = lastModified,
+            context = appContext
+        )
+    }
+
+    private fun loadLegacyMeiboFromFile(): List<ProductItem> {
         return try {
-            if (!meiboFile.exists() || meiboFile.length() == 0L) return emptyList()
-            val arr = JSONArray(meiboFile.readText(Charsets.UTF_8))
+            if (!legacyMeiboFile.exists() || legacyMeiboFile.length() == 0L) return emptyList()
+            val arr = JSONArray(legacyMeiboFile.readText(Charsets.UTF_8))
             val out = ArrayList<ProductItem>(arr.length())
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
@@ -799,49 +1016,15 @@ class CatalogIndexRepository private constructor(context: Context) {
             }
             out
         } catch (t: Throwable) {
-            Log.w(CATALOG_INDEX_TAG, "Failed loading Meibo catalog: ${t.message}")
+            safeLogWarn("Failed loading legacy Meibo catalog: ${t.message}")
             emptyList()
         }
     }
 
-    private fun saveNeMinuteCatalogToFile(items: List<NEMinuteItem>) {
-        if (items.isEmpty()) return
-        try {
-            val arr = JSONArray()
-            for (item in items) {
-                val devArr = JSONArray()
-                item.compatibleDevices.forEach { devArr.put(it) }
-                val groupArr = JSONArray()
-                for (g in item.deviceGroups) {
-                    val gDevs = JSONArray()
-                    g.devices.forEach { gDevs.put(it) }
-                    groupArr.put(
-                        JSONObject().apply {
-                            put("groupName", g.groupName)
-                            put("devices", gDevs)
-                        }
-                    )
-                }
-                arr.put(
-                    JSONObject().apply {
-                        put("title", item.title)
-                        put("type", item.type)
-                        put("imageUrl", item.imageUrl)
-                        put("compatibleDevices", devArr)
-                        put("deviceGroups", groupArr)
-                    }
-                )
-            }
-            writeAtomicText(neMinuteFile, arr.toString())
-        } catch (t: Throwable) {
-            Log.w(CATALOG_INDEX_TAG, "Failed saving NE-Minute catalog: ${t.message}")
-        }
-    }
-
-    private fun loadNeMinuteCatalogFromFile(): List<NEMinuteItem> {
+    private fun loadLegacyNeMinuteFromFile(): List<NEMinuteItem> {
         return try {
-            if (!neMinuteFile.exists() || neMinuteFile.length() == 0L) return emptyList()
-            val arr = JSONArray(neMinuteFile.readText(Charsets.UTF_8))
+            if (!legacyNeMinuteFile.exists() || legacyNeMinuteFile.length() == 0L) return emptyList()
+            val arr = JSONArray(legacyNeMinuteFile.readText(Charsets.UTF_8))
             val out = ArrayList<NEMinuteItem>(arr.length())
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
@@ -897,33 +1080,15 @@ class CatalogIndexRepository private constructor(context: Context) {
             }
             out
         } catch (t: Throwable) {
-            Log.w(CATALOG_INDEX_TAG, "Failed loading NE-Minute catalog: ${t.message}")
+            safeLogWarn("Failed loading legacy NE-Minute catalog: ${t.message}")
             emptyList()
         }
     }
 
-    private fun saveCategoriesToFile(categories: List<CategoryItem>) {
-        if (categories.isEmpty()) return
-        try {
-            val arr = JSONArray()
-            for (c in categories) {
-                arr.put(
-                    JSONObject().apply {
-                        put("id", c.id)
-                        put("title", c.title)
-                        if (c.parentTitle != null) put("parentTitle", c.parentTitle)
-                    }
-                )
-            }
-            writeAtomicText(categoriesFile, arr.toString())
-        } catch (_: Throwable) {
-        }
-    }
-
-    private fun loadCategoriesFromFile(): List<CategoryItem> {
+    private fun loadLegacyCategoriesFromFile(): List<CategoryItem> {
         return try {
-            if (!categoriesFile.exists() || categoriesFile.length() == 0L) return emptyList()
-            val arr = JSONArray(categoriesFile.readText(Charsets.UTF_8))
+            if (!legacyCategoriesFile.exists() || legacyCategoriesFile.length() == 0L) return emptyList()
+            val arr = JSONArray(legacyCategoriesFile.readText(Charsets.UTF_8))
             val list = ArrayList<CategoryItem>(arr.length())
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
@@ -940,24 +1105,54 @@ class CatalogIndexRepository private constructor(context: Context) {
         }
     }
 
-    private fun writeAtomicText(target: File, content: String) {
-        val temp = File(target.parentFile, "${target.name}.tmp")
-        temp.writeText(content, Charsets.UTF_8)
-        if (target.exists()) target.delete()
-        if (!temp.renameTo(target)) {
-            target.writeText(content, Charsets.UTF_8)
-            temp.delete()
+    private fun safeLogIndex(message: String) {
+        try {
+            Log.i(CATALOG_INDEX_TAG, message)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun safeLogWarn(message: String) {
+        try {
+            Log.w(CATALOG_INDEX_TAG, message)
+        } catch (_: Throwable) {
         }
     }
 
     companion object {
+        const val ONE_HOUR_MS = 60L * 60L * 1000L
+
         @Volatile
         private var instance: CatalogIndexRepository? = null
 
         fun getInstance(context: Context): CatalogIndexRepository {
             return instance ?: synchronized(this) {
-                instance ?: CatalogIndexRepository(context.applicationContext).also { instance = it }
+                val appCtx = context.applicationContext
+                instance ?: CatalogIndexRepository(
+                    context = appCtx,
+                    catalogDao = AppDatabase.getDatabase(appCtx).catalogDao()
+                ).also { instance = it }
             }
+        }
+
+        internal fun createForTesting(
+            context: Context,
+            catalogDao: CatalogDao,
+            clock: () -> Long,
+            meiboFetcher: (etag: String?, lastModified: String?) -> ConditionalCatalogResult<ProductItem>,
+            neMinuteFetcher: (etag: String?, lastModified: String?) -> ConditionalCatalogResult<NEMinuteItem>,
+            categoriesFetcher: (etag: String?, lastModified: String?) -> ConditionalCatalogResult<CategoryItem> =
+                { _, _ -> ConditionalCatalogResult.NotModified() }
+        ): CatalogIndexRepository {
+            return CatalogIndexRepository(
+                context = context,
+                catalogDao = catalogDao,
+                clock = clock,
+                meiboFetcher = meiboFetcher,
+                neMinuteFetcher = neMinuteFetcher,
+                categoriesFetcher = categoriesFetcher,
+                enableLegacyFileImport = false
+            )
         }
     }
 }

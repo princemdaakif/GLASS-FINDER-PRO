@@ -137,4 +137,54 @@ class GlassGroupMergerTest {
         assertEquals(1, merged5G.size)
         assertEquals(listOf("OPPO A74"), merged5G[0].models)
     }
+
+    @Test
+    fun vivoT5_merges3DFullGlueAndUvCards_treatingV80LiteAndVivoV80LiteAsOneModel() {
+        val meiboCatalog = listOf(
+            makeProduct(
+                id = "f_vi11",
+                code = "F-Vi11",
+                categoryTitle = "3D FULL GLUE",
+                mobiles = listOf("Vivo T5 5G", "Vivo S2", "iQOO Z11", "V80 Lite")
+            ),
+            makeProduct(
+                id = "v_vi06",
+                code = "V-Vi06",
+                categoryTitle = "UV GLASS",
+                mobiles = listOf("Vivo T5 5G", "Vivo S2", "iQOO Z11", "Vivo V80 Lite")
+            )
+        )
+
+        val index = CatalogSearchIndex.build(meiboCatalog, emptyList())
+        val outcome = index.search("Vivo T5")
+
+        val merged = GlassGroupMerger.mergeGroups(
+            query = "Vivo T5",
+            meiboProducts = outcome.meiboProducts,
+            neMinuteItems = outcome.neMinuteItems,
+            dualNetworkModels = index.dualNetworkModels
+        )
+
+        assertEquals(1, merged.size)
+        assertEquals(listOf("3D Full Glue", "UV"), merged[0].glassLabels)
+        assertEquals(listOf("Vivo S2", "iQOO Z11", "Vivo V80 Lite"), merged[0].models)
+        assertFalse(merged[0].models.any { it.equals("V80 Lite", ignoreCase = true) })
+        assertFalse(merged[0].models.any { it.contains("T5", ignoreCase = true) })
+    }
+
+    @Test
+    fun differentBrandsWithSameShortModelCode_staySeparateCards() {
+        val meiboProducts = listOf(
+            makeProduct("1", "F-01", "3D FULL GLUE", listOf("Vivo T5", "OPPO A6")),
+            makeProduct("2", "V-01", "UV GLASS", listOf("Vivo T5", "Samsung A6"))
+        )
+
+        val merged = GlassGroupMerger.mergeGroups(
+            query = "Vivo T5",
+            meiboProducts = meiboProducts,
+            neMinuteItems = emptyList()
+        )
+
+        assertEquals(2, merged.size)
+    }
 }

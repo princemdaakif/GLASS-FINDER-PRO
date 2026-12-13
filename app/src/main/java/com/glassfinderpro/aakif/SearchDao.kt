@@ -12,6 +12,9 @@ interface SearchDao {
     @Query("SELECT * FROM recent_searches ORDER BY timestamp DESC LIMIT 25")
     fun getRecentSearches(): Flow<List<RecentSearch>>
 
+    @Query("SELECT * FROM recent_searches ORDER BY timestamp DESC LIMIT :limit")
+    suspend fun getRecentSearchesSnapshot(limit: Int = 10): List<RecentSearch>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertRaw(search: RecentSearch)
 

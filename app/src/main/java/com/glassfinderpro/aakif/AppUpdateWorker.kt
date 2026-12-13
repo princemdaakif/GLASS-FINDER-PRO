@@ -121,6 +121,11 @@ class AppUpdateWorker(
             return Result.success()
         }
 
+        if (AppUpdateManager.isAppInForeground()) {
+            Log.d(WORKER_TAG, "App is active in foreground; deferring background update worker.")
+            return Result.success()
+        }
+
         val outcome = AppUpdateManager.runBackgroundWorkerSync(
             context = appCtx,
             themePreferences = themePreferences

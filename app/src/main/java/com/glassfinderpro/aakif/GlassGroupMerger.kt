@@ -162,10 +162,42 @@ object GlassGroupMerger {
 
         if (rawGroups.isEmpty()) return emptyList()
 
+        // Cross-group brand disambiguation: if one glass group lists "V80 Lite" (unbranded)
+        // and another lists "Vivo V80 Lite" (branded) with no conflicting second brand for "v80lite",
+        // treat them as the exact same model and prefer the branded display label so cards like
+        // "3D Full Glue" and "UV" merge cleanly into one card.
+        val brandsByModelBucket = HashMap<Pair<String, String>, MutableSet<String>>()
+        val brandsByModel = HashMap<String, MutableSet<String>>()
+        val preferredDisplayBySig = HashMap<String, String>()
+
+        if (queryKey.brand != null) {
+            val qBucket = queryKey.model to CatalogSearchIndex.networkBucketFor(queryKey, dualNetworkModels)
+            brandsByModelBucket.getOrPut(qBucket) { LinkedHashSet() }.add(queryKey.brand)
+            brandsByModel.getOrPut(queryKey.model) { LinkedHashSet() }.add(queryKey.brand)
+        }
+
+        for (rawGroup in rawGroups) {
+            for (entry in rawGroup.parsedEntries) {
+                val key = entry.key
+                if (!key.isValid) continue
+                val brand = key.brand ?: continue
+                val netBucket = CatalogSearchIndex.networkBucketFor(key, dualNetworkModels)
+                val modelBucket = key.model to netBucket
+                brandsByModelBucket.getOrPut(modelBucket) { LinkedHashSet() }.add(brand)
+                brandsByModel.getOrPut(key.model) { LinkedHashSet() }.add(brand)
+
+                val sig = "$brand|${key.model}|$netBucket"
+                val currentBest = preferredDisplayBySig[sig]
+                if (currentBest == null || isBetterDisplayName(currentBest, entry.displayName)) {
+                    preferredDisplayBySig[sig] = entry.displayName
+                }
+            }
+        }
+
         data class GroupAccumulator(
             val signature: String,
             val labelsByLower: LinkedHashMap<String, String>,
-            val models: List<String>
+            val modelsBySig: LinkedHashMap<String, String>
         )
 
         val mergedBySignature = LinkedHashMap<String, GroupAccumulator>()
@@ -175,7 +207,10 @@ object GlassGroupMerger {
                 entries = rawGroup.parsedEntries,
                 queryKey = queryKey,
                 queryIsDual = queryIsDual,
-                dualNetworkModels = dualNetworkModels
+                dualNetworkModels = dualNetworkModels,
+                brandsByModelBucket = brandsByModelBucket,
+                brandsByModel = brandsByModel,
+                preferredDisplayBySig = preferredDisplayBySig
             )
 
             val signature = if (filteredModels.isEmpty()) {
@@ -189,18 +224,28 @@ object GlassGroupMerger {
             if (existing == null) {
                 val labels = LinkedHashMap<String, String>()
                 labels[labelKey] = rawGroup.label
+                val modelsMap = LinkedHashMap<String, String>(filteredModels.size)
+                for (m in filteredModels) {
+                    modelsMap[m.canonicalSignature] = m.displayName
+                }
                 mergedBySignature[signature] = GroupAccumulator(
                     signature = signature,
                     labelsByLower = labels,
-                    models = filteredModels.map { it.displayName }
+                    modelsBySig = modelsMap
                 )
             } else {
                 existing.labelsByLower.putIfAbsent(labelKey, rawGroup.label)
+                for (m in filteredModels) {
+                    val cur = existing.modelsBySig[m.canonicalSignature]
+                    if (cur != null && isBetterDisplayName(cur, m.displayName)) {
+                        existing.modelsBySig[m.canonicalSignature] = m.displayName
+                    }
+                }
             }
         }
 
         val sortedAccumulators = mergedBySignature.values.sortedWith(
-            compareByDescending<GroupAccumulator> { if (it.models.isNotEmpty()) 1 else 0 }
+            compareByDescending<GroupAccumulator> { if (it.modelsBySig.isNotEmpty()) 1 else 0 }
                 .thenByDescending { it.labelsByLower.size }
         )
 
@@ -208,9 +253,17 @@ object GlassGroupMerger {
             MergedGlassGroup(
                 id = "merged_group_${idx}_${acc.signature.hashCode()}",
                 glassLabels = acc.labelsByLower.values.toList(),
-                models = acc.models
+                models = acc.modelsBySig.values.toList()
             )
         }
+    }
+
+    private fun isBetterDisplayName(existing: String, candidate: String): Boolean {
+        val exHasBrand = ExactModelMatcher.parseKey(existing).brand != null
+        val candHasBrand = ExactModelMatcher.parseKey(candidate).brand != null
+        if (candHasBrand && !exHasBrand) return true
+        if (exHasBrand && !candHasBrand) return false
+        return candidate.length in 3 until existing.length
     }
 
     private data class CanonicalModelItem(
@@ -223,7 +276,10 @@ object GlassGroupMerger {
         entries: List<ExactModelMatcher.ParsedModel>,
         queryKey: ExactModelMatcher.ModelKey,
         queryIsDual: Boolean,
-        dualNetworkModels: Set<String>
+        dualNetworkModels: Set<String>,
+        brandsByModelBucket: Map<Pair<String, String>, Set<String>>,
+        brandsByModel: Map<String, Set<String>>,
+        preferredDisplayBySig: Map<String, String>
     ): List<CanonicalModelItem> {
         val byModelBucket = LinkedHashMap<Pair<String, String>, MutableMap<String?, CanonicalModelItem>>()
 
@@ -237,17 +293,26 @@ object GlassGroupMerger {
 
             val netBucket = CatalogSearchIndex.networkBucketFor(key, dualNetworkModels)
             val modelBucket = key.model to netBucket
+            val resolvedBrand = key.brand
+                ?: brandsByModelBucket[modelBucket]?.singleOrNull()
+                ?: brandsByModel[key.model]?.singleOrNull()
+
             val brandMap = byModelBucket.getOrPut(modelBucket) { LinkedHashMap() }
-            val sig = "${key.brand.orEmpty()}|${key.model}|$netBucket"
-            val existing = brandMap[key.brand]
+            val sig = "${resolvedBrand.orEmpty()}|${key.model}|$netBucket"
+            val preferredLabel = preferredDisplayBySig[sig] ?: entry.displayName
+            val existing = brandMap[resolvedBrand]
             if (existing == null) {
-                brandMap[key.brand] = CanonicalModelItem(
+                brandMap[resolvedBrand] = CanonicalModelItem(
                     canonicalSignature = sig,
-                    displayName = entry.displayName,
-                    key = key
+                    displayName = preferredLabel,
+                    key = if (resolvedBrand != null && key.brand == null) {
+                        key.copy(brand = resolvedBrand)
+                    } else {
+                        key
+                    }
                 )
-            } else if (entry.displayName.length in 3 until existing.displayName.length) {
-                brandMap[key.brand] = existing.copy(displayName = entry.displayName)
+            } else if (isBetterDisplayName(existing.displayName, preferredLabel)) {
+                brandMap[resolvedBrand] = existing.copy(displayName = preferredLabel)
             }
         }
 

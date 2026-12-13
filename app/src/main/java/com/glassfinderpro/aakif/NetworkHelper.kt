@@ -189,6 +189,140 @@ object NetworkHelper {
     }
 
     /**
+     * Evicts all idle keep-alive sockets from the shared OkHttp ConnectionPool.
+     * Called on network handoff (Wi-Fi <-> Mobile Data), app resume, and before retries
+     * so requests never stall on half-closed sockets after Doze/backgrounding.
+     */
+    fun evictIdleConnections() {
+        try {
+            sharedConnectionPool.evictAll()
+        } catch (_: Throwable) {
+        }
+    }
+
+    /**
+     * Default increasing retry delays (3 retries after the initial attempt).
+     */
+    val DEFAULT_RETRY_DELAYS_MS: LongArray = longArrayOf(400L, 1000L, 2000L)
+
+    fun isRetryableHttpCode(code: Int): Boolean {
+        return code == 408 || code == 429 || code == 500 || code == 502 || code == 503 || code == 504
+    }
+
+    /**
+     * Executes an OkHttp [okhttp3.Request] with up to 3 retries using increasing delays and a
+     * fresh connection on each retry (evicting pooled sockets and setting `Connection: close`).
+     * Never alters global offline status on a single failed or timed-out request.
+     */
+    fun <T> executeWithRetry(
+        client: OkHttpClient,
+        request: okhttp3.Request,
+        retryDelaysMs: LongArray = DEFAULT_RETRY_DELAYS_MS,
+        sleepFn: (Long) -> Unit = { Thread.sleep(it) },
+        onResponse: (okhttp3.Response) -> T
+    ): T {
+        var lastError: Throwable? = null
+        val totalAttempts = 1 + retryDelaysMs.size
+        for (attempt in 0 until totalAttempts) {
+            val isRetry = attempt > 0
+            val attemptClient = if (isRetry) {
+                evictIdleConnections()
+                client.newBuilder()
+                    .connectionPool(ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
+                    .build()
+            } else {
+                client
+            }
+            val attemptRequest = if (isRetry) {
+                request.newBuilder()
+                    .header("Connection", "close")
+                    .build()
+            } else {
+                request
+            }
+
+            try {
+                attemptClient.newCall(attemptRequest).execute().use { response ->
+                    if (isRetryableHttpCode(response.code) && attempt < totalAttempts - 1) {
+                        lastError = java.io.IOException("Unexpected HTTP code: ${response.code}")
+                    } else {
+                        return onResponse(response)
+                    }
+                }
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                lastError = t
+                if (attempt >= totalAttempts - 1) {
+                    throw t
+                }
+            }
+
+            if (attempt < retryDelaysMs.size) {
+                try {
+                    sleepFn(retryDelaysMs[attempt])
+                } catch (ie: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw lastError ?: ie
+                }
+            }
+        }
+        throw lastError ?: java.io.IOException("Network request failed after $totalAttempts attempts")
+    }
+
+    /**
+     * Coroutine-friendly variant of [executeWithRetry] using non-blocking [kotlinx.coroutines.delay].
+     */
+    suspend fun <T> executeWithRetrySuspend(
+        client: OkHttpClient,
+        request: okhttp3.Request,
+        retryDelaysMs: LongArray = DEFAULT_RETRY_DELAYS_MS,
+        delayFn: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) },
+        onResponse: (okhttp3.Response) -> T
+    ): T {
+        var lastError: Throwable? = null
+        val totalAttempts = 1 + retryDelaysMs.size
+        for (attempt in 0 until totalAttempts) {
+            val isRetry = attempt > 0
+            val attemptClient = if (isRetry) {
+                evictIdleConnections()
+                client.newBuilder()
+                    .connectionPool(ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
+                    .build()
+            } else {
+                client
+            }
+            val attemptRequest = if (isRetry) {
+                request.newBuilder()
+                    .header("Connection", "close")
+                    .build()
+            } else {
+                request
+            }
+
+            try {
+                attemptClient.newCall(attemptRequest).execute().use { response ->
+                    if (isRetryableHttpCode(response.code) && attempt < totalAttempts - 1) {
+                        lastError = java.io.IOException("Unexpected HTTP code: ${response.code}")
+                    } else {
+                        return onResponse(response)
+                    }
+                }
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                lastError = t
+                if (attempt >= totalAttempts - 1) {
+                    throw t
+                }
+            }
+
+            if (attempt < retryDelaysMs.size) {
+                delayFn(retryDelaysMs[attempt])
+            }
+        }
+        throw lastError ?: java.io.IOException("Network request failed after $totalAttempts attempts")
+    }
+
+    /**
      * Determines whether an error is caused by a network timeout, carrier IP block,
      * DNS failure, or connection reset that requires an Airplane Mode toggle to refresh IP.
      */

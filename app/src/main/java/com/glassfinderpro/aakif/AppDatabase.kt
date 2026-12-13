@@ -8,14 +8,23 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [RecentSearch::class, DeviceSpecEntity::class, GsmArenaModelCardEntity::class],
-    version = 8,
+    entities = [
+        RecentSearch::class,
+        DeviceSpecEntity::class,
+        GsmArenaModelCardEntity::class,
+        MeiboProductEntity::class,
+        MeiboCategoryEntity::class,
+        NeMinuteCatalogEntity::class,
+        CatalogSyncMetaEntity::class
+    ],
+    version = 9,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun searchDao(): SearchDao
     abstract fun deviceSpecDao(): DeviceSpecDao
     abstract fun gsmArenaModelCardDao(): GsmArenaModelCardDao
+    abstract fun catalogDao(): CatalogDao
 
     companion object {
         @Volatile
@@ -169,6 +178,67 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `meibo_catalog_products` (
+                        `id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `goodsNo` TEXT NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `categoryId` TEXT NOT NULL,
+                        `categoryTitle` TEXT NOT NULL,
+                        `imageUrl` TEXT NOT NULL,
+                        `mobilesJson` TEXT NOT NULL,
+                        `stock` INTEGER NOT NULL,
+                        `price` REAL NOT NULL,
+                        `sortOrder` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `meibo_catalog_categories` (
+                        `id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `parentTitle` TEXT,
+                        `sortOrder` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `neminute_catalog_items` (
+                        `itemKey` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `type` TEXT NOT NULL,
+                        `imageUrl` TEXT NOT NULL,
+                        `compatibleDevicesJson` TEXT NOT NULL,
+                        `deviceGroupsJson` TEXT NOT NULL,
+                        `sortOrder` INTEGER NOT NULL,
+                        PRIMARY KEY(`itemKey`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `catalog_sync_meta` (
+                        `sourceKey` TEXT NOT NULL,
+                        `etag` TEXT,
+                        `lastModified` TEXT,
+                        `lastCheckedAtMs` INTEGER NOT NULL,
+                        `lastUpdatedAtMs` INTEGER NOT NULL,
+                        `itemCount` INTEGER NOT NULL,
+                        PRIMARY KEY(`sourceKey`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -183,7 +253,8 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_4_6,
                         MIGRATION_5_6,
                         MIGRATION_6_7,
-                        MIGRATION_7_8
+                        MIGRATION_7_8,
+                        MIGRATION_8_9
                     )
                     // Note: in Room 2.7.0, fallbackToDestructiveMigration(dropAllTables = true)
                     // covers BOTH upgrades and downgrades; calling fallbackToDestructiveMigrationOnDowngrade

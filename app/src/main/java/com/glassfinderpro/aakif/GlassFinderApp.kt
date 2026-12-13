@@ -17,6 +17,7 @@ class GlassFinderApp : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        NetworkMonitor.start(applicationContext)
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
 
@@ -39,6 +40,7 @@ class GlassFinderApp : Application(), ImageLoaderFactory {
                 if (count == 0 && !activity.isChangingConfigurations) {
                     AppUpdateManager.setAppInForeground(false)
                     AppUpdateManager.onAppMovedToBackground(applicationContext)
+                    BackgroundSyncScheduler.enqueueOnAppBackground(applicationContext)
                 }
             }
 
@@ -47,7 +49,7 @@ class GlassFinderApp : Application(), ImageLoaderFactory {
             override fun onActivityDestroyed(activity: Activity) = Unit
         })
 
-        // Schedule 6-hour periodic and startup WorkManager self-update checks off the main thread.
+        // Schedule 6-hour periodic WorkManager self-update checks off the main thread.
         AppUpdateManager.initializeUpdaterInBackground(applicationContext)
     }
 

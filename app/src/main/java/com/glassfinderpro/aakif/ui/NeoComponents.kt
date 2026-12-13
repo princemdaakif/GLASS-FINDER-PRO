@@ -42,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -852,6 +853,8 @@ fun NeoTextField(
     }
 }
 
+val LocalStatusBarConsumedByBanner = compositionLocalOf { false }
+
 @Composable
 fun NeoTopHeader(
     title: String,
@@ -862,6 +865,7 @@ fun NeoTopHeader(
     modifier: Modifier = Modifier
 ) {
     val colors = NeoTheme.colors
+    val statusBarConsumed = LocalStatusBarConsumedByBanner.current
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -870,7 +874,7 @@ fun NeoTopHeader(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
+                .then(if (!statusBarConsumed) Modifier.statusBarsPadding() else Modifier)
                 .padding(horizontal = NeoDimens.ScreenPadding, vertical = 10.dp)
         ) {
             if (onBackClick != null) {

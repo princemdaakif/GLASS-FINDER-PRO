@@ -189,7 +189,17 @@ class WeilitelRepository {
         if (!forceRefresh) {
             categoryCache?.let { if (it.isNotEmpty()) return it }
         }
+        return when (val result = fetchCategoriesConditional(etag = null, lastModified = null, context = context)) {
+            is ConditionalCatalogResult.Updated -> result.items
+            is ConditionalCatalogResult.NotModified -> categoryCache.orEmpty()
+        }
+    }
 
+    fun fetchCategoriesConditional(
+        etag: String?,
+        lastModified: String?,
+        context: Context? = null
+    ): ConditionalCatalogResult<CategoryItem> {
         val procin = JSONObject().apply {
             put("site_id", 9159)
         }
@@ -200,7 +210,7 @@ class WeilitelRepository {
             .add("Procout", "{\"code\":0,\"msg\":\"\"}")
             .build()
 
-        val request = Request.Builder()
+        val reqBuilder = Request.Builder()
             .url(apiUrl)
             .addHeader("User-Agent", "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Mobile Safari/537.36")
             .addHeader("Origin", "https://weilitel.meiboesd.com")
@@ -208,9 +218,18 @@ class WeilitelRepository {
             .addHeader("Accept", "*/*")
             .addHeader("Authorization", WeilitelAuth.authHeaderValue)
             .post(requestBody)
-            .build()
+        if (!etag.isNullOrBlank()) reqBuilder.addHeader("If-None-Match", etag)
+        if (!lastModified.isNullOrBlank()) reqBuilder.addHeader("If-Modified-Since", lastModified)
 
-        NetworkHelper.sharedClient(context).newCall(request).execute().use { response ->
+        return NetworkHelper.executeWithRetry(
+            client = NetworkHelper.sharedClient(context),
+            request = reqBuilder.build()
+        ) { response ->
+            val respEtag = response.header("ETag") ?: etag
+            val respLastMod = response.header("Last-Modified") ?: lastModified
+            if (response.code == 304) {
+                return@executeWithRetry ConditionalCatalogResult.NotModified(respEtag, respLastMod)
+            }
             if (!response.isSuccessful) {
                 throw IOException("Unexpected HTTP code: ${response.code}")
             }
@@ -219,54 +238,114 @@ class WeilitelRepository {
             val parsedCategories = mutableListOf<CategoryItem>()
             val jsonResponse = JSONObject(responseBody)
             val objArray = jsonResponse.optJSONArray("Obj")
-            if (objArray != null) {
-                for (i in 0 until objArray.length()) {
-                    val catObj = objArray.optJSONObject(i) ?: continue
-                    val id = catObj.optString("id", "")
-                    val title = catObj.optString("title", "")
+                ?: throw IOException("Invalid Meibo categories payload")
+            for (i in 0 until objArray.length()) {
+                val catObj = objArray.optJSONObject(i) ?: continue
+                val id = catObj.optString("id", "")
+                val title = catObj.optString("title", "")
 
-                    if (id.isNotEmpty() && title.isNotEmpty()) {
-                        parsedCategories.add(CategoryItem(id, title))
-                    }
+                if (id.isNotEmpty() && title.isNotEmpty()) {
+                    parsedCategories.add(CategoryItem(id, title))
+                }
 
-                    val childrenStr = catObj.optString("children", "")
-                    if (childrenStr.isNotEmpty() && childrenStr != "null") {
-                        try {
-                            val childrenArray = JSONArray(childrenStr)
-                            for (j in 0 until childrenArray.length()) {
-                                val childObj = childrenArray.optJSONObject(j) ?: continue
-                                val childId = childObj.optString("id", "")
-                                val childTitle = childObj.optString("title", "")
-                                val parentTitle = catObj.optString("title", "")
-                                if (childId.isNotEmpty() && childTitle.isNotEmpty()) {
-                                    parsedCategories.add(CategoryItem(childId, childTitle, parentTitle))
-                                }
+                val childrenStr = catObj.optString("children", "")
+                if (childrenStr.isNotEmpty() && childrenStr != "null") {
+                    try {
+                        val childrenArray = JSONArray(childrenStr)
+                        for (j in 0 until childrenArray.length()) {
+                            val childObj = childrenArray.optJSONObject(j) ?: continue
+                            val childId = childObj.optString("id", "")
+                            val childTitle = childObj.optString("title", "")
+                            val parentTitle = catObj.optString("title", "")
+                            if (childId.isNotEmpty() && childTitle.isNotEmpty()) {
+                                parsedCategories.add(CategoryItem(childId, childTitle, parentTitle))
                             }
-                        } catch (e: Exception) {
-                            Log.e("Weilitel", "Error parsing children", e)
                         }
+                    } catch (e: Exception) {
+                        Log.e("Weilitel", "Error parsing children", e)
                     }
                 }
             }
-            if (parsedCategories.isNotEmpty()) {
-                categoryCache = parsedCategories
+            if (parsedCategories.isEmpty()) {
+                throw IOException("Empty Meibo categories response")
             }
-            return parsedCategories
+            categoryCache = parsedCategories
+            ConditionalCatalogResult.Updated(
+                items = parsedCategories,
+                etag = respEtag,
+                lastModified = respLastMod
+            )
         }
     }
 
-    fun fetchProducts(
+    /**
+     * Fetches the COMPLETE Meibo catalog across all pages using conditional ETag / Last-Modified
+     * headers on page 1 and 3-retry fresh-connection execution on every page.
+     * Throws on incomplete or empty data so existing Room rows are never overwritten with partial data.
+     */
+    fun fetchFullCatalogConditional(
+        etag: String?,
+        lastModified: String?,
+        context: Context? = null
+    ): ConditionalCatalogResult<ProductItem> {
+        val all = ArrayList<ProductItem>(1024)
+        val seenIds = HashSet<String>(1024)
+        var capturedEtag: String? = etag
+        var capturedLastMod: String? = lastModified
+        var pageIndex = 1
+
+        while (pageIndex <= 10) {
+            val pageResult = fetchProductsPageConditional(
+                categoryId = "",
+                keyword = "",
+                pageIndex = pageIndex,
+                etag = if (pageIndex == 1) etag else null,
+                lastModified = if (pageIndex == 1) lastModified else null,
+                context = context
+            )
+            when (pageResult) {
+                is ConditionalCatalogResult.NotModified -> {
+                    return ConditionalCatalogResult.NotModified(
+                        etag = pageResult.etag ?: etag,
+                        lastModified = pageResult.lastModified ?: lastModified
+                    )
+                }
+                is ConditionalCatalogResult.Updated -> {
+                    if (pageIndex == 1) {
+                        capturedEtag = pageResult.etag
+                        capturedLastMod = pageResult.lastModified
+                    }
+                    val page = pageResult.items
+                    if (page.isEmpty()) break
+                    for (item in page) {
+                        if (seenIds.add(item.id)) {
+                            all.add(item)
+                        }
+                    }
+                    if (page.size < 2000) break
+                    pageIndex++
+                }
+            }
+        }
+
+        if (all.isEmpty()) {
+            throw IOException("Incomplete or empty Meibo full catalog download")
+        }
+        return ConditionalCatalogResult.Updated(
+            items = all,
+            etag = capturedEtag,
+            lastModified = capturedLastMod
+        )
+    }
+
+    private fun fetchProductsPageConditional(
         categoryId: String,
         keyword: String,
         pageIndex: Int,
-        context: Context? = null,
-        bypassCache: Boolean = false
-    ): List<ProductItem> {
-        val cacheKey = "$categoryId|${keyword.trim().lowercase(Locale.ROOT)}"
-        if (!bypassCache) {
-            productCache.get(cacheKey)?.let { return it }
-        }
-
+        etag: String?,
+        lastModified: String?,
+        context: Context?
+    ): ConditionalCatalogResult<ProductItem> {
         val procin = JSONObject().apply {
             put("category_id", categoryId)
             put("keyword", keyword)
@@ -282,7 +361,7 @@ class WeilitelRepository {
             .add("Procout", "{\"code\":0,\"msg\":\"\"}")
             .build()
 
-        val request = Request.Builder()
+        val reqBuilder = Request.Builder()
             .url(apiUrl)
             .addHeader("User-Agent", "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Mobile Safari/537.36")
             .addHeader("Origin", "https://weilitel.meiboesd.com")
@@ -290,65 +369,109 @@ class WeilitelRepository {
             .addHeader("Accept", "*/*")
             .addHeader("Authorization", WeilitelAuth.authHeaderValue)
             .post(requestBody)
-            .build()
+        if (!etag.isNullOrBlank()) reqBuilder.addHeader("If-None-Match", etag)
+        if (!lastModified.isNullOrBlank()) reqBuilder.addHeader("If-Modified-Since", lastModified)
 
-        NetworkHelper.sharedClient(context).newCall(request).execute().use { response ->
+        return NetworkHelper.executeWithRetry(
+            client = NetworkHelper.sharedClient(context),
+            request = reqBuilder.build()
+        ) { response ->
+            val respEtag = response.header("ETag") ?: etag
+            val respLastMod = response.header("Last-Modified") ?: lastModified
+            if (response.code == 304) {
+                return@executeWithRetry ConditionalCatalogResult.NotModified(respEtag, respLastMod)
+            }
             if (!response.isSuccessful) {
                 throw IOException("Unexpected HTTP code: ${response.code}")
             }
             val responseBody = response.body?.string() ?: throw IOException("Empty response body")
+            val parsedProducts = parseProductsPayload(responseBody)
+            ConditionalCatalogResult.Updated(
+                items = parsedProducts,
+                etag = respEtag,
+                lastModified = respLastMod
+            )
+        }
+    }
 
-            val parsedProducts = mutableListOf<ProductItem>()
-            val jsonResponse = JSONObject(responseBody)
-            val objArray = jsonResponse.optJSONArray("Obj")
-            if (objArray != null) {
-                for (i in 0 until objArray.length()) {
-                    val prodObj = objArray.optJSONObject(i) ?: continue
-                    val id = prodObj.optString("id", "")
-                    val title = prodObj.optString("title", "")
-                    val goodsNo = prodObj.optString("goodsNo", "")
-                    val zhaiyao = prodObj.optString("zhaiyao", "")
-                    val catId = prodObj.optString("category_id", "")
-                    val categoryTitle = prodObj.optString("category_title", "")
-                    val imgUrl = prodObj.optString("imgUrl", "")
-                    val stockQuantity = prodObj.optInt("stockQuantity", 0)
-                    val sellPrice = prodObj.optDouble("sellPrice", 0.0)
+    private fun parseProductsPayload(responseBody: String): List<ProductItem> {
+        val parsedProducts = mutableListOf<ProductItem>()
+        val jsonResponse = JSONObject(responseBody)
+        val objArray = jsonResponse.optJSONArray("Obj")
+            ?: throw IOException("Invalid Meibo products JSON payload")
+        for (i in 0 until objArray.length()) {
+            val prodObj = objArray.optJSONObject(i) ?: continue
+            val id = prodObj.optString("id", "")
+            val title = prodObj.optString("title", "")
+            val goodsNo = prodObj.optString("goodsNo", "")
+            val zhaiyao = prodObj.optString("zhaiyao", "")
+            val catId = prodObj.optString("category_id", "")
+            val categoryTitle = prodObj.optString("category_title", "")
+            val imgUrl = prodObj.optString("imgUrl", "")
+            val stockQuantity = prodObj.optInt("stockQuantity", 0)
+            val sellPrice = prodObj.optDouble("sellPrice", 0.0)
 
-                    val mobileModelList = mutableListOf<String>()
-                    val mobilesStr = prodObj.optString("mobiles", "")
-                    if (mobilesStr.isNotEmpty() && mobilesStr != "null") {
-                        try {
-                            val mobilesArray = JSONArray(mobilesStr)
-                            for (j in 0 until mobilesArray.length()) {
-                                val mobObj = mobilesArray.optJSONObject(j) ?: continue
-                                val mobileName = mobObj.optString("mobile_name", "")
-                                if (mobileName.isNotEmpty()) {
-                                    mobileModelList.add(mobileName)
-                                }
-                            }
-                        } catch (e: Exception) {
-                            Log.e("Weilitel", "Error parsing mobiles", e)
+            val mobileModelList = mutableListOf<String>()
+            val mobilesStr = prodObj.optString("mobiles", "")
+            if (mobilesStr.isNotEmpty() && mobilesStr != "null") {
+                try {
+                    val mobilesArray = JSONArray(mobilesStr)
+                    for (j in 0 until mobilesArray.length()) {
+                        val mobObj = mobilesArray.optJSONObject(j) ?: continue
+                        val mobileName = mobObj.optString("mobile_name", "")
+                        if (mobileName.isNotEmpty()) {
+                            mobileModelList.add(mobileName)
                         }
                     }
-
-                    parsedProducts.add(
-                        ProductItem(
-                            id = id,
-                            title = title,
-                            goodsNo = goodsNo,
-                            description = zhaiyao,
-                            categoryId = catId,
-                            categoryTitle = categoryTitle,
-                            imageUrl = imgUrl,
-                            mobiles = mobileModelList,
-                            stock = stockQuantity,
-                            price = sellPrice
-                        )
-                    )
+                } catch (e: Exception) {
+                    Log.e("Weilitel", "Error parsing mobiles", e)
                 }
             }
-            productCache.put(cacheKey, parsedProducts)
-            return parsedProducts
+
+            parsedProducts.add(
+                ProductItem(
+                    id = id,
+                    title = title,
+                    goodsNo = goodsNo,
+                    description = zhaiyao,
+                    categoryId = catId,
+                    categoryTitle = categoryTitle,
+                    imageUrl = imgUrl,
+                    mobiles = mobileModelList,
+                    stock = stockQuantity,
+                    price = sellPrice
+                )
+            )
+        }
+        return parsedProducts
+    }
+
+    fun fetchProducts(
+        categoryId: String,
+        keyword: String,
+        pageIndex: Int,
+        context: Context? = null,
+        bypassCache: Boolean = false
+    ): List<ProductItem> {
+        val cacheKey = "$categoryId|${keyword.trim().lowercase(Locale.ROOT)}"
+        if (!bypassCache) {
+            productCache.get(cacheKey)?.let { return it }
+        }
+        return when (
+            val result = fetchProductsPageConditional(
+                categoryId = categoryId,
+                keyword = keyword,
+                pageIndex = pageIndex,
+                etag = null,
+                lastModified = null,
+                context = context
+            )
+        ) {
+            is ConditionalCatalogResult.Updated -> {
+                productCache.put(cacheKey, result.items)
+                result.items
+            }
+            is ConditionalCatalogResult.NotModified -> productCache.get(cacheKey).orEmpty()
         }
     }
 

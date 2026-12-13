@@ -35,110 +35,153 @@ class NEMinuteScraper(private val appContext: Context? = null) {
                 return it
             }
         }
+        return when (
+            val result = fetchCatalogConditional(
+                keyword = keyword,
+                etag = null,
+                lastModified = null,
+                requireNonEmpty = false
+            )
+        ) {
+            is ConditionalCatalogResult.Updated -> {
+                cache.put(cacheKey, result.items)
+                result.items
+            }
+            is ConditionalCatalogResult.NotModified -> cache.get(cacheKey).orEmpty()
+        }
+    }
 
+    /**
+     * Fetches the COMPLETE NE-Minute catalog using ETag (`If-None-Match`) and `Last-Modified`
+     * (`If-Modified-Since`) conditional headers, with 3 retries using increasing delays and fresh
+     * connections. Rejects empty/invalid HTML so existing saved Room data is never overwritten.
+     */
+    fun fetchFullCatalogConditional(
+        etag: String?,
+        lastModified: String?
+    ): ConditionalCatalogResult<NEMinuteItem> {
+        return fetchCatalogConditional(
+            keyword = "",
+            etag = etag,
+            lastModified = lastModified,
+            requireNonEmpty = true
+        )
+    }
+
+    private fun fetchCatalogConditional(
+        keyword: String,
+        etag: String?,
+        lastModified: String?,
+        requireNonEmpty: Boolean
+    ): ConditionalCatalogResult<NEMinuteItem> {
         val encodedKeyword = URLEncoder.encode(keyword, "UTF-8")
         val url = "https://www.princeshop.cn/search?keyword=$encodedKeyword&article_id=&type=model"
 
         Log.d("NEMinuteScraper", "Fetching URL: $url")
-        val request = Request.Builder()
+        val reqBuilder = Request.Builder()
             .url(url)
             .addHeader("User-Agent", "Mozilla/5.0 (Linux; Android 13; SM-T837A) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Safari/537.36")
             .addHeader("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
             .addHeader("Accept-Language", "en-IN,en-US;q=0.9,en;q=0.8")
             .addHeader("Cookie", "lang=zh-cn")
-            .build()
+        if (!etag.isNullOrBlank()) reqBuilder.addHeader("If-None-Match", etag)
+        if (!lastModified.isNullOrBlank()) reqBuilder.addHeader("If-Modified-Since", lastModified)
 
-        var lastException: Exception? = null
-        for (attempt in 1..3) {
-            try {
-                return executeScrape(request, cacheKey)
-            } catch (e: Exception) {
-                lastException = e
-                Log.w("NEMinuteScraper", "Attempt $attempt failed: ${e.message}")
-                if (attempt < 3) {
-                    try { Thread.sleep(300L * attempt) } catch (_: Exception) {}
-                }
+        return NetworkHelper.executeWithRetry(
+            client = NetworkHelper.sharedClient(appContext),
+            request = reqBuilder.build()
+        ) { response ->
+            val respEtag = response.header("ETag") ?: etag
+            val respLastMod = response.header("Last-Modified") ?: lastModified
+            if (response.code == 304) {
+                return@executeWithRetry ConditionalCatalogResult.NotModified(respEtag, respLastMod)
             }
-        }
-        throw lastException ?: IOException("Failed to connect to NE-Minute server")
-    }
-
-    private fun executeScrape(request: Request, cacheKey: String): List<NEMinuteItem> {
-        NetworkHelper.sharedClient(appContext).newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 throw IOException("Unexpected HTTP code: ${response.code}")
             }
-            val html = response.body?.string() ?: ""
-            if (html.isEmpty()) {
-                return emptyList()
+            val html = response.body?.string().orEmpty()
+            if (html.isBlank()) {
+                if (requireNonEmpty) throw IOException("Empty NE-Minute HTML response")
+                return@executeWithRetry ConditionalCatalogResult.Updated(emptyList(), respEtag, respLastMod)
             }
 
-            val document = Jsoup.parse(html)
-            val productBlocks = document.select("div.Jieguo_list")
-            Log.d("NEMinuteScraper", "Found ${productBlocks.size} product blocks")
-
-            val results = mutableListOf<NEMinuteItem>()
-
-            for (block in productBlocks) {
-                val leftDiv = block.selectFirst("div.Jieguo_list_left")
-                val img = leftDiv?.selectFirst("img")
-                var imageUrl = img?.attr("src") ?: ""
-                if (imageUrl.isNotEmpty() && !imageUrl.startsWith("http")) {
-                    imageUrl = "https://www.princeshop.cn" + if (imageUrl.startsWith("/")) imageUrl else "/$imageUrl"
-                }
-
-                val rightTopDiv = block.selectFirst("div.Jieguo_list_right_top")
-                val h2 = rightTopDiv?.selectFirst("h2")
-                val title = h2?.text()?.trim() ?: ""
-
-                val p = rightTopDiv?.selectFirst("p")
-                val type = p?.text()?.trim() ?: ""
-
-                val compatibleDevices = mutableListOf<String>()
-                val deviceGroups = mutableListOf<DeviceGroup>()
-                var currentGroupName = "General"
-                var currentGroupDevices = mutableListOf<String>()
-
-                val liElements = block.select("ul li")
-                for (li in liElements) {
-                    val liText = li.text().trim()
-                    if (liText.isEmpty()) continue
-
-                    val lowerText = liText.lowercase(Locale.ROOT)
-                    if (lowerText.contains("special glue")) {
-                        continue
-                    }
-                    if (lowerText.contains("model code")) {
-                        if (currentGroupDevices.isNotEmpty()) {
-                            deviceGroups.add(DeviceGroup(currentGroupName, currentGroupDevices))
-                            currentGroupDevices = mutableListOf()
-                        }
-                        currentGroupName = liText
-                        continue
-                    }
-
-                    compatibleDevices.add(liText)
-                    currentGroupDevices.add(liText)
-                }
-                if (currentGroupDevices.isNotEmpty()) {
-                    deviceGroups.add(DeviceGroup(currentGroupName, currentGroupDevices))
-                }
-
-                if (title.isNotEmpty()) {
-                    results.add(
-                        NEMinuteItem(
-                            title = title,
-                            type = type,
-                            imageUrl = imageUrl,
-                            compatibleDevices = compatibleDevices,
-                            deviceGroups = deviceGroups
-                        )
-                    )
-                }
+            val parsed = parseHtml(html)
+            if (requireNonEmpty && parsed.isEmpty()) {
+                throw IOException("Incomplete or unparseable NE-Minute catalog HTML")
             }
-            cache.put(cacheKey, results)
-            return results
+            ConditionalCatalogResult.Updated(
+                items = parsed,
+                etag = respEtag,
+                lastModified = respLastMod
+            )
         }
+    }
+
+    internal fun parseHtml(html: String): List<NEMinuteItem> {
+        val document = Jsoup.parse(html)
+        val productBlocks = document.select("div.Jieguo_list")
+        Log.d("NEMinuteScraper", "Found ${productBlocks.size} product blocks")
+
+        val results = mutableListOf<NEMinuteItem>()
+
+        for (block in productBlocks) {
+            val leftDiv = block.selectFirst("div.Jieguo_list_left")
+            val img = leftDiv?.selectFirst("img")
+            var imageUrl = img?.attr("src") ?: ""
+            if (imageUrl.isNotEmpty() && !imageUrl.startsWith("http")) {
+                imageUrl = "https://www.princeshop.cn" + if (imageUrl.startsWith("/")) imageUrl else "/$imageUrl"
+            }
+
+            val rightTopDiv = block.selectFirst("div.Jieguo_list_right_top")
+            val h2 = rightTopDiv?.selectFirst("h2")
+            val title = h2?.text()?.trim() ?: ""
+
+            val p = rightTopDiv?.selectFirst("p")
+            val type = p?.text()?.trim() ?: ""
+
+            val compatibleDevices = mutableListOf<String>()
+            val deviceGroups = mutableListOf<DeviceGroup>()
+            var currentGroupName = "General"
+            var currentGroupDevices = mutableListOf<String>()
+
+            val liElements = block.select("ul li")
+            for (li in liElements) {
+                val liText = li.text().trim()
+                if (liText.isEmpty()) continue
+
+                val lowerText = liText.lowercase(Locale.ROOT)
+                if (lowerText.contains("special glue")) {
+                    continue
+                }
+                if (lowerText.contains("model code")) {
+                    if (currentGroupDevices.isNotEmpty()) {
+                        deviceGroups.add(DeviceGroup(currentGroupName, currentGroupDevices))
+                        currentGroupDevices = mutableListOf()
+                    }
+                    currentGroupName = liText
+                    continue
+                }
+
+                compatibleDevices.add(liText)
+                currentGroupDevices.add(liText)
+            }
+            if (currentGroupDevices.isNotEmpty()) {
+                deviceGroups.add(DeviceGroup(currentGroupName, currentGroupDevices))
+            }
+
+            if (title.isNotEmpty()) {
+                results.add(
+                    NEMinuteItem(
+                        title = title,
+                        type = type,
+                        imageUrl = imageUrl,
+                        compatibleDevices = compatibleDevices,
+                        deviceGroups = deviceGroups
+                    )
+                )
+            }
+        }
+        return results
     }
 
     /**

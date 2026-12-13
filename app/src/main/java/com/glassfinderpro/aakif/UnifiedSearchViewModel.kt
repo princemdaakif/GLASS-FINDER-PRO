@@ -177,15 +177,69 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
             }
         }
 
-        // Load permanent local catalogs first (< 50ms), then refresh BOTH APIs in parallel in background
+        // Load permanent Room catalogs first (< 50ms); download ONLY on first launch when Room is empty.
+        // Ongoing catalog updates run in BackgroundSyncWorker when the app goes to the background,
+        // or when the user explicitly taps manual Refresh.
         catalogRefreshJob = viewModelScope.launch(Dispatchers.IO + safeHandler) {
             NetworkHelper.initDiskCache(appContext)
             try {
                 gsmArenaRepository.purgeLegacyOfflineSeedsOnce()
             } catch (_: Throwable) {
             }
-            catalogIndexRepository.ensureLocalIndexLoaded()
-            catalogIndexRepository.refreshBothCatalogsInParallel(force = false)
+            catalogIndexRepository.downloadInitialCatalogsIfEmpty()
+        }
+    }
+
+    /**
+     * Called on every ON_RESUME or when validated internet returns.
+     * Never starts heavy catalog or app-update downloads while the user is actively using the app;
+     * ONLY completes a missing first-launch catalog download (if Room is still empty) and retries
+     * photo/specs for the currently displayed model if they failed while offline.
+     */
+    fun onNetworkRestoredOrResumed(isOnline: Boolean) {
+        if (!isOnline) return
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
+            if (catalogIndexRepository.getCurrentIndex().isEmpty) {
+                catalogIndexRepository.downloadInitialCatalogsIfEmpty()
+            }
+        }
+        val state = _uiState.value
+        val activeQ = state.activeQuery.trim()
+        if (state.hasSearched && activeQ.isNotEmpty()) {
+            val card = state.gsmArenaCardState
+            val missingPhotoAndSpecs = card.photoUri.isNullOrBlank() &&
+                card.specs == null &&
+                state.activeDeviceSpec == null &&
+                !card.isLoading
+            if (missingPhotoAndSpecs) {
+                val resolvedBrandHint = inferResolvedBrandHint(
+                    activeQ,
+                    CatalogSearchOutcome(
+                        query = activeQ,
+                        matchedModels = emptyList(),
+                        meiboProducts = state.meiboProducts,
+                        neMinuteItems = state.neMinuteItems,
+                        fromMeiboCount = state.meiboProducts.size,
+                        fromNeMinuteCount = state.neMinuteItems.size,
+                        latencyMs = 1L,
+                        hasCatalogData = !catalogIndexRepository.getCurrentIndex().isEmpty
+                    )
+                )
+                launchDeviceSpecLookup(
+                    query = activeQ,
+                    preferredDetailUrl = null,
+                    bypassCache = false,
+                    resolvedBrandHint = resolvedBrandHint
+                )
+                launchGsmArenaCardLookup(
+                    activeQuery = activeQ,
+                    fetchQuery = if (resolvedBrandHint != null && GsmArenaRepository.extractBrandFromModel(activeQ).isBlank()) {
+                        "$resolvedBrandHint $activeQ"
+                    } else {
+                        activeQ
+                    }
+                )
+            }
         }
     }
 
@@ -605,13 +659,6 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                     q
                 }
             )
-
-            // Trigger quiet stale-while-revalidate parallel refresh in background if index was warm
-            if (!bypassCache && outcome.hasCatalogData) {
-                viewModelScope.launch(Dispatchers.IO + safeHandler) {
-                    catalogIndexRepository.refreshBothCatalogsInParallel(force = false)
-                }
-            }
         }
     }
 
