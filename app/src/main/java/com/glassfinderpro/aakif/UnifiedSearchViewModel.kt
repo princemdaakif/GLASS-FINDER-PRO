@@ -31,6 +31,7 @@ enum class CatalogApiTab(val label: String) {
 data class UnifiedSearchUiState(
     val activeQuery: String = "",
     val hasSearched: Boolean = false,
+    val isLatestLaunchSearch: Boolean = false,
     // Top Basic Device Spec Overview
     val activeDeviceSpec: DeviceSpecEntity? = null,
     // Direct GSMArena Top Model Card (loaded in background AFTER match list appears)
@@ -88,7 +89,12 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
     private val neMinuteScraper by lazy { NEMinuteScraper(appContext) }
     private val gsmArenaRepository by lazy { GsmArenaRepository.getInstance(appContext) }
     private val gsmArenaModelCardRepository by lazy { GsmArenaModelCardRepository.getInstance(appContext) }
+    private val latestLaunchesRepository by lazy { LatestLaunchesRepository.getInstance(appContext) }
     private val searchDao by lazy { AppDatabase.getDatabase(appContext).searchDao() }
+
+    /** Saved top 5 newest phones launched in India (loaded instantaneously from device storage). */
+    val latestLaunchesSnapshot: StateFlow<LatestLaunchesSnapshot>
+        get() = latestLaunchesRepository.snapshot
 
     /** Combined in-memory model catalog for Voice Search hypothesis resolution. */
     val indexedModels = CopyOnWriteArraySet<String>()
@@ -511,7 +517,8 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         preferredGsmArenaUrl: String? = null,
         preferenceOverride: AiModelPreference? = null,
         saveHistory: Boolean = true,
-        initialDeviceSpec: DeviceSpecEntity? = null
+        initialDeviceSpec: DeviceSpecEntity? = null,
+        fromLatestLaunches: Boolean = false
     ) {
         val q = query.trim()
         dismissAutocomplete()
@@ -560,11 +567,14 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         // compute O(1) match list immediately on Dispatchers.Default and defer GSMArena until after!
         val preloadedIndex = catalogIndexRepository.getCurrentIndex()
         val hasWarmIndex = !preloadedIndex.isEmpty && !bypassCache
+        val isLatestLaunchQuery = fromLatestLaunches ||
+            latestLaunchesRepository.snapshot.value.phones.any { it.modelName.equals(q, ignoreCase = true) }
 
         _uiState.update {
             it.copy(
                 activeQuery = q,
                 hasSearched = true,
+                isLatestLaunchSearch = isLatestLaunchQuery,
                 activeDeviceSpec = immediateTopSpec,
                 gsmArenaCardState = immediateModelCard,
                 aiModelPreference = pref,

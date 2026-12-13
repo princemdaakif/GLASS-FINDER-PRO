@@ -338,13 +338,15 @@ fun NeoDashedChip(
 }
 
 /**
- * Clean Material 3 Ready Card with optional Pinned Glasses recall and Quick-Try prompts.
+ * Clean Material 3 Ready Card with optional Pinned Glasses recall and live "Latest launches" (top 5).
+ * Never shows hardcoded model names; hides the Latest launches section if no saved list exists.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun NeoHomeReadyCard(
     readyStickerText: String = "",
     onQuickTryClick: (String) -> Unit,
+    latestLaunches: List<com.glassfinderpro.aakif.LatestLaunchPhone> = emptyList(),
     pinnedItems: List<PinnedGlassItem> = emptyList(),
     onPinnedClick: (PinnedGlassItem) -> Unit = {},
     onCopyPinnedClick: (PinnedGlassItem) -> Unit = {},
@@ -352,16 +354,7 @@ fun NeoHomeReadyCard(
     modifier: Modifier = Modifier
 ) {
     val colors = NeoTheme.colors
-    val quickTryModels = remember {
-        listOf(
-            "Samsung A54",
-            "Vivo T5",
-            "Redmi Note 13 Pro",
-            "iPhone 15",
-            "Nothing Phone 2a",
-            "OnePlus 12R"
-        )
-    }
+    val visibleLaunches = remember(latestLaunches) { latestLaunches.take(5) }
 
     Column(
         modifier = modifier
@@ -428,29 +421,38 @@ fun NeoHomeReadyCard(
                     textAlign = TextAlign.Center
                 )
 
-                Spacer(modifier = Modifier.height(14.dp))
-                NeoDivider()
-                Spacer(modifier = Modifier.height(12.dp))
+                if (visibleLaunches.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    NeoDivider()
+                    Spacer(modifier = Modifier.height(12.dp))
 
-                Text(
-                    text = "Popular searches",
-                    style = NeoTextStyles.MonoSmall.copy(letterSpacing = 0.5.sp),
-                    color = colors.textSecondary
-                )
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    quickTryModels.forEach { sample ->
-                        NeoDashedChip(
-                            label = sample,
-                            onClick = { onQuickTryClick(sample) },
-                            modifier = Modifier.testTag("quick_try_${sample.lowercase().replace(" ", "_")}")
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("latest_launches_section"),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "Latest launches",
+                            style = NeoTextStyles.MonoSmall.copy(letterSpacing = 0.5.sp),
+                            color = colors.textSecondary
                         )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            visibleLaunches.forEachIndexed { index, phone ->
+                                NeoDashedChip(
+                                    label = phone.modelName,
+                                    onClick = { onQuickTryClick(phone.modelName) },
+                                    modifier = Modifier.testTag("latest_launch_chip_$index")
+                                )
+                            }
+                        }
                     }
                 }
             }

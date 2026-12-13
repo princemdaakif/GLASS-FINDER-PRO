@@ -51,6 +51,10 @@ class GlassFinderApp : Application(), ImageLoaderFactory {
 
         // Schedule 6-hour periodic WorkManager self-update checks off the main thread.
         AppUpdateManager.initializeUpdaterInBackground(applicationContext)
+
+        // Schedule once-per-day Latest Launches background refresh (and initial fetch if no saved list yet).
+        LatestLaunchesScheduler.scheduleDailyRefresh(applicationContext)
+        LatestLaunchesScheduler.enqueueInitialRefreshIfEmpty(applicationContext)
     }
 
     override fun newImageLoader(): ImageLoader {

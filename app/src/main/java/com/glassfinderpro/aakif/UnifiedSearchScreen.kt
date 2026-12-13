@@ -132,9 +132,11 @@ private fun openInAppBrowserTab(context: Context, url: String): Boolean {
 fun UnifiedSearchScreen(
     uiState: UnifiedSearchUiState,
     recentSearches: List<RecentSearch>,
+    latestLaunches: List<LatestLaunchPhone> = emptyList(),
     onDeleteRecentSearch: (String) -> Unit,
     onClearAllRecentSearches: () -> Unit,
     onSearchQuery: (String) -> Unit,
+    onLatestLaunchClick: (String) -> Unit = onSearchQuery,
     onRefreshAll: () -> Unit,
     onRetryAi: () -> Unit,
     onRetryMeibo: () -> Unit,
@@ -214,7 +216,7 @@ fun UnifiedSearchScreen(
                 .widthIn(max = 600.dp)
         ) {
             if (!uiState.showResultsLayout) {
-                // Clean Home State: only short message + popular searches
+                // Clean Home State: short prompt + saved Latest launches (hidden if empty)
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -229,9 +231,10 @@ fun UnifiedSearchScreen(
                     item(key = "home_ready_card", contentType = "home_ready") {
                         NeoHomeReadyCard(
                             pinnedItems = emptyList(),
-                            onQuickTryClick = { sample ->
+                            latestLaunches = latestLaunches,
+                            onQuickTryClick = { modelName ->
                                 performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
-                                onSearchQuery(sample)
+                                onLatestLaunchClick(modelName)
                             }
                         )
                     }
@@ -306,12 +309,20 @@ fun UnifiedSearchScreen(
 
                         mergedGroups.isEmpty() -> {
                             item(key = "results_empty_card", contentType = "empty_card") {
+                                val isLatestLaunch = uiState.isLatestLaunchSearch ||
+                                    latestLaunches.any { it.modelName.equals(uiState.activeQuery, ignoreCase = true) }
                                 UnifiedSectionEmptyOrErrorCard(
-                                    title = "No exact match found",
-                                    subtitle = "No exact match found for \"${uiState.activeQuery}\".",
+                                    title = if (isLatestLaunch) "No glass data yet" else "No exact match found",
+                                    subtitle = if (isLatestLaunch) {
+                                        "No glass data yet for \"${uiState.activeQuery}\"."
+                                    } else {
+                                        "No exact match found for \"${uiState.activeQuery}\"."
+                                    },
                                     retryLabel = "Retry",
                                     onRetry = onRefreshAll,
-                                    modifier = Modifier.padding(bottom = 12.dp)
+                                    modifier = Modifier
+                                        .padding(bottom = 12.dp)
+                                        .testTag(if (isLatestLaunch) "no_glass_data_yet_card" else "no_exact_match_card")
                                 )
                             }
                         }

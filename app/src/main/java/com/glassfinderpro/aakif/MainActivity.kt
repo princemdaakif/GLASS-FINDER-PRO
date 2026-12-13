@@ -372,7 +372,13 @@ class MainActivity : ComponentActivity() {
                 var loadingImeiNumber by remember { mutableStateOf("") }
                 var phonecheckResult by remember { mutableStateOf<PhonecheckResult?>(null) }
 
-                fun executeUnifiedSearch(query: String, bypassCache: Boolean = false) {
+                val latestLaunchesSnapshot by unifiedSearchViewModel.latestLaunchesSnapshot.collectAsStateWithLifecycle()
+
+                fun executeUnifiedSearch(
+                    query: String,
+                    bypassCache: Boolean = false,
+                    fromLatestLaunches: Boolean = false
+                ) {
                     val q = query.trim()
                     unifiedSearchViewModel.dismissAutocomplete()
                     focusManager.clearFocus()
@@ -383,7 +389,8 @@ class MainActivity : ComponentActivity() {
                     unifiedSearchViewModel.searchAll(
                         query = q,
                         bypassCache = bypassCache,
-                        saveHistory = !noSearchHistory
+                        saveHistory = !noSearchHistory,
+                        fromLatestLaunches = fromLatestLaunches
                     )
                 }
 
@@ -879,6 +886,7 @@ class MainActivity : ComponentActivity() {
                                         UnifiedSearchScreen(
                                             uiState = unifiedUiState,
                                             recentSearches = recentSearches,
+                                            latestLaunches = latestLaunchesSnapshot.phones,
                                             onDeleteRecentSearch = { query ->
                                                 unifiedSearchViewModel.deleteRecentSearch(query)
                                             },
@@ -887,6 +895,9 @@ class MainActivity : ComponentActivity() {
                                             },
                                             onSearchQuery = { query ->
                                                 executeUnifiedSearch(query)
+                                            },
+                                            onLatestLaunchClick = { modelName ->
+                                                executeUnifiedSearch(modelName, fromLatestLaunches = true)
                                             },
                                             onRefreshAll = {
                                                 val q = searchInputText.trim()

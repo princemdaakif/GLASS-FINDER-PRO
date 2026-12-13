@@ -102,6 +102,22 @@ class BackgroundSyncWorker(
             return Result.success()
         }
 
+        // 1b. Refresh Latest Launches if empty or older than 24 hours
+        try {
+            LatestLaunchesRepository.getInstance(appCtx).refreshIfStale(
+                force = false,
+                maxAgeMs = LatestLaunchesRepository.ONE_DAY_MS
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Log.w(BG_SYNC_TAG, "Background latest launches sync error: ${t.message}")
+        }
+
+        if (AppUpdateManager.isAppInForeground()) {
+            return Result.success()
+        }
+
         // 2. Prefetch photos & specs for recently searched models (only if missing or stale)
         try {
             val recentModels = AppDatabase.getDatabase(appCtx)
