@@ -405,7 +405,6 @@ class MainActivity : ComponentActivity() {
 
                 // Google Lens Scanner States
                 var waitingForScan by remember { mutableStateOf(false) }
-                var lastClipboardText by remember { mutableStateOf("") }
                 var currentLensPhotoUri by remember { mutableStateOf<Uri?>(null) }
                 var lastDetectedOcrText by remember { mutableStateOf("") }
 
@@ -550,8 +549,6 @@ class MainActivity : ComponentActivity() {
                 }
 
                 fun launchCameraForLens() {
-                    val currentClip = GoogleLensHelper.getClipboardText(context)
-                    lastClipboardText = currentClip
                     lastDetectedOcrText = ""
                     waitingForScan = true
 
@@ -575,8 +572,6 @@ class MainActivity : ComponentActivity() {
                     if (isGranted) {
                         launchCameraForLens()
                     } else {
-                        val currentClip = GoogleLensHelper.getClipboardText(context)
-                        lastClipboardText = currentClip
                         lastDetectedOcrText = ""
                         waitingForScan = true
                         GoogleLensHelper.openGoogleLensDirectly(context) { errMsg ->
@@ -587,41 +582,20 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                var clipboardHint by remember { mutableStateOf<String?>(null) }
-                fun refreshClipboardHint() {
-                    val raw = GoogleLensHelper.getClipboardText(context).trim()
-                    clipboardHint = if (raw.length in 2..28 && !raw.contains('\n') && !raw.startsWith("http", ignoreCase = true)) {
-                        raw
-                    } else null
-                }
-
                 val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
                 DisposableEffect(lifecycleOwner) {
-                    refreshClipboardHint()
                     val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-                        if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                            refreshClipboardHint()
-                            if (waitingForScan) {
-                                waitingForScan = false
-                                val newClipboard = GoogleLensHelper.getClipboardText(context)
-                                if (newClipboard.isNotBlank() && newClipboard != lastClipboardText) {
-                                    val cleaned = GoogleLensHelper.cleanLensText(newClipboard)
-                                    if (cleaned.isNotBlank()) {
-                                        executeUnifiedSearch(cleaned)
-                                        scope.launch {
-                                            snackbarHostState.showSnackbar("Scanned: $cleaned")
-                                        }
-                                    }
-                                } else if (lastDetectedOcrText.isNotBlank()) {
-                                    val cleaned = lastDetectedOcrText
-                                    executeUnifiedSearch(cleaned)
-                                    scope.launch {
-                                        snackbarHostState.showSnackbar("Detected model: $cleaned")
-                                    }
-                                } else {
-                                    scope.launch {
-                                        snackbarHostState.showSnackbar("Tap 'Copy text' in Google Lens, then return")
-                                    }
+                        if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && waitingForScan) {
+                            waitingForScan = false
+                            if (lastDetectedOcrText.isNotBlank()) {
+                                val cleaned = lastDetectedOcrText
+                                executeUnifiedSearch(cleaned)
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("Detected model: $cleaned")
+                                }
+                            } else {
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("Copied from Lens? Tap search and hit Paste.")
                                 }
                             }
                         }
@@ -822,6 +796,8 @@ class MainActivity : ComponentActivity() {
                                             scope.launch { snackbarHostState.showSnackbar(msg) }
                                         },
                                         initialPage = settingsInitialPage,
+                                        lastSearchedModel = recentSearches.firstOrNull()?.query
+                                            ?: searchInputText.trim(),
                                         onUpdateFound = { release ->
                                             pendingUpdateRelease = release
                                         },
@@ -882,11 +858,16 @@ class MainActivity : ComponentActivity() {
                                                 smartScannerInitialMode = SmartScannerMode.AUTO
                                                 showSmartScanner = true
                                             },
-                                            clipboardHint = clipboardHint,
+                                            clipboardHint = null,
                                             onPasteClipboardClick = {
-                                                clipboardHint?.let { clip ->
-                                                    executeUnifiedSearch(clip)
-                                                    clipboardHint = null
+                                                val rawClip = GoogleLensHelper.getClipboardText(context).trim()
+                                                val cleaned = GoogleLensHelper.cleanLensText(rawClip)
+                                                if (cleaned.isNotBlank()) {
+                                                    executeUnifiedSearch(cleaned)
+                                                } else {
+                                                    scope.launch {
+                                                        snackbarHostState.showSnackbar("Clipboard is empty")
+                                                    }
                                                 }
                                             },
                                             modifier = Modifier

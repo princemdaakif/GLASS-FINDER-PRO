@@ -700,8 +700,8 @@ fun PillSearchBar(
             }
         }
 
-        val showClipboardPaste = !clipboardHint.isNullOrBlank() && onPasteClipboardClick != null &&
-            !clipboardHint.equals(query.trim(), ignoreCase = true) && !isListening
+        val showClipboardPaste = onPasteClipboardClick != null &&
+            isFocused && query.isEmpty() && !isListening
 
         if (showClipboardPaste) {
             LazyRow(
@@ -713,7 +713,7 @@ fun PillSearchBar(
             ) {
                 item(key = "paste_clipboard_chip", contentType = "action_chip") {
                     NeoDashedChip(
-                        label = "Paste: ${clipboardHint!!.take(18)}",
+                        label = "Paste",
                         onClick = {
                             performConfiguredHaptic(view, uiConfig.hapticStrength)
                             onPasteClipboardClick?.invoke()

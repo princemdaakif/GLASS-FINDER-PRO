@@ -53,6 +53,7 @@ fun SettingsScreen(
     themePreferences: ThemePreferences,
     showSnackbar: (String) -> Unit,
     initialPage: SettingsPage = SettingsPage.HOME,
+    lastSearchedModel: String = "",
     onUpdateFound: ((AppReleaseInfo) -> Unit)? = null,
     onBackClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -199,6 +200,7 @@ fun SettingsScreen(
 
                 SettingsPage.HELP_AND_SUPPORT -> {
                     HelpAndSupportSettingsPage(
+                        lastSearchedModel = lastSearchedModel,
                         showSnackbar = showSnackbar,
                         onBackClick = { currentPage = SettingsPage.HOME }
                     )

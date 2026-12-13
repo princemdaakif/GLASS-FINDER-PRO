@@ -1582,6 +1582,7 @@ fun BackupSettingsPage(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HelpAndSupportSettingsPage(
+    lastSearchedModel: String = "",
     showSnackbar: (String) -> Unit,
     onBackClick: () -> Unit
 ) {
@@ -1590,9 +1591,7 @@ fun HelpAndSupportSettingsPage(
     val clipboardManager = LocalClipboardManager.current
     val colors = NeoTheme.colors
 
-    var showFaqDialog by remember { mutableStateOf(false) }
     var showTipsDialog by remember { mutableStateOf(false) }
-    var showReportProblemDialog by remember { mutableStateOf(false) }
 
     val whatsappLink = "https://chat.whatsapp.com/IqGsESbDNDNHUWuK4d6t85?s=cl&p=a&iam=2"
 
@@ -1695,7 +1694,13 @@ fun HelpAndSupportSettingsPage(
                 title = "FAQ / How to Use",
                 subtitle = "Step-by-step guide on searching, IMEI scanning & sharing",
                 icon = Icons.AutoMirrored.Filled.MenuBook,
-                onClick = { showFaqDialog = true }
+                onClick = {
+                    GitHubLinksHelper.openInBrowserTab(
+                        context = context,
+                        url = GitHubLinksHelper.readmeUrl,
+                        showSnackbar = showSnackbar
+                    )
+                }
             )
 
             NeoDivider()
@@ -1713,33 +1718,22 @@ fun HelpAndSupportSettingsPage(
                 title = "Report a Problem",
                 subtitle = "Report missing phone models or scraper issues",
                 icon = Icons.Default.BugReport,
-                onClick = { showReportProblemDialog = true }
+                onClick = {
+                    val issueUrl = GitHubLinksHelper.buildReportIssueUrl(
+                        lastSearchedModel = lastSearchedModel
+                    )
+                    GitHubLinksHelper.openInBrowserTab(
+                        context = context,
+                        url = issueUrl,
+                        showSnackbar = showSnackbar
+                    )
+                }
             )
         }
     }
 
-    if (showFaqDialog) {
-        FaqGuideDialog(onDismiss = { showFaqDialog = false })
-    }
-
     if (showTipsDialog) {
         FirstTimeTipsDialog(onDismiss = { showTipsDialog = false })
-    }
-
-    if (showReportProblemDialog) {
-        ReportProblemDialog(
-            onAction = {
-                try {
-                    val intent = Intent(Intent.ACTION_SENDTO).apply {
-                        data = Uri.parse("mailto:bugs@glassfinder.aakif.dev?subject=Glass%20Finder%20Compatibility%20Issue")
-                    }
-                    context.startActivity(intent)
-                } catch (_: Exception) {
-                    showSnackbar("No email app found on device.")
-                }
-            },
-            onDismiss = { showReportProblemDialog = false }
-        )
     }
 }
 
@@ -1766,8 +1760,8 @@ fun AboutSettingsPage(
         ActivityResultContracts.RequestPermission()
     ) { _ -> }
 
-    var showWhatsNewDialog by remember { mutableStateOf(false) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
+    var isOpeningWhatsNew by remember { mutableStateOf(false) }
     var localUpdateRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
     var upToDateBannerInfo by remember { mutableStateOf<Pair<String, AppReleaseInfo?>?>(null) }
     var latestLogDialogData by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -2011,14 +2005,45 @@ fun AboutSettingsPage(
 
             ModernSettingsLinkRow(
                 title = "Rate App",
-                subtitle = "Support development with a 5-star review",
+                subtitle = "Star us on GitHub",
                 icon = Icons.Default.Star,
                 onClick = {
-                    try {
-                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=${context.packageName}"))
-                        context.startActivity(intent)
-                    } catch (_: Exception) {
-                        showSnackbar("Thank you for your rating and support!")
+                    GitHubLinksHelper.openInBrowserTab(
+                        context = context,
+                        url = GitHubLinksHelper.repoUrl,
+                        showSnackbar = showSnackbar
+                    )
+                }
+            )
+
+            NeoDivider()
+
+            ModernSettingsLinkRow(
+                title = if (isOpeningWhatsNew) "Opening What's New..." else "What's New in v${BuildConfig.VERSION_NAME}",
+                subtitle = "View release notes on GitHub",
+                icon = Icons.Default.NewReleases,
+                onClick = {
+                    if (!isOpeningWhatsNew) {
+                        if (!AppUpdateManager.isNetworkConnected(context)) {
+                            showSnackbar("You're offline. Connect to the internet to open this page.")
+                        } else {
+                            isOpeningWhatsNew = true
+                            scope.launch {
+                                try {
+                                    val releaseUrl = GitHubLinksHelper.resolveWhatsNewUrl(
+                                        context = context,
+                                        installedVersion = BuildConfig.VERSION_NAME
+                                    )
+                                    GitHubLinksHelper.openInBrowserTab(
+                                        context = context,
+                                        url = releaseUrl,
+                                        showSnackbar = showSnackbar
+                                    )
+                                } finally {
+                                    isOpeningWhatsNew = false
+                                }
+                            }
+                        }
                     }
                 }
             )
@@ -2026,35 +2051,11 @@ fun AboutSettingsPage(
             NeoDivider()
 
             ModernSettingsLinkRow(
-                title = "What's New in v${BuildConfig.VERSION_NAME}",
-                subtitle = "Smart fallback search, speed boosts & self-updater",
-                icon = Icons.Default.NewReleases,
-                onClick = { showWhatsNewDialog = true }
-            )
-
-            NeoDivider()
-
-            ModernSettingsLinkRow(
                 title = "Share App",
-                subtitle = "Send Glass Finder with all features via WhatsApp",
+                subtitle = "Share Glass Finder latest release link",
                 icon = Icons.Default.Share,
                 onClick = {
-                    val shareText = """
-🚀 *Glass Finder (v${BuildConfig.VERSION_NAME}) by AAKIF — Tempered Glass Compatibility Finder* 🔥
-
-📱 *Find 100% compatible tempered glasses for any phone model in seconds!*
-
-✨ *Key Features:*
-⚡ *Smart Multi-Fallback & Twin Aliases*: Finds matches even with extra suffixes ("5G", "India") and cross-matches twin screens (Vivo/iQOO, Redmi/POCO, Narzo/Realme).
-🚀 *Turbo Cached Performance*: Instant stale-while-revalidate caching & offline compatibility search.
-🎨 *Neo-Brutalism Paper UI*: Tactile high-contrast Light & Dark themes with 10 live accent colors.
-📷 *Smart Barcode & IMEI Scanner*: Point camera at phone box or dial *#06# to auto-detect phone models with Phonecheck.
-🔍 *Integrated Google Lens*: 1-tap photo scan redirects to Google Lens and automatically extracts phone model info.
-🎙️ *Voice Search*: Hands-free search with instant spoken model recognition.
-💬 *WhatsApp 1-Tap Sharing*: Send compatible models directly to customers or colleagues with clean formatting.
-🔄 *In-App Self-Updater*: Automatic GitHub release checks with live changelog and 1-tap APK install.
-""".trimIndent()
-                    executeAppShare(context, shareText, shareMethod)
+                    executeAppShare(context, GitHubLinksHelper.buildShareAppMessage(), shareMethod)
                 }
             )
         }
@@ -2070,14 +2071,6 @@ fun AboutSettingsPage(
                 color = colors.textSecondary
             )
         }
-    }
-
-    if (showWhatsNewDialog) {
-        WhatsNewChangelogDialog(
-            versionName = BuildConfig.VERSION_NAME,
-            markdownNotes = displayChangelog,
-            onDismiss = { showWhatsNewDialog = false }
-        )
     }
 
     latestLogDialogData?.let { (ver, notes) ->
