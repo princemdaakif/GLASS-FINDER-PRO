@@ -230,17 +230,7 @@ class MainActivity : ComponentActivity() {
                     val startupExceptionHandler = CoroutineExceptionHandler { _, _ -> }
                     launch(Dispatchers.IO + startupExceptionHandler) {
                         try {
-                            OnDeviceAiModelManager.initStatusOnceAsync(appCtx)
-                        } catch (_: Throwable) {}
-                    }
-                    launch(Dispatchers.IO + startupExceptionHandler) {
-                        try {
                             AppUpdateManager.cleanupOldApksAsync(appCtx)
-                        } catch (_: Throwable) {}
-                    }
-                    launch(Dispatchers.IO + startupExceptionHandler) {
-                        try {
-                            SmartQueryEngine.warmPublicAliasesInBackground(appCtx)
                         } catch (_: Throwable) {}
                     }
                     launch(Dispatchers.IO + startupExceptionHandler) {
@@ -819,7 +809,7 @@ class MainActivity : ComponentActivity() {
                                                 didYouMeanSuggestions = emptyList()
                                                 executeUnifiedSearch(searchInputText)
                                             },
-                                            placeholderText = "Search phone or tablet, e.g. iPad Air, vivo T5",
+                                            placeholderText = "Search a phone model, e.g. Samsung A54",
                                             recentSearches = recentSearches,
                                             onRecentSearchClick = { query ->
                                                 didYouMeanSuggestions = emptyList()
@@ -854,10 +844,7 @@ class MainActivity : ComponentActivity() {
                                             onDismissSuggestions = {
                                                 didYouMeanSuggestions = emptyList()
                                             },
-                                            onScanClick = {
-                                                smartScannerInitialMode = SmartScannerMode.AUTO
-                                                showSmartScanner = true
-                                            },
+                                            onScanClick = null,
                                             clipboardHint = null,
                                             onPasteClipboardClick = {
                                                 val rawClip = GoogleLensHelper.getClipboardText(context).trim()
@@ -883,10 +870,6 @@ class MainActivity : ComponentActivity() {
                                             SearchAutocompleteDropdown(
                                                 query = searchInputText,
                                                 suggestions = unifiedUiState.autocompleteSuggestions,
-                                                selectedFilter = unifiedUiState.autocompleteDeviceFilter,
-                                                onFilterChange = { filter ->
-                                                    unifiedSearchViewModel.setAutocompleteDeviceFilter(filter)
-                                                },
                                                 isLiveSearching = unifiedUiState.isLiveAutocompleteLoading,
                                                 onSelect = { selectedItem ->
                                                     didYouMeanSuggestions = emptyList()

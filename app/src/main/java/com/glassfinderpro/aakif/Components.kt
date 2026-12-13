@@ -632,25 +632,6 @@ fun PillSearchBar(
                     }
                 }
 
-                if (onScanClick != null && query.isEmpty()) {
-                    IconButton(
-                        onClick = {
-                            performConfiguredHaptic(view, uiConfig.hapticStrength)
-                            onScanClick()
-                        },
-                        modifier = Modifier
-                            .size(38.dp)
-                            .testTag("inline_scan_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.QrCodeScanner,
-                            contentDescription = "Scan IMEI or model",
-                            tint = colors.textPrimary,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                }
-
                 if (voiceSearchEnabled) {
                     IconButton(
                         onClick = {

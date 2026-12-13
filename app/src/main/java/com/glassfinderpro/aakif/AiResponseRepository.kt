@@ -427,12 +427,11 @@ class AiResponseRepository(context: Context) {
     ): AiCompatibilityResponse = withContext(Dispatchers.Default) {
         val startMs = System.currentTimeMillis()
         val rawInput = phoneModel.trim()
-        val knownAliases = existingHeroSpec?.knownAsList().orEmpty()
         val extracted = extractExactMoldSiblings(
             targetModel = rawInput,
             meiboProducts = meiboProducts,
             neMinuteItems = neMinuteItems,
-            knownAliases = knownAliases,
+            knownAliases = emptyList(),
             knownDualNetworkModels = catalogIndexRepository.getCurrentIndex().dualNetworkModels
         )
         buildResponseFromExtraction(
@@ -450,12 +449,11 @@ class AiResponseRepository(context: Context) {
         startMs: Long = System.currentTimeMillis(),
         existingHeroSpec: DeviceSpecEntity? = null
     ): AiCompatibilityResponse {
-        val knownAliases = existingHeroSpec?.knownAsList().orEmpty()
         val extracted = extractExactMoldSiblings(
             targetModel = rawInput,
             meiboProducts = outcome.meiboProducts,
             neMinuteItems = outcome.neMinuteItems,
-            knownAliases = knownAliases,
+            knownAliases = emptyList(),
             knownDualNetworkModels = catalogIndexRepository.getCurrentIndex().dualNetworkModels
         )
         return buildResponseFromExtraction(

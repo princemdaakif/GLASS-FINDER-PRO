@@ -40,6 +40,8 @@ data class UnifiedSearchUiState(
     val autocompleteDeviceFilter: DeviceTypeFilter = DeviceTypeFilter.ALL,
     val isLiveAutocompleteLoading: Boolean = false,
     val showAutocompleteDropdown: Boolean = false,
+    // Merged Glass Groups (identical model lists merged into one card; searched model excluded)
+    val mergedGlassGroups: List<MergedGlassGroup> = emptyList(),
     // Top Section: Compatible Models Response (Meibo + NE-Minute Only)
     val aiState: AiResponseUiState = AiResponseUiState.Idle,
     val aiModelPreference: AiModelPreference = AiModelPreference.AUTO,
@@ -64,7 +66,7 @@ data class UnifiedSearchUiState(
             isNEMinuteLoading
 
     val showResultsLayout: Boolean
-        get() = hasSearched || selectedMeiboCategoryId.isNotEmpty()
+        get() = hasSearched
 
     val selectedDeviceSpec: DeviceSpec?
         get() = activeDeviceSpec?.toBasicDeviceSpec()
@@ -143,9 +145,14 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
 
                 val current = _uiState.value
                 val q = current.activeQuery.trim()
-                val catId = current.selectedMeiboCategoryId
                 if (current.hasSearched && q.isNotEmpty()) {
-                    val outcome = index.search(rawQuery = q, meiboCategoryId = catId)
+                    val outcome = index.search(rawQuery = q, meiboCategoryId = "")
+                    val mergedGroups = GlassGroupMerger.mergeGroups(
+                        query = q,
+                        meiboProducts = outcome.meiboProducts,
+                        neMinuteItems = outcome.neMinuteItems,
+                        dualNetworkModels = index.dualNetworkModels
+                    )
                     val compatResponse = aiRepository.buildResponseFromOutcome(
                         rawInput = q,
                         outcome = outcome,
@@ -154,25 +161,16 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                     _uiState.update { latest ->
                         if (!latest.activeQuery.equals(q, ignoreCase = true)) return@update latest
                         latest.copy(
+                            mergedGlassGroups = mergedGroups,
                             aiState = AiResponseUiState.Success(compatResponse),
                             meiboProducts = outcome.meiboProducts,
-                            meiboResolution = if (q.isNotEmpty()) SearchResolutionInfo(q, q, null) else null,
+                            meiboResolution = SearchResolutionInfo(q, q, null),
                             isMeiboLoading = false,
                             meiboError = null,
                             neMinuteItems = outcome.neMinuteItems,
-                            neMinuteResolution = if (q.isNotEmpty()) SearchResolutionInfo(q, q, null) else null,
+                            neMinuteResolution = SearchResolutionInfo(q, q, null),
                             isNEMinuteLoading = false,
                             neMinuteError = null
-                        )
-                    }
-                } else if (catId.isNotEmpty()) {
-                    val catItems = index.filterMeiboByCategory(catId)
-                    _uiState.update { latest ->
-                        if (latest.selectedMeiboCategoryId != catId) return@update latest
-                        latest.copy(
-                            meiboProducts = catItems,
-                            isMeiboLoading = false,
-                            meiboError = null
                         )
                     }
                 }
@@ -250,7 +248,8 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
     }
 
     /**
-     * Live GSMArena Phone & Tablet autocomplete with cached Room hits first + 85ms debounce.
+     * Simple, strict typed-text model autocomplete backed by local catalog labels,
+     * Room cache, and live GSMArena lookup. Only models matching the typed text are shown.
      */
     fun onQueryTyped(text: String, isOnline: Boolean) {
         autocompleteJob?.cancel()
@@ -275,25 +274,32 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         autocompleteJob = viewModelScope.launch(Dispatchers.IO + safeHandler) {
             val cachedHits = gsmArenaRepository.searchCachedAutocomplete(
                 query = trimmed,
-                limit = 10,
+                limit = 15,
                 filter = DeviceTypeFilter.ALL
+            ).filter { GlassGroupMerger.matchesTypedQuery(it.model, it.brand, trimmed) }
+
+            val localCatalogHits = buildLocalCatalogSuggestions(trimmed, limit = 15)
+            val immediateMerged = mergeAndFilterSuggestions(
+                primary = cachedHits,
+                secondary = localCatalogHits,
+                typedQuery = trimmed,
+                limit = 15
             )
 
             _uiState.update { state ->
-                val displayNow = if (cachedHits.isNotEmpty()) cachedHits else state.autocompleteSuggestions
                 state.copy(
-                    autocompleteSuggestions = displayNow,
+                    autocompleteSuggestions = immediateMerged,
                     isLiveAutocompleteLoading = isOnline,
-                    showAutocompleteDropdown = displayNow.isNotEmpty() || isOnline
+                    showAutocompleteDropdown = immediateMerged.isNotEmpty() || isOnline
                 )
             }
 
             if (!isOnline) {
                 _uiState.update {
                     it.copy(
-                        autocompleteSuggestions = cachedHits,
+                        autocompleteSuggestions = immediateMerged,
                         isLiveAutocompleteLoading = false,
-                        showAutocompleteDropdown = cachedHits.isNotEmpty()
+                        showAutocompleteDropdown = immediateMerged.isNotEmpty()
                     )
                 }
                 return@launch
@@ -303,41 +309,83 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
 
             val liveHits = try {
                 gsmArenaRepository.searchLiveAutocomplete(trimmed, limit = 25)
+                    .filter { GlassGroupMerger.matchesTypedQuery(it.model, it.brand, trimmed) }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Throwable) {
                 emptyList()
             }
 
-            val merged = LinkedHashMap<String, AutocompletePhoneItem>(cachedHits.size + liveHits.size)
-            cachedHits.forEach { merged[it.modelKey] = it }
-            liveHits.forEach { live ->
-                val existing = merged[live.modelKey]
-                if (existing == null) {
-                    merged[live.modelKey] = live
-                } else {
-                    merged[live.modelKey] = existing.copy(
-                        imageUrl = existing.imageUrl.ifBlank { live.imageUrl },
-                        gsmArenaUrl = existing.gsmArenaUrl.ifBlank { live.gsmArenaUrl },
-                        displayInches = if (existing.displayInches > 4.0) existing.displayInches else live.displayInches,
-                        specSnippet = existing.specSnippet.ifBlank { live.specSnippet }
-                    )
-                }
-            }
-
-            val ranked = gsmArenaRepository.rankAutocompleteItems(
-                items = merged.values.toList(),
-                rawQuery = trimmed,
-                limit = 25
+            val finalList = mergeAndFilterSuggestions(
+                primary = immediateMerged,
+                secondary = liveHits,
+                typedQuery = trimmed,
+                limit = 15
             )
             _uiState.update {
                 it.copy(
-                    autocompleteSuggestions = ranked,
+                    autocompleteSuggestions = finalList,
                     isLiveAutocompleteLoading = false,
-                    showAutocompleteDropdown = ranked.isNotEmpty()
+                    showAutocompleteDropdown = finalList.isNotEmpty() || trimmed.length >= 2
                 )
             }
         }
+    }
+
+    private fun buildLocalCatalogSuggestions(typedQuery: String, limit: Int): List<AutocompletePhoneItem> {
+        val labels = catalogIndexRepository.getCurrentIndex().allCleanLabels
+        if (labels.isEmpty()) return emptyList()
+        val out = ArrayList<AutocompletePhoneItem>(limit)
+        for (label in labels) {
+            val brand = GsmArenaRepository.extractBrandFromModel(label)
+            if (GlassGroupMerger.matchesTypedQuery(label, brand, typedQuery)) {
+                out.add(
+                    AutocompletePhoneItem(
+                        modelKey = SmartQueryEngine.normalizeModelKeyForMatch(label),
+                        model = label,
+                        brand = brand,
+                        imageUrl = "",
+                        isCached = true
+                    )
+                )
+                if (out.size >= limit * 2) break
+            }
+        }
+        return out
+    }
+
+    private fun mergeAndFilterSuggestions(
+        primary: List<AutocompletePhoneItem>,
+        secondary: List<AutocompletePhoneItem>,
+        typedQuery: String,
+        limit: Int
+    ): List<AutocompletePhoneItem> {
+        val merged = LinkedHashMap<String, AutocompletePhoneItem>(primary.size + secondary.size)
+        for (item in primary) {
+            if (!GlassGroupMerger.matchesTypedQuery(item.model, item.brand, typedQuery)) continue
+            val key = item.modelKey.ifBlank { SmartQueryEngine.normalizeModelKeyForMatch(item.model) }
+            merged.putIfAbsent(key, item)
+        }
+        for (item in secondary) {
+            if (!GlassGroupMerger.matchesTypedQuery(item.model, item.brand, typedQuery)) continue
+            val key = item.modelKey.ifBlank { SmartQueryEngine.normalizeModelKeyForMatch(item.model) }
+            val existing = merged[key]
+            if (existing == null) {
+                merged[key] = item
+            } else {
+                merged[key] = existing.copy(
+                    imageUrl = existing.imageUrl.ifBlank { item.imageUrl },
+                    gsmArenaUrl = existing.gsmArenaUrl.ifBlank { item.gsmArenaUrl },
+                    displayInches = if (existing.displayInches > 4.0) existing.displayInches else item.displayInches,
+                    specSnippet = existing.specSnippet.ifBlank { item.specSnippet }
+                )
+            }
+        }
+        return gsmArenaRepository.rankAutocompleteItems(
+            items = merged.values.toList(),
+            rawQuery = typedQuery,
+            limit = limit
+        ).filter { GlassGroupMerger.matchesTypedQuery(it.model, it.brand, typedQuery) }
     }
 
     fun dismissAutocomplete() {
@@ -466,13 +514,14 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                 activeDeviceSpec = immediateTopSpec,
                 gsmArenaCardState = immediateModelCard,
                 aiModelPreference = pref,
+                mergedGlassGroups = if (hasWarmIndex) it.mergedGlassGroups else emptyList(),
                 aiState = if (hasWarmIndex) {
                     it.aiState
                 } else {
                     AiResponseUiState.Loading(
                         query = q,
-                        stageAiName = "Compatible Models",
-                        stageSubtitle = "Searching Meibo & NE-Minute catalogs for \"$q\"..."
+                        stageAiName = "Compatible Glass",
+                        stageSubtitle = "Searching catalogs for \"$q\"..."
                     )
                 },
                 isMeiboLoading = !hasWarmIndex,
@@ -486,7 +535,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
             val outcome = try {
                 catalogIndexRepository.searchLocalInstantOrFetch(
                     query = q,
-                    meiboCategoryId = currentCategoryId,
+                    meiboCategoryId = "",
                     forceRefresh = bypassCache
                 )
             } catch (ce: CancellationException) {
@@ -505,16 +554,25 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                 )
             }
 
+            val dualModels = catalogIndexRepository.getCurrentIndex().dualNetworkModels
+            val mergedGroups = GlassGroupMerger.mergeGroups(
+                query = q,
+                meiboProducts = outcome.meiboProducts,
+                neMinuteItems = outcome.neMinuteItems,
+                dualNetworkModels = dualModels
+            )
+
             val compatResponse = aiRepository.buildResponseFromOutcome(
                 rawInput = q,
                 outcome = outcome,
                 existingHeroSpec = immediateTopSpec
             )
 
-            // Emit match list + catalog tabs FIRST
+            // Emit merged glass groups FIRST (never delayed by photo/specs)
             _uiState.update { state ->
                 if (!state.activeQuery.equals(q, ignoreCase = true)) return@update state
                 state.copy(
+                    mergedGlassGroups = mergedGroups,
                     aiState = AiResponseUiState.Success(compatResponse),
                     meiboProducts = outcome.meiboProducts,
                     meiboResolution = SearchResolutionInfo(q, q, null),
@@ -537,8 +595,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                 query = q,
                 preferredDetailUrl = preferredGsmArenaUrl,
                 bypassCache = bypassCache,
-                resolvedBrandHint = resolvedBrandHint,
-                currentCategoryId = currentCategoryId
+                resolvedBrandHint = resolvedBrandHint
             )
             launchGsmArenaCardLookup(
                 activeQuery = q,
@@ -586,8 +643,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         query: String,
         preferredDetailUrl: String?,
         bypassCache: Boolean,
-        resolvedBrandHint: String?,
-        currentCategoryId: String
+        resolvedBrandHint: String?
     ) {
         deviceSpecJob?.cancel()
         deviceSpecJob = viewModelScope.launch(Dispatchers.IO + safeHandler) {
@@ -599,38 +655,8 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                     resolvedBrandHint = resolvedBrandHint
                 ) ?: return@launch
 
-                val knownAliases = resolvedSpec.knownAsList()
-                val refreshedCompat = if (knownAliases.isNotEmpty()) {
-                    val index = catalogIndexRepository.getCurrentIndex()
-                    if (!index.isEmpty) {
-                        val primaryOutcome = index.search(rawQuery = query, meiboCategoryId = currentCategoryId)
-                        val extraMeibo = LinkedHashMap<String, ProductItem>().apply {
-                            primaryOutcome.meiboProducts.forEach { put(it.id, it) }
-                        }
-                        val extraNe = LinkedHashMap<String, NEMinuteItem>().apply {
-                            primaryOutcome.neMinuteItems.forEach { put("${it.title}|${it.type}", it) }
-                        }
-                        for (alias in knownAliases) {
-                            val aliasOutcome = index.search(rawQuery = alias, meiboCategoryId = currentCategoryId)
-                            aliasOutcome.meiboProducts.forEach { extraMeibo.putIfAbsent(it.id, it) }
-                            aliasOutcome.neMinuteItems.forEach { extraNe.putIfAbsent("${it.title}|${it.type}", it) }
-                        }
-                        val mergedOutcome = primaryOutcome.copy(
-                            meiboProducts = extraMeibo.values.toList(),
-                            neMinuteItems = extraNe.values.toList()
-                        )
-                        aiRepository.buildResponseFromOutcome(
-                            rawInput = query,
-                            outcome = mergedOutcome,
-                            existingHeroSpec = resolvedSpec
-                        )
-                    } else {
-                        null
-                    }
-                } else {
-                    null
-                }
-
+                // Only update the top device photo & specs card; never merge twin/alias models
+                // into compatibility search results.
                 _uiState.update { state ->
                     if (!state.activeQuery.equals(query, ignoreCase = true)) return@update state
                     val currentCard = state.gsmArenaCardState
@@ -645,23 +671,9 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                         photoUri = resolvedPhoto,
                         isLoading = if (resolvedPhoto != null) false else currentCard.isLoading
                     )
-                    val updatedAi = when {
-                        refreshedCompat != null && refreshedCompat.matchedModels.isNotEmpty() ->
-                            AiResponseUiState.Success(refreshedCompat)
-                        state.aiState is AiResponseUiState.Success ->
-                            AiResponseUiState.Success(
-                                state.aiState.response.copy(
-                                    heroSpec = resolvedSpec,
-                                    masterModelName = resolvedSpec.model.ifBlank { state.aiState.response.masterModelName },
-                                    masterImageUrl = resolvedSpec.imageUrl.ifBlank { state.aiState.response.masterImageUrl }
-                                )
-                            )
-                        else -> state.aiState
-                    }
                     state.copy(
                         activeDeviceSpec = resolvedSpec,
-                        gsmArenaCardState = updatedCard,
-                        aiState = updatedAi
+                        gsmArenaCardState = updatedCard
                     )
                 }
             } finally {

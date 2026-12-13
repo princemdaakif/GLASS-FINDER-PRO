@@ -343,7 +343,7 @@ fun NeoDashedChip(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun NeoHomeReadyCard(
-    readyStickerText: String,
+    readyStickerText: String = "",
     onQuickTryClick: (String) -> Unit,
     pinnedItems: List<PinnedGlassItem> = emptyList(),
     onPinnedClick: (PinnedGlassItem) -> Unit = {},
@@ -354,11 +354,11 @@ fun NeoHomeReadyCard(
     val colors = NeoTheme.colors
     val quickTryModels = remember {
         listOf(
-            "vivo T2 Pro 5G",
-            "Nothing Phone 2a",
+            "Samsung A54",
+            "Vivo T5",
             "Redmi Note 13 Pro",
             "iPhone 15",
-            "Samsung A55",
+            "Nothing Phone 2a",
             "OnePlus 12R"
         )
     }
@@ -410,46 +410,25 @@ fun NeoHomeReadyCard(
         }
 
         NeoCard(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("home_ready_card"),
             cornerRadius = NeoDimens.CardRadius,
             backgroundColor = colors.card,
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 22.dp)
+            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 20.dp)
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                NeoGlassMagnifierIllustration(
-                    modifier = Modifier.size(78.dp)
-                )
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                NeoStickerLabel(
-                    text = readyStickerText,
-                    backgroundColor = colors.accentContainer,
-                    textColor = colors.onAccentContainer
-                )
-
-                Spacer(modifier = Modifier.height(12.dp))
-
                 Text(
-                    text = "Find the right glass in seconds",
-                    style = NeoTextStyles.ScreenTitle.copy(fontSize = 19.sp, lineHeight = 25.sp),
+                    text = "Search a phone model",
+                    style = NeoTextStyles.ScreenTitle.copy(fontSize = 18.sp, lineHeight = 24.sp),
                     color = colors.textPrimary,
                     textAlign = TextAlign.Center
                 )
 
-                Spacer(modifier = Modifier.height(6.dp))
-
-                Text(
-                    text = "One search checks AI Compatibility, Meibo API & NE-Minute API together. Twin & 5G variants match automatically.",
-                    style = NeoTextStyles.Subtitle.copy(fontSize = 13.sp, lineHeight = 19.sp),
-                    color = colors.textSecondary,
-                    textAlign = TextAlign.Center
-                )
-
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
                 NeoDivider()
                 Spacer(modifier = Modifier.height(12.dp))
 
