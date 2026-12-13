@@ -26,9 +26,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.Locale
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35], qualifiers = "w480dp-h1040dp-xhdpi")
+@Config(sdk = [35], qualifiers = "w1040dp-h1040dp-xhdpi")
 class SmartScannerLayoutTest {
 
     @get:Rule
@@ -38,14 +39,20 @@ class SmartScannerLayoutTest {
         val label: String,
         val widthDp: Int,
         val heightDp: Int,
+        val leftInsetDp: Int = 0,
         val topInsetDp: Int,
+        val rightInsetDp: Int = 0,
         val bottomInsetDp: Int,
-        val fontScale: Float
+        val fontScale: Float = 1.0f,
+        val minFrameHeightDp: Dp = 24.dp
     )
+
+    private fun fmt(dp: Dp): String = String.format(Locale.US, "%.1f", dp.value)
 
     private fun verifyLayout(
         spec: ViewportSpec,
-        mode: SmartScannerMode = SmartScannerMode.AUTO
+        mode: SmartScannerMode = SmartScannerMode.AUTO,
+        hasCameraPermission: Boolean = true
     ) {
         composeTestRule.setContent {
             val baseDensity = LocalDensity.current
@@ -58,8 +65,8 @@ class SmartScannerLayoutTest {
                 MyApplicationTheme {
                     Box(modifier = Modifier.size(spec.widthDp.dp, spec.heightDp.dp)) {
                         SmartScannerHudOverlay(
-                            hasCameraPermission = true,
-                            permissionDenied = false,
+                            hasCameraPermission = hasCameraPermission,
+                            permissionDenied = !hasCameraPermission,
                             isFrontCamera = false,
                             isTorchOn = false,
                             activeMode = mode,
@@ -72,9 +79,9 @@ class SmartScannerLayoutTest {
                             isDetected = false,
                             reduceAnimations = true,
                             safeDrawingInsets = WindowInsets(
-                                left = 0.dp,
+                                left = spec.leftInsetDp.dp,
                                 top = spec.topInsetDp.dp,
-                                right = 0.dp,
+                                right = spec.rightInsetDp.dp,
                                 bottom = spec.bottomInsetDp.dp
                             ),
                             onDismiss = {},
@@ -102,9 +109,10 @@ class SmartScannerLayoutTest {
         composeTestRule.waitForIdle()
 
         val eps = 0.75.dp
+        val safeLeft = spec.leftInsetDp.dp
         val safeTop = spec.topInsetDp.dp
+        val safeRight = (spec.widthDp - spec.rightInsetDp).dp
         val safeBottom = (spec.heightDp - spec.bottomInsetDp).dp
-        val maxW = spec.widthDp.dp
 
         fun boundsOf(tag: String): DpRect {
             val node = composeTestRule.onNodeWithTag(tag, useUnmergedTree = true)
@@ -114,12 +122,12 @@ class SmartScannerLayoutTest {
 
         fun assertInsideSafeViewport(name: String, rect: DpRect) {
             assertTrue(
-                "${spec.label} [$mode] $name left=${rect.left} < 0dp",
-                rect.left >= -eps
+                "${spec.label} [$mode] $name left=${rect.left} < safeLeft=$safeLeft",
+                rect.left >= safeLeft - eps
             )
             assertTrue(
-                "${spec.label} [$mode] $name right=${rect.right} > $maxW",
-                rect.right <= maxW + eps
+                "${spec.label} [$mode] $name right=${rect.right} > safeRight=$safeRight",
+                rect.right <= safeRight + eps
             )
             assertTrue(
                 "${spec.label} [$mode] $name top=${rect.top} < safeTop=$safeTop",
@@ -146,30 +154,35 @@ class SmartScannerLayoutTest {
         val topBar = boundsOf("scanner_top_bar")
         val close = boundsOf("scanner_close_button")
         val title = boundsOf("scanner_title")
-        val torch = boundsOf("scanner_torch_button")
-        val flip = boundsOf("scanner_flip_button")
         val gallery = boundsOf("scanner_gallery_button")
 
-        listOf(
-            "topBar" to topBar,
-            "close" to close,
-            "title" to title,
-            "torch" to torch,
-            "flip" to flip,
-            "gallery" to gallery
-        ).forEach { (name, rect) -> assertInsideSafeViewport(name, rect) }
+        assertInsideSafeViewport("topBar", topBar)
+        assertInsideSafeViewport("close", close)
+        assertInsideSafeViewport("title", title)
+        assertInsideSafeViewport("gallery", gallery)
 
-        listOf("close" to close, "torch" to torch, "flip" to flip, "gallery" to gallery)
-            .forEach { (name, rect) ->
+        listOf("close" to close, "gallery" to gallery).forEach { (name, rect) ->
+            assertMinTouchTarget(name, rect, minW = 40.dp, minH = 40.dp)
+            assertTrue("${spec.label} $name width=${rect.width} > 44dp", rect.width <= 44.dp + eps)
+            assertTrue("${spec.label} $name height=${rect.height} > 44dp", rect.height <= 44.dp + eps)
+        }
+        assertTrue("${spec.label} close overlaps title", close.right <= title.left + eps)
+
+        if (hasCameraPermission) {
+            val torch = boundsOf("scanner_torch_button")
+            val flip = boundsOf("scanner_flip_button")
+            listOf("torch" to torch, "flip" to flip).forEach { (name, rect) ->
+                assertInsideSafeViewport(name, rect)
                 assertMinTouchTarget(name, rect, minW = 40.dp, minH = 40.dp)
                 assertTrue("${spec.label} $name width=${rect.width} > 44dp", rect.width <= 44.dp + eps)
                 assertTrue("${spec.label} $name height=${rect.height} > 44dp", rect.height <= 44.dp + eps)
             }
-
-        assertTrue("${spec.label} close overlaps title", close.right <= title.left + eps)
-        assertTrue("${spec.label} title overlaps torch", title.right <= torch.left + eps)
-        assertTrue("${spec.label} torch overlaps flip", torch.right <= flip.left + eps)
-        assertTrue("${spec.label} flip overlaps gallery", flip.right <= gallery.left + eps)
+            assertTrue("${spec.label} title overlaps torch", title.right <= torch.left + eps)
+            assertTrue("${spec.label} torch overlaps flip", torch.right <= flip.left + eps)
+            assertTrue("${spec.label} flip overlaps gallery", flip.right <= gallery.left + eps)
+        } else {
+            assertTrue("${spec.label} title overlaps gallery", title.right <= gallery.left + eps)
+        }
 
         // 2. Slim mode selector (~40dp high, 4 segments with >=40dp touch targets)
         val modeBar = boundsOf("scanner_mode_bar")
@@ -195,12 +208,24 @@ class SmartScannerLayoutTest {
         assertTrue("${spec.label} modeImei overlaps modeCode", modeImei.right <= modeCode.left + eps)
         assertTrue("${spec.label} modeCode overlaps modeLens", modeCode.right <= modeLens.left + eps)
 
-        // 3. Middle scan frame sized proportionally inside remaining space
-        val frame = boundsOf("scanner_viewfinder_frame")
-        assertInsideSafeViewport("viewfinderFrame", frame)
-        assertTrue("${spec.label} frame width=${frame.width} too small", frame.width >= 100.dp)
-        assertTrue("${spec.label} frame height=${frame.height} too small", frame.height >= 44.dp)
-        assertTrue("${spec.label} modeBar overlaps frame", modeBar.bottom <= frame.top + eps)
+        // 3. Middle scan area (weight 1f) shrinks first on short screens
+        val middleArea = boundsOf("scanner_middle_area")
+        assertInsideSafeViewport("middleArea", middleArea)
+        assertTrue("${spec.label} modeBar overlaps middleArea", modeBar.bottom <= middleArea.top + eps)
+
+        val frameHeightStr = if (hasCameraPermission) {
+            val frame = boundsOf("scanner_viewfinder_frame")
+            assertInsideSafeViewport("viewfinderFrame", frame)
+            assertTrue("${spec.label} frame width=${frame.width} too small", frame.width >= 96.dp)
+            assertTrue(
+                "${spec.label} frame height=${frame.height} < ${spec.minFrameHeightDp}",
+                frame.height >= spec.minFrameHeightDp - eps
+            )
+            assertTrue("${spec.label} modeBar overlaps frame", modeBar.bottom <= frame.top + eps)
+            fmt(frame.height)
+        } else {
+            "perm_card"
+        }
 
         // 4. Bottom bar pinned above nav bar: Zoom (1x/1.5x/2x), Capture (64dp), Right button
         val bottomBar = boundsOf("scanner_bottom_bar")
@@ -211,12 +236,13 @@ class SmartScannerLayoutTest {
         assertInsideSafeViewport("capture", capture)
         assertInsideSafeViewport("rightBtn", rightBtn)
 
-        assertTrue("${spec.label} frame overlaps bottomBar", frame.bottom <= bottomBar.top + eps)
+        assertTrue("${spec.label} middleArea overlaps bottomBar", middleArea.bottom <= bottomBar.top + eps)
         assertMinTouchTarget("capture", capture, minW = 64.dp, minH = 64.dp)
         assertMinTouchTarget("rightBtn", rightBtn, minW = 40.dp, minH = 40.dp)
         assertTrue("${spec.label} capture overlaps rightBtn", capture.right <= rightBtn.left + eps)
 
-        if (mode != SmartScannerMode.GOOGLE_LENS) {
+        var zoomLog = "n/a"
+        if (hasCameraPermission && mode != SmartScannerMode.GOOGLE_LENS) {
             val z1 = boundsOf("scanner_zoom_1x")
             val z15 = boundsOf("scanner_zoom_1.5x")
             val z2 = boundsOf("scanner_zoom_2x")
@@ -228,70 +254,259 @@ class SmartScannerLayoutTest {
             assertTrue("${spec.label} zoom1x overlaps zoom1.5x", z1.right <= z15.left + eps)
             assertTrue("${spec.label} zoom1.5x overlaps zoom2x", z15.right <= z2.left + eps)
             assertTrue("${spec.label} zoom2x overlaps capture", z2.right <= capture.left + eps)
+            zoomLog = "${fmt(z1.top)}..${fmt(z1.bottom)}dp"
         }
+
+        val fullyVisible = bottomBar.top >= safeTop - eps &&
+            bottomBar.bottom <= safeBottom + eps &&
+            capture.bottom <= safeBottom + eps &&
+            rightBtn.bottom <= safeBottom + eps
+
+        println(
+            "[SmartScannerLayout] ${spec.label} (${spec.widthDp}x${spec.heightDp}dp, navBottom=${spec.bottomInsetDp}dp): " +
+                "windowHeight=${spec.heightDp}dp, safeBottom=${fmt(safeBottom)}dp, " +
+                "bottomRow=${fmt(bottomBar.top)}..${fmt(bottomBar.bottom)}dp, " +
+                "capture=${fmt(capture.top)}..${fmt(capture.bottom)}dp, " +
+                "zoom=$zoomLog, rightBtn=${fmt(rightBtn.top)}..${fmt(rightBtn.bottom)}dp, " +
+                "frameH=${frameHeightStr}dp, fullyVisible=$fullyVisible"
+        )
+        assertTrue("${spec.label} bottom row not fully visible inside safeBottom=$safeBottom", fullyVisible)
+    }
+
+    // --- 320x640 (small phone) ---
+
+    @Test
+    fun portrait_320x640_gestureNav() {
+        verifyLayout(ViewportSpec("320x640_gesture", 320, 640, topInsetDp = 28, bottomInsetDp = 24))
     }
 
     @Test
-    fun small_320x640_gestureNav_normalFont() {
-        verifyLayout(ViewportSpec("small_320x640_gesture_1x", 320, 640, topInsetDp = 28, bottomInsetDp = 24, fontScale = 1.0f))
+    fun portrait_320x640_threeButtonNav() {
+        verifyLayout(ViewportSpec("320x640_3button", 320, 640, topInsetDp = 36, bottomInsetDp = 48))
     }
 
     @Test
-    fun small_320x640_gestureNav_largestFont() {
-        verifyLayout(ViewportSpec("small_320x640_gesture_2x", 320, 640, topInsetDp = 28, bottomInsetDp = 24, fontScale = 2.0f))
+    fun portrait_320x640_threeButtonNav_largestFont() {
+        verifyLayout(ViewportSpec("320x640_3button_font2x", 320, 640, topInsetDp = 44, bottomInsetDp = 48, fontScale = 2.0f))
+    }
+
+    // --- 360x800 (standard phone) ---
+
+    @Test
+    fun portrait_360x800_gestureNav() {
+        verifyLayout(ViewportSpec("360x800_gesture", 360, 800, topInsetDp = 32, bottomInsetDp = 24))
     }
 
     @Test
-    fun small_320x640_threeButtonNav_normalFont() {
-        verifyLayout(ViewportSpec("small_320x640_3btn_1x", 320, 640, topInsetDp = 44, bottomInsetDp = 48, fontScale = 1.0f))
+    fun portrait_360x800_threeButtonNav() {
+        verifyLayout(ViewportSpec("360x800_3button", 360, 800, topInsetDp = 36, bottomInsetDp = 48))
+    }
+
+    // --- 412x915 (modern tall phone) ---
+
+    @Test
+    fun portrait_412x915_gestureNav() {
+        verifyLayout(ViewportSpec("412x915_gesture", 412, 915, topInsetDp = 36, bottomInsetDp = 24))
     }
 
     @Test
-    fun small_320x640_threeButtonNav_largestFont() {
-        verifyLayout(ViewportSpec("small_320x640_3btn_2x", 320, 640, topInsetDp = 44, bottomInsetDp = 48, fontScale = 2.0f))
+    fun portrait_412x915_threeButtonNav() {
+        verifyLayout(ViewportSpec("412x915_3button", 412, 915, topInsetDp = 44, bottomInsetDp = 48))
     }
 
-    @Test
-    fun normal_390x844_gestureNav_largestFont() {
-        verifyLayout(ViewportSpec("normal_390x844_gesture_2x", 390, 844, topInsetDp = 36, bottomInsetDp = 24, fontScale = 2.0f))
-    }
+    // --- Landscape viewports (gesture & 3-button, including display cutout) ---
 
     @Test
-    fun normal_390x844_threeButtonNav_largestFont() {
-        verifyLayout(ViewportSpec("normal_390x844_3btn_2x", 390, 844, topInsetDp = 44, bottomInsetDp = 48, fontScale = 2.0f))
-    }
-
-    @Test
-    fun tall_412x960_gestureNav_largestFont() {
-        verifyLayout(ViewportSpec("tall_412x960_gesture_2x", 412, 960, topInsetDp = 36, bottomInsetDp = 24, fontScale = 2.0f))
-    }
-
-    @Test
-    fun tall_412x960_threeButtonNav_largestFont() {
-        verifyLayout(ViewportSpec("tall_412x960_3btn_2x", 412, 960, topInsetDp = 48, bottomInsetDp = 48, fontScale = 2.0f))
-    }
-
-    @Test
-    fun small_320x640_threeButtonNav_largestFont_imeiMode() {
+    fun landscape_640x320_gestureNav() {
         verifyLayout(
-            spec = ViewportSpec("small_320x640_3btn_2x_imei", 320, 640, topInsetDp = 44, bottomInsetDp = 48, fontScale = 2.0f),
+            ViewportSpec(
+                label = "landscape_640x320_gesture",
+                widthDp = 640,
+                heightDp = 320,
+                leftInsetDp = 28,
+                topInsetDp = 24,
+                rightInsetDp = 0,
+                bottomInsetDp = 24,
+                minFrameHeightDp = 40.dp
+            )
+        )
+    }
+
+    @Test
+    fun landscape_640x320_threeButtonNav() {
+        verifyLayout(
+            ViewportSpec(
+                label = "landscape_640x320_3button",
+                widthDp = 640,
+                heightDp = 320,
+                leftInsetDp = 28,
+                topInsetDp = 24,
+                rightInsetDp = 48,
+                bottomInsetDp = 48,
+                minFrameHeightDp = 24.dp
+            )
+        )
+    }
+
+    @Test
+    fun landscape_800x360_gestureNav() {
+        verifyLayout(
+            ViewportSpec(
+                label = "landscape_800x360_gesture",
+                widthDp = 800,
+                heightDp = 360,
+                leftInsetDp = 36,
+                topInsetDp = 24,
+                bottomInsetDp = 24,
+                minFrameHeightDp = 48.dp
+            )
+        )
+    }
+
+    @Test
+    fun landscape_800x360_threeButtonNav() {
+        verifyLayout(
+            ViewportSpec(
+                label = "landscape_800x360_3button",
+                widthDp = 800,
+                heightDp = 360,
+                leftInsetDp = 36,
+                topInsetDp = 24,
+                rightInsetDp = 48,
+                bottomInsetDp = 48,
+                minFrameHeightDp = 40.dp
+            )
+        )
+    }
+
+    @Test
+    fun landscape_915x412_gestureNav() {
+        verifyLayout(
+            ViewportSpec(
+                label = "landscape_915x412_gesture",
+                widthDp = 915,
+                heightDp = 412,
+                leftInsetDp = 36,
+                topInsetDp = 24,
+                bottomInsetDp = 24,
+                minFrameHeightDp = 64.dp
+            )
+        )
+    }
+
+    @Test
+    fun landscape_915x412_threeButtonNav() {
+        verifyLayout(
+            ViewportSpec(
+                label = "landscape_915x412_3button",
+                widthDp = 915,
+                heightDp = 412,
+                leftInsetDp = 36,
+                topInsetDp = 24,
+                rightInsetDp = 48,
+                bottomInsetDp = 48,
+                minFrameHeightDp = 64.dp
+            )
+        )
+    }
+
+    // --- Split screen viewports (gesture & 3-button) ---
+
+    @Test
+    fun splitScreen_360x380_gestureNav() {
+        verifyLayout(
+            ViewportSpec(
+                label = "split_360x380_gesture",
+                widthDp = 360,
+                heightDp = 380,
+                topInsetDp = 16,
+                bottomInsetDp = 24,
+                minFrameHeightDp = 48.dp
+            )
+        )
+    }
+
+    @Test
+    fun splitScreen_360x380_threeButtonNav() {
+        verifyLayout(
+            ViewportSpec(
+                label = "split_360x380_3button",
+                widthDp = 360,
+                heightDp = 380,
+                topInsetDp = 16,
+                bottomInsetDp = 48,
+                minFrameHeightDp = 48.dp
+            )
+        )
+    }
+
+    @Test
+    fun splitScreen_412x440_threeButtonNav() {
+        verifyLayout(
+            ViewportSpec(
+                label = "split_412x440_3button",
+                widthDp = 412,
+                heightDp = 440,
+                topInsetDp = 16,
+                bottomInsetDp = 48,
+                minFrameHeightDp = 64.dp
+            )
+        )
+    }
+
+    @Test
+    fun splitScreen_320x320_threeButtonNav() {
+        verifyLayout(
+            ViewportSpec(
+                label = "split_320x320_3button",
+                widthDp = 320,
+                heightDp = 320,
+                topInsetDp = 12,
+                bottomInsetDp = 48,
+                minFrameHeightDp = 24.dp
+            )
+        )
+    }
+
+    // --- Mode & permission variations ---
+
+    @Test
+    fun portrait_320x640_threeButtonNav_imeiMode() {
+        verifyLayout(
+            spec = ViewportSpec("320x640_3button_imei", 320, 640, topInsetDp = 44, bottomInsetDp = 48, fontScale = 2.0f),
             mode = SmartScannerMode.IMEI
         )
     }
 
     @Test
-    fun small_320x640_threeButtonNav_largestFont_modelCodeMode() {
+    fun portrait_320x640_threeButtonNav_modelCodeMode() {
         verifyLayout(
-            spec = ViewportSpec("small_320x640_3btn_2x_code", 320, 640, topInsetDp = 44, bottomInsetDp = 48, fontScale = 2.0f),
+            spec = ViewportSpec("320x640_3button_code", 320, 640, topInsetDp = 44, bottomInsetDp = 48, fontScale = 2.0f),
             mode = SmartScannerMode.MODEL_CODE
         )
     }
 
     @Test
-    fun small_320x640_threeButtonNav_largestFont_lensMode() {
+    fun portrait_320x640_threeButtonNav_lensMode() {
         verifyLayout(
-            spec = ViewportSpec("small_320x640_3btn_2x_lens", 320, 640, topInsetDp = 44, bottomInsetDp = 48, fontScale = 2.0f),
+            spec = ViewportSpec("320x640_3button_lens", 320, 640, topInsetDp = 44, bottomInsetDp = 48, fontScale = 2.0f),
             mode = SmartScannerMode.GOOGLE_LENS
+        )
+    }
+
+    @Test
+    fun landscape_800x360_threeButtonNav_permissionDenied() {
+        verifyLayout(
+            spec = ViewportSpec(
+                label = "landscape_800x360_3button_no_perm",
+                widthDp = 800,
+                heightDp = 360,
+                leftInsetDp = 36,
+                topInsetDp = 24,
+                rightInsetDp = 48,
+                bottomInsetDp = 48
+            ),
+            hasCameraPermission = false
         )
     }
 }

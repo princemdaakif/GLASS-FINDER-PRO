@@ -599,6 +599,50 @@ class MainActivity : ComponentActivity() {
                             correctPin = appLockPin,
                             onUnlocked = { isAppUnlocked = true }
                         )
+                    } else if (showSmartScanner) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            SmartScannerScreen(
+                                initialMode = smartScannerInitialMode,
+                                defaultFlashlight = scannerFlashlight,
+                                hapticFeedbackEnabled = scannerFeedback,
+                                autoSearchAfterScan = autoSearchAfterScan,
+                                saveScanHistory = saveScanHistory,
+                                recentScans = recentScans,
+                                onSaveScanRecord = { record ->
+                                    scope.launch {
+                                        themePreferences.addScanHistoryRecord(record)
+                                    }
+                                },
+                                onSearchModel = { resolvedModel ->
+                                    showSmartScanner = false
+                                    executeUnifiedSearch(resolvedModel)
+                                },
+                                onLaunchGoogleLens = {
+                                    showSmartScanner = false
+                                    val hasCam = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.CAMERA
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (hasCam) {
+                                        launchCameraForLens()
+                                    } else {
+                                        lensCameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                    }
+                                },
+                                showSnackbar = { msg ->
+                                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                                },
+                                onDismiss = { showSmartScanner = false }
+                            )
+                            SnackbarHost(
+                                hostState = snackbarHostState,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                            ) { data ->
+                                NeoSnackbar(message = data.visuals.message)
+                            }
+                        }
                     } else {
                         Scaffold(
                             modifier = Modifier.fillMaxSize(),
@@ -964,42 +1008,6 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             }
-                        }
-
-                        if (showSmartScanner) {
-                            SmartScannerScreen(
-                                initialMode = smartScannerInitialMode,
-                                defaultFlashlight = scannerFlashlight,
-                                hapticFeedbackEnabled = scannerFeedback,
-                                autoSearchAfterScan = autoSearchAfterScan,
-                                saveScanHistory = saveScanHistory,
-                                recentScans = recentScans,
-                                onSaveScanRecord = { record ->
-                                    scope.launch {
-                                        themePreferences.addScanHistoryRecord(record)
-                                    }
-                                },
-                                onSearchModel = { resolvedModel ->
-                                    showSmartScanner = false
-                                    executeUnifiedSearch(resolvedModel)
-                                },
-                                onLaunchGoogleLens = {
-                                    showSmartScanner = false
-                                    val hasCam = ContextCompat.checkSelfPermission(
-                                        context,
-                                        Manifest.permission.CAMERA
-                                    ) == PackageManager.PERMISSION_GRANTED
-                                    if (hasCam) {
-                                        launchCameraForLens()
-                                    } else {
-                                        lensCameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                                    }
-                                },
-                                showSnackbar = { msg ->
-                                    scope.launch { snackbarHostState.showSnackbar(msg) }
-                                },
-                                onDismiss = { showSmartScanner = false }
-                            )
                         }
 
                         if (showManualImeiDialog) {
