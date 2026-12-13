@@ -42,8 +42,10 @@ object ExactModelMatcher {
         val model: String,
         val network: NetworkGen = NetworkGen.UNSPECIFIED
     ) {
+        val compactModel: String = toCompactToken(model)
+        val compactFullKey: String = "${brand.orEmpty()}$compactModel"
         val isValid: Boolean
-            get() = model.isNotEmpty()
+            get() = compactModel.isNotEmpty()
     }
 
     data class ParsedModel(
@@ -179,7 +181,7 @@ object ExactModelMatcher {
     )
 
     private val VARIANT_MULTI_WORD_SUFFIXES: Set<String> = setOf(
-        "pro", "plus", "max", "lite", "fe", "ultra", "neo", "turbo", "+"
+        "pro", "plus", "max", "lite", "fe", "ultra", "neo", "turbo", "power", "+"
     )
 
     private val VARIANT_SINGLE_LETTER_SUFFIXES: Set<Char> = setOf(
@@ -187,8 +189,180 @@ object ExactModelMatcher {
     )
 
     private val VARIANT_ATTACHED_WORD_SUFFIXES: List<String> = listOf(
-        "ultra", "turbo", "plus", "lite", "pro", "max", "neo", "fe"
+        "ultra", "turbo", "power", "plus", "lite", "pro", "max", "neo", "fe"
     )
+
+    // Longest-first unambiguous brand prefixes that can be joined directly to a model name
+    // without a space (e.g. "motog34", "redminote13pro", "1+12r", "vivot5", "samsunga54",
+    // "samsunggalaxya54", "oneplus12r").
+    // Triple = (prefix, canonicalBrand, keepPrefixInModel)
+    private val UNSPACED_LEADING_BRAND_PREFIXES: List<Triple<String, String, Boolean>> = listOf(
+        Triple("samsunggalaxy", "samsung", false),
+        Triple("motorolamoto", "motorola", false),
+        Triple("xiaomiredmi", "redmi", false),
+        Triple("xiaomipoco", "poco", false),
+        Triple("vivoiqoo", "iqoo", false),
+        Triple("opporealme", "realme", false),
+        Triple("huaweihonor", "honor", false),
+        Triple("nothingcmf", "cmf", false),
+        Triple("realmenarzo", "realme", true),
+        Triple("appleiphone", "apple", true),
+        Triple("appleipad", "apple", true),
+        Triple("googlepixel", "google", true),
+        Triple("blackberry", "blackberry", false),
+        Triple("microsoft", "microsoft", false),
+        Triple("motorola", "motorola", false),
+        Triple("micromax", "micromax", false),
+        Triple("samsung", "samsung", false),
+        Triple("oneplus", "oneplus", false),
+        Triple("infinix", "infinix", false),
+        Triple("nothing", "nothing", false),
+        Triple("alcatel", "alcatel", false),
+        Triple("karbonn", "karbonn", false),
+        Triple("xiaomi", "xiaomi", false),
+        Triple("realme", "realme", false),
+        Triple("huawei", "huawei", false),
+        Triple("lenovo", "lenovo", false),
+        Triple("gionee", "gionee", false),
+        Triple("google", "google", false),
+        Triple("galaxy", "samsung", false),
+        Triple("iphone", "apple", true),
+        Triple("redmi", "redmi", false),
+        Triple("honor", "honor", false),
+        Triple("nokia", "nokia", false),
+        Triple("tecno", "tecno", false),
+        Triple("nubia", "nubia", false),
+        Triple("meizu", "meizu", false),
+        Triple("sharp", "sharp", false),
+        Triple("intex", "intex", false),
+        Triple("apple", "apple", false),
+        Triple("pixel", "google", true),
+        Triple("narzo", "realme", true),
+        Triple("moto", "motorola", false),
+        Triple("vivo", "vivo", false),
+        Triple("oppo", "oppo", false),
+        Triple("poco", "poco", false),
+        Triple("iqoo", "iqoo", false),
+        Triple("lava", "lava", false),
+        Triple("asus", "asus", false),
+        Triple("sony", "sony", false),
+        Triple("itel", "itel", false),
+        Triple("ipad", "apple", true),
+        Triple("hmd", "hmd", false),
+        Triple("cmf", "cmf", false),
+        Triple("htc", "htc", false),
+        Triple("zte", "zte", false),
+        Triple("tcl", "tcl", false),
+        Triple("1+", "oneplus", false)
+    )
+
+    // Longest-first known words inside unspaced model tokens for clean display formatting
+    // (e.g. "note13pro" -> "Note 13 Pro", "g34power" -> "G34 Power", "nordce4lite" -> "Nord CE 4 Lite").
+    private val COMPACT_DISPLAY_MODEL_WORDS: List<String> = listOf(
+        "phantom", "iphone", "stylus", "fusion", "active", "vision",
+        "ultra", "power", "prime", "turbo", "smart", "spark", "camon",
+        "narzo", "phone", "pixel", "magic", "youth", "style",
+        "note", "plus", "lite", "mini", "nord", "reno", "find", "edge",
+        "razr", "pova", "nova", "mate", "pura", "fold", "flip", "ipad",
+        "play", "zero", "core", "zoom", "pure",
+        "pro+", "pro", "max", "neo", "ace", "hot", "tab", "pad", "pop",
+        "ce", "fe", "se", "gt"
+    )
+
+    /**
+     * Converts any model/query text to a single compact comparison key:
+     * lowercase, spaces and hyphens removed, and `'+'` preserved.
+     */
+    fun toCompactToken(raw: String): String {
+        if (raw.isEmpty()) return ""
+        val sb = StringBuilder(raw.length)
+        for (ch in raw) {
+            if (ch.isLetterOrDigit() || ch == '+') {
+                sb.append(ch.lowercaseChar())
+            }
+        }
+        return sb.toString()
+    }
+
+    /**
+     * Converts a typed search string or candidate phone label into a unified compact search key
+     * for live & local autocomplete suggestions:
+     * - Lowercase, removes spaces and hyphens, keeps `'+'`
+     * - Normalizes leading brand short forms (`moto` -> `motorola`, `1+` / `one plus` -> `oneplus`)
+     * - Strips optional `"galaxy"` after `"samsung"` and optional `"moto"` after `"motorola"`
+     *
+     * Examples:
+     * - `"motog3"` -> `"motorolag3"`, matching `"Motorola G34"` (`"motorolag34"`)
+     * - `"1+12"` / `"one plus 12"` -> `"oneplus12"`, matching `"OnePlus 12R"` (`"oneplus12r"`)
+     * - `"samsunga5"` -> `"samsunga5"`, matching `"Samsung Galaxy A54"` (`"samsunga54"`)
+     * - `"redminote13"` -> `"redminote13"`, matching `"Redmi Note 13 Pro"` (`"redminote13pro"`)
+     */
+    fun toCompactSearchKey(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val translated = translateChineseBrands(trimmed)
+        val noBrackets = stripBracketText(translated)
+        var compact = toCompactToken(noBrackets)
+        if (compact.isEmpty()) return ""
+
+        compact = when {
+            compact.startsWith("1+") -> "oneplus" + compact.substring(2)
+            compact.startsWith("oneplus") -> compact
+            compact.startsWith("motorolamoto") -> "motorola" + compact.substring("motorolamoto".length)
+            compact.startsWith("motorola") -> compact
+            compact.startsWith("moto") -> "motorola" + compact.substring(4)
+            compact.startsWith("samsunggalaxy") -> "samsung" + compact.substring("samsunggalaxy".length)
+            compact.startsWith("galaxy") -> "samsung" + compact.substring("galaxy".length)
+            else -> compact
+        }
+        return compact
+    }
+
+    /**
+     * Expands short/unspaced user input into a clean spaced query for Room/GSMArena autocomplete
+     * while typing (e.g. `"motog3"` -> `"Motorola G3"`, `"1+12"` -> `"OnePlus 12"`,
+     * `"redminote13"` -> `"Redmi Note 13"`, `"samsunga5"` -> `"Samsung A5"`).
+     */
+    fun expandQueryForAutocomplete(rawQuery: String): String {
+        val trimmed = rawQuery.trim()
+        if (trimmed.length < 2) return trimmed
+        val parsed = parseKey(trimmed)
+        if (parsed.isValid) {
+            return formatModelDisplay(
+                key = parsed,
+                include5GTag = parsed.network == NetworkGen.G5,
+                expandUnspacedWords = true
+            )
+        }
+        // Partial brand prefix while typing (e.g. "moto" -> "Motorola", "1+" -> "OnePlus")
+        val lower = trimmed.lowercase(Locale.ROOT).replace('-', ' ').trim()
+        return when (lower) {
+            "moto" -> "Motorola"
+            "1+", "one plus" -> "OnePlus"
+            else -> trimmed
+        }
+    }
+
+    /**
+     * Resolves the proper human-readable phone model name to display after searching and to pass
+     * to GSMArena / fallback photo & spec fetchers:
+     * - `"Motog34"`, `"moto g34"`, `"MOTO-G34"`, `"Motorola G34"` -> `"Motorola G34"`
+     * - `"redminote13pro"` -> `"Redmi Note 13 Pro"`
+     * - `"1+12r"` -> `"OnePlus 12R"`
+     * - `"vivot5"` -> `"Vivo T5"`
+     * - `"samsunga54"`, `"Samsung A54"`, `"Samsung Galaxy A54"` -> `"Samsung A54"`
+     */
+    fun formatProperDisplayName(rawQuery: String): String {
+        val trimmed = rawQuery.trim()
+        if (trimmed.isEmpty()) return ""
+        val parsed = parseKey(trimmed)
+        if (!parsed.isValid) return trimmed
+        return formatModelDisplay(
+            key = parsed,
+            include5GTag = parsed.network == NetworkGen.G5,
+            expandUnspacedWords = true
+        )
+    }
 
     private fun isOpenBracket(c: Char): Boolean =
         c == '(' || c == '[' || c == '{' || c == '（' || c == '【'
@@ -346,25 +520,53 @@ object ExactModelMatcher {
         }
         if (tokens.isEmpty()) return ModelKey(brand = null, model = "")
 
-        // Split compact "1+n6" -> ["1+", "n6"]
+        // Split compact "1+12r" -> ["1+", "12r"]
         val firstToken = tokens[0]
         if (firstToken.startsWith("1+") && firstToken.length > 2) {
             tokens[0] = "1+"
             tokens.add(1, firstToken.substring(2))
-        } else {
-            // Handle hyphen-joined leading brand (e.g. "vivo-t5" -> ["vivo", "t5"])
-            val hyphenIdx = firstToken.indexOf('-')
-            if (hyphenIdx > 0 && hyphenIdx < firstToken.length - 1) {
-                val leftPart = firstToken.substring(0, hyphenIdx)
-                val rightPart = firstToken.substring(hyphenIdx + 1)
-                if (leftPart in KNOWN_SINGLE_BRANDS && rightPart.isNotEmpty() && !isGlassCodeOrNonModel(firstToken)) {
-                    tokens[0] = leftPart
-                    tokens.add(1, rightPart)
+        }
+
+        var (detectedBrand, modelTokens) = separateBrandAndModel(tokens)
+
+        // If no spaced brand matched, check for unspaced leading brand + model across all brands
+        // (e.g. "motog34", "redminote13pro", "vivot5", "samsunga54", "samsunggalaxya54", "oneplus12r").
+        if (detectedBrand == null && modelTokens.isNotEmpty()) {
+            val unspaced = splitUnspacedLeadingBrand(modelTokens[0])
+            if (unspaced != null) {
+                detectedBrand = unspaced.first
+                val rest = ArrayList<String>(modelTokens.size)
+                if (unspaced.second.isNotEmpty()) {
+                    rest.add(unspaced.second)
+                }
+                if (modelTokens.size > 1) {
+                    rest.addAll(modelTokens.subList(1, modelTokens.size))
+                }
+                modelTokens = rest
+            }
+        }
+
+        // Handle optional "galaxy" attached to model after "samsung" (e.g. "samsung galaxya54")
+        // and optional "moto" attached to model after "motorola" (e.g. "motorola motog34").
+        if (modelTokens.isNotEmpty()) {
+            val head = modelTokens[0]
+            val mutableModelTokens = modelTokens.toMutableList()
+            when {
+                detectedBrand == "samsung" && head.startsWith("galaxy") && head.length > 6 -> {
+                    mutableModelTokens[0] = head.substring(6)
+                    modelTokens = mutableModelTokens
+                }
+                detectedBrand == "motorola" && head.startsWith("moto") && head.length > 4 -> {
+                    mutableModelTokens[0] = head.substring(4)
+                    modelTokens = mutableModelTokens
+                }
+                detectedBrand == "oneplus" && head.startsWith("oneplus") && head.length > 7 -> {
+                    mutableModelTokens[0] = head.substring(7)
+                    modelTokens = mutableModelTokens
                 }
             }
         }
 
-        val (detectedBrand, modelTokens) = separateBrandAndModel(tokens)
         val model = modelTokens.joinToString(" ").trim()
         if (!isValidModelName(model, detectedBrand ?: inheritedBrand)) {
             return ModelKey(brand = null, model = "")
@@ -372,6 +574,33 @@ object ExactModelMatcher {
 
         val finalBrand = detectedBrand ?: inheritedBrand?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }
         return ModelKey(brand = finalBrand, model = model, network = resolvedNetwork)
+    }
+
+    private fun splitUnspacedLeadingBrand(token: String): Pair<String, String>? {
+        val lower = token.lowercase(Locale.ROOT)
+        for ((prefix, canonicalBrand, keepPrefix) in UNSPACED_LEADING_BRAND_PREFIXES) {
+            if (lower.startsWith(prefix) && lower.length > prefix.length) {
+                var remainder = if (keepPrefix) {
+                    when (prefix) {
+                        "realmenarzo" -> lower.substring("realme".length)
+                        "appleiphone", "appleipad" -> lower.substring("apple".length)
+                        "googlepixel" -> lower.substring("google".length)
+                        else -> lower
+                    }
+                } else {
+                    lower.substring(prefix.length)
+                }
+                if (canonicalBrand == "samsung" && remainder.startsWith("galaxy") && remainder.length > 6) {
+                    remainder = remainder.substring(6)
+                } else if (canonicalBrand == "motorola" && remainder.startsWith("moto") && remainder.length > 4) {
+                    remainder = remainder.substring(4)
+                }
+                if (remainder.isNotEmpty()) {
+                    return canonicalBrand to remainder
+                }
+            }
+        }
+        return null
     }
 
     /**
@@ -464,8 +693,8 @@ object ExactModelMatcher {
         if (candidate.brand != null && query.brand != null && candidate.brand != query.brand) {
             return false
         }
-        val candBase = extractBaseModel(candidate.model)
-        val queryBase = extractBaseModel(query.model)
+        val candBase = toCompactToken(extractBaseModel(candidate.model))
+        val queryBase = toCompactToken(extractBaseModel(query.model))
         if (candBase.isEmpty() || queryBase.isEmpty()) return false
         return candBase == queryBase
     }
@@ -536,7 +765,7 @@ object ExactModelMatcher {
         modelHasBoth4GAnd5G: Boolean = false
     ): Boolean {
         if (!candidate.isValid || !query.isValid) return false
-        if (candidate.model != query.model) return false
+        if (candidate.compactModel != query.compactModel) return false
         if (candidate.brand != null && query.brand != null && candidate.brand != query.brand) {
             return false
         }
@@ -605,7 +834,7 @@ object ExactModelMatcher {
                 else -> 0
             }
             if (bit != 0) {
-                flagsByModel[key.model] = (flagsByModel[key.model] ?: 0) or bit
+                flagsByModel[key.compactModel] = (flagsByModel[key.compactModel] ?: 0) or bit
             }
         }
         val dual = HashSet<String>()
@@ -964,9 +1193,19 @@ object ExactModelMatcher {
      * `ModelKey("oneplus", "n6")` -> `"OnePlus N6"`,
      * `ModelKey("iqoo", "z11x")` -> `"iQOO Z11X"`.
      */
-    fun formatModelDisplay(key: ModelKey, include5GTag: Boolean = false): String {
+    fun formatModelDisplay(
+        key: ModelKey,
+        include5GTag: Boolean = false,
+        expandUnspacedWords: Boolean = false
+    ): String {
         if (!key.isValid) return ""
-        val formattedTokens = key.model.split(' ').filter { it.isNotEmpty() }.map { token ->
+        val rawTokens = key.model.split(' ').filter { it.isNotEmpty() }
+        val expandedTokens = if (expandUnspacedWords) {
+            rawTokens.flatMap { splitCompactModelWords(it) }
+        } else {
+            rawTokens
+        }
+        val formattedTokens = expandedTokens.map { token ->
             formatModelToken(token)
         }
         val modelPart = formattedTokens.joinToString(" ")
@@ -979,21 +1218,104 @@ object ExactModelMatcher {
         if (brand.isNullOrBlank()) return "$modelPart$networkSuffix"
 
         val brandDisplay = formatBrandDisplay(brand)
-        val firstLower = key.model.substringBefore(' ').lowercase(Locale.ROOT)
+        val firstLower = expandedTokens.firstOrNull()?.lowercase(Locale.ROOT).orEmpty()
         return when {
             brand == "apple" && (firstLower == "iphone" || firstLower == "ipad") -> "$modelPart$networkSuffix"
             else -> "$brandDisplay $modelPart$networkSuffix"
         }
     }
 
+    /**
+     * Splits an unspaced model token into readable words for display formatting ONLY
+     * (never affects exact compact-key comparison):
+     * - `"note13pro"` -> `["note", "13", "pro"]`
+     * - `"g34power"` -> `["g34", "power"]`
+     * - `"nordce4lite"` -> `["nord", "ce", "4", "lite"]`
+     * - `"s23fe"` -> `["s23", "fe"]`
+     * - `"g34"` -> `["g34"]`, `"12r"` -> `["12r"]`, `"t5x"` -> `["t5x"]`, `"a54"` -> `["a54"]`
+     */
+    private fun splitCompactModelWords(token: String): List<String> {
+        val lower = token.lowercase(Locale.ROOT)
+        if (lower.length <= 4) return listOf(lower)
+        if (lower in TITLE_CASE_MODEL_WORDS || lower in UPPERCASE_MODEL_WORDS) return listOf(lower)
+
+        val out = ArrayList<String>(4)
+        var i = 0
+        while (i < lower.length) {
+            var matchedWord: String? = null
+            for (word in COMPACT_DISPLAY_MODEL_WORDS) {
+                if (!lower.startsWith(word, startIndex = i)) continue
+                val end = i + word.length
+                val prevOk = i == 0 || lower[i - 1].isDigit() || out.isNotEmpty()
+                val nextOk = end == lower.length ||
+                    lower[end].isDigit() ||
+                    lower[end] == '+' ||
+                    COMPACT_DISPLAY_MODEL_WORDS.any { lower.startsWith(it, startIndex = end) }
+                // Avoid splitting a 2-letter uppercase word (ce/fe/se/gt) out of an ordinary word
+                // unless bounded by start/digit/known-word on BOTH sides.
+                val shortWordOk = word.length > 2 || (
+                    (i == 0 || lower[i - 1].isDigit() || out.isNotEmpty()) &&
+                        (end == lower.length || lower[end].isDigit() || COMPACT_DISPLAY_MODEL_WORDS.any { lower.startsWith(it, startIndex = end) })
+                    )
+                if (prevOk && nextOk && shortWordOk) {
+                    matchedWord = word
+                    break
+                }
+            }
+            if (matchedWord != null) {
+                out.add(matchedWord)
+                i += matchedWord.length
+            } else {
+                // Consume an alphanumeric series chunk (e.g. "g34", "13", "12r", "s23", "2a", "s24+")
+                val start = i
+                // Consume leading letters only up to digits (or next known word)
+                while (i < lower.length && lower[i].isLetter()) {
+                    if (i > start && COMPACT_DISPLAY_MODEL_WORDS.any { w ->
+                            w.length >= 3 && lower.startsWith(w, startIndex = i)
+                        }
+                    ) {
+                        break
+                    }
+                    i++
+                }
+                while (i < lower.length && lower[i].isDigit()) {
+                    i++
+                }
+                // Keep a single attached suffix letter or '+' (e.g. "12r", "t5x", "2a", "s24+")
+                // unless a known word starts right after the digits (e.g. "13pro", "34power", "23fe").
+                if (i < lower.length && lower[i] == '+') {
+                    i++
+                } else if (i < lower.length && lower[i].isLetter() && i > start && lower[i - 1].isDigit()) {
+                    val startsKnownWord = COMPACT_DISPLAY_MODEL_WORDS.any { w ->
+                        lower.startsWith(w, startIndex = i) && (
+                            i + w.length == lower.length ||
+                                lower[i + w.length].isDigit() ||
+                                lower[i + w.length] == '+' ||
+                                COMPACT_DISPLAY_MODEL_WORDS.any { lower.startsWith(it, startIndex = i + w.length) }
+                            )
+                    }
+                    if (!startsKnownWord) {
+                        i++
+                        if (i < lower.length && lower[i] == '+') i++
+                    }
+                }
+                if (i == start) i++
+                out.add(lower.substring(start, i))
+            }
+        }
+        return if (out.isEmpty()) listOf(lower) else out
+    }
+
     private fun formatModelToken(token: String): String {
         val lower = token.lowercase(Locale.ROOT)
+        if (lower.endsWith('+') && lower.length > 1) {
+            val base = lower.dropLast(1)
+            TITLE_CASE_MODEL_WORDS[base]?.let { return "${it}+" }
+        }
         TITLE_CASE_MODEL_WORDS[lower]?.let { return it }
         if (lower in UPPERCASE_MODEL_WORDS) return lower.uppercase(Locale.ROOT)
-        // Alphanumeric model codes like "t5", "t5x", "a6x", "y500s", "y500i", "z11xa", "p4r", "n6"
+        // Alphanumeric model codes like "t5", "t5x", "a6x", "y500s", "y500i", "z11xa", "p4r", "n6", "12r"
         if (lower.any { it.isDigit() }) {
-            // Preserve lowercase trailing 'i' in names like "Y500i" if digit precedes a single 'i'?
-            // Standard uppercase model code (e.g. T5, T5X, A6X, Y500I, Z11X, N6) is crisp and uniform.
             return lower.uppercase(Locale.ROOT)
         }
         return if (lower.length <= 2) {
@@ -1083,7 +1405,11 @@ object ExactModelMatcher {
     }
 
     private fun normalizeLowerCollapseAndExtractNetwork(raw: String): Pair<String, NetworkGen> {
-        val lowered = raw.lowercase(Locale.ROOT).replace('／', '/')
+        val lowered = raw.lowercase(Locale.ROOT)
+            .replace('／', '/')
+            .replace('-', ' ')
+            .replace('–', ' ')
+            .replace('—', ' ')
         val rawTokens = lowered.split(' ', '\t', '\n', '\r').filter { it.isNotEmpty() }
         if (rawTokens.isEmpty()) return "" to NetworkGen.UNSPECIFIED
 

@@ -123,7 +123,7 @@ object GlassGroupMerger {
         val queryKey = ExactModelMatcher.parseKey(trimmedQuery)
         if (!queryKey.isValid) return emptyList()
 
-        val queryIsDual = queryKey.model in dualNetworkModels ||
+        val queryIsDual = queryKey.compactModel in dualNetworkModels ||
             CatalogCorrections.isDualNetworkModel(queryKey)
 
         data class RawGroupInput(
@@ -171,9 +171,9 @@ object GlassGroupMerger {
         val preferredDisplayBySig = HashMap<String, String>()
 
         if (queryKey.brand != null) {
-            val qBucket = queryKey.model to CatalogSearchIndex.networkBucketFor(queryKey, dualNetworkModels)
+            val qBucket = queryKey.compactModel to CatalogSearchIndex.networkBucketFor(queryKey, dualNetworkModels)
             brandsByModelBucket.getOrPut(qBucket) { LinkedHashSet() }.add(queryKey.brand)
-            brandsByModel.getOrPut(queryKey.model) { LinkedHashSet() }.add(queryKey.brand)
+            brandsByModel.getOrPut(queryKey.compactModel) { LinkedHashSet() }.add(queryKey.brand)
         }
 
         for (rawGroup in rawGroups) {
@@ -182,11 +182,11 @@ object GlassGroupMerger {
                 if (!key.isValid) continue
                 val brand = key.brand ?: continue
                 val netBucket = CatalogSearchIndex.networkBucketFor(key, dualNetworkModels)
-                val modelBucket = key.model to netBucket
+                val modelBucket = key.compactModel to netBucket
                 brandsByModelBucket.getOrPut(modelBucket) { LinkedHashSet() }.add(brand)
-                brandsByModel.getOrPut(key.model) { LinkedHashSet() }.add(brand)
+                brandsByModel.getOrPut(key.compactModel) { LinkedHashSet() }.add(brand)
 
-                val sig = "$brand|${key.model}|$netBucket"
+                val sig = "$brand|${key.compactModel}|$netBucket"
                 val currentBest = preferredDisplayBySig[sig]
                 if (currentBest == null || isBetterDisplayName(currentBest, entry.displayName)) {
                     preferredDisplayBySig[sig] = entry.displayName
@@ -292,13 +292,13 @@ object GlassGroupMerger {
             if (ExactModelMatcher.isSiblingVariantOfQuery(key, queryKey, modelHasBoth4GAnd5G = queryIsDual)) continue
 
             val netBucket = CatalogSearchIndex.networkBucketFor(key, dualNetworkModels)
-            val modelBucket = key.model to netBucket
+            val modelBucket = key.compactModel to netBucket
             val resolvedBrand = key.brand
                 ?: brandsByModelBucket[modelBucket]?.singleOrNull()
-                ?: brandsByModel[key.model]?.singleOrNull()
+                ?: brandsByModel[key.compactModel]?.singleOrNull()
 
             val brandMap = byModelBucket.getOrPut(modelBucket) { LinkedHashMap() }
-            val sig = "${resolvedBrand.orEmpty()}|${key.model}|$netBucket"
+            val sig = "${resolvedBrand.orEmpty()}|${key.compactModel}|$netBucket"
             val preferredLabel = preferredDisplayBySig[sig] ?: entry.displayName
             val existing = brandMap[resolvedBrand]
             if (existing == null) {
@@ -384,25 +384,47 @@ object GlassGroupMerger {
 
     /**
      * Strict typed-text suggestion matcher for autocomplete dropdown:
-     * returns true ONLY when every typed word matches the candidate model/brand text
-     * (case-insensitive, allowing compact spacing like `"s23fe"` <-> `"S23 FE"`).
+     * normalizes both the typed text and candidate model/brand into the unified compact key
+     * (lowercase, spaces & hyphens removed, `'+'` kept, `moto` -> `motorola`, `1+` / `one plus` ->
+     * `oneplus`, optional Samsung `galaxy`) so typing `"motog3"`, `"1+12"`, `"samsunga5"`,
+     * `"redminote13"`, or `"vivot5"` matches immediately without fuzzy guessing.
      */
     fun matchesTypedQuery(
         candidateModel: String,
         candidateBrand: String,
         typedQuery: String
     ): Boolean {
+        val typedCompact = ExactModelMatcher.toCompactSearchKey(typedQuery)
+        if (typedCompact.isEmpty()) return false
+
+        val candModelCompact = ExactModelMatcher.toCompactSearchKey(candidateModel)
+        val candBrandCompact = ExactModelMatcher.toCompactSearchKey(candidateBrand)
+        val candFullCompact = if (candBrandCompact.isNotEmpty() && !candModelCompact.startsWith(candBrandCompact)) {
+            ExactModelMatcher.toCompactSearchKey("$candidateBrand $candidateModel")
+        } else {
+            candModelCompact
+        }
+
+        if (candFullCompact.contains(typedCompact) || candModelCompact.contains(typedCompact)) {
+            return true
+        }
+
+        // Also allow spaced multi-word queries where tokens appear in any order or with a gap
+        // (e.g. "Samsung 54" matching "Samsung Galaxy A54"), normalizing brand short forms per token.
         val qClean = NON_ALNUM_KEEP_PLUS_REGEX.replace(typedQuery.trim().lowercase(Locale.ROOT), " ").trim()
-        if (qClean.isEmpty()) return false
         val queryTokens = qClean.split(' ').filter { it.isNotEmpty() }
-        if (queryTokens.isEmpty()) return false
+        if (queryTokens.size <= 1) return false
 
-        val fullCandidate = "$candidateBrand $candidateModel".lowercase(Locale.ROOT)
-        val candNormalized = NON_ALNUM_KEEP_PLUS_REGEX.replace(fullCandidate, " ").trim()
-        val candCompact = candNormalized.replace(" ", "")
-
-        return queryTokens.all { token ->
-            candNormalized.contains(token) || candCompact.contains(token)
+        return queryTokens.all { rawToken ->
+            val normalizedToken = when (rawToken) {
+                "moto" -> "motorola"
+                "1+" -> "oneplus"
+                "galaxy" -> ""
+                else -> rawToken
+            }
+            normalizedToken.isEmpty() ||
+                candFullCompact.contains(normalizedToken) ||
+                candModelCompact.contains(normalizedToken)
         }
     }
 }

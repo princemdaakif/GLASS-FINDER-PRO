@@ -46,6 +46,7 @@ internal object BrandNormalization {
     private val ALL_LEADING_BRANDS: List<String> = listOf(
         "hmd global",
         "sony ericsson",
+        "one plus",
         "motorola",
         "microsoft",
         "blackberry",
@@ -88,9 +89,56 @@ internal object BrandNormalization {
         "pixel",
         "iphone",
         "ipad",
+        "1+",
         "mt",
         "mi",
         "lg"
+    )
+
+    private val UNSPACED_LEADING_BRANDS: List<String> = listOf(
+        "motorola",
+        "microsoft",
+        "blackberry",
+        "samsung",
+        "oneplus",
+        "infinix",
+        "nothing",
+        "micromax",
+        "alcatel",
+        "karbonn",
+        "lenovo",
+        "xiaomi",
+        "realme",
+        "google",
+        "huawei",
+        "gionee",
+        "apple",
+        "honor",
+        "nokia",
+        "tecno",
+        "meizu",
+        "sharp",
+        "intex",
+        "redmi",
+        "vivo",
+        "oppo",
+        "iqoo",
+        "poco",
+        "asus",
+        "sony",
+        "itel",
+        "lava",
+        "moto",
+        "hmd",
+        "zte",
+        "htc",
+        "tcl",
+        "cmf",
+        "galaxy",
+        "pixel",
+        "iphone",
+        "ipad",
+        "1+"
     )
 
     // Sub-brands that are distinct product lines within a parent OEM (do not collapse Xiaomi 13 with Redmi 13,
@@ -112,7 +160,7 @@ internal object BrandNormalization {
         if (value.isBlank()) return ""
         val sb = StringBuilder(value.length)
         for (ch in value) {
-            if (ch.isLetterOrDigit()) {
+            if (ch.isLetterOrDigit() || ch == '+') {
                 sb.append(ch.lowercaseChar())
             }
         }
@@ -131,6 +179,14 @@ internal object BrandNormalization {
                 return prefix to ""
             }
             if (lower.startsWith("$prefix ") || lower.startsWith("$prefix-")) {
+                val rest = trimmed.substring(prefix.length).trimStart(' ', '-')
+                if (rest.isNotBlank()) {
+                    return prefix to rest
+                }
+            }
+        }
+        for (prefix in UNSPACED_LEADING_BRANDS) {
+            if (lower.startsWith(prefix) && lower.length > prefix.length) {
                 val rest = trimmed.substring(prefix.length).trimStart(' ', '-')
                 if (rest.isNotBlank()) {
                     return prefix to rest
@@ -227,6 +283,7 @@ internal object BrandNormalization {
 
     private fun normalizePrimaryBrandToken(raw: String): String = when (raw.lowercase(Locale.ROOT).trim()) {
         "mt", "moto" -> "motorola"
+        "1+", "one plus" -> "oneplus"
         "galaxy" -> "samsung"
         "hmd global" -> "hmd"
         "mi" -> "xiaomi"

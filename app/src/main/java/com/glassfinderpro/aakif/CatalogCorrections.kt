@@ -118,7 +118,7 @@ object CatalogCorrections {
         if (!key.isValid) return null
         return rules.firstOrNull { rule ->
             rule.defaultNetwork != null &&
-                rule.modelKey.model == key.model &&
+                rule.modelKey.compactModel == key.compactModel &&
                 (rule.modelKey.brand == null || key.brand == null || rule.modelKey.brand == key.brand)
         }?.defaultNetwork
     }
@@ -144,7 +144,7 @@ object CatalogCorrections {
 
         for (rule in rules) {
             if (normalizedCode !in rule.blockedGroupCodes) continue
-            if (rule.modelKey.model != queryKey.model) continue
+            if (rule.modelKey.compactModel != queryKey.compactModel) continue
             if (rule.modelKey.brand != null && queryKey.brand != null && rule.modelKey.brand != queryKey.brand) {
                 continue
             }

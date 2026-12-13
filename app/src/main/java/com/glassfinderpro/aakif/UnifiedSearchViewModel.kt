@@ -123,6 +123,12 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
     private var catalogRefreshJob: Job? = null
     private var gsmArenaCardJob: Job? = null
     private var deviceSpecJob: Job? = null
+    private var photoTimeoutJob: Job? = null
+
+    @Volatile
+    private var photoTimedOutForQuery: String? = null
+
+    internal var photoLoadingTimeoutMs: Long = 10_000L
 
     init {
         CatalogCorrections.init(appContext)
@@ -332,17 +338,29 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         }
 
         autocompleteJob = viewModelScope.launch(Dispatchers.IO + safeHandler) {
-            val cachedHits = gsmArenaRepository.searchCachedAutocomplete(
-                query = trimmed,
+            val expandedLookup = ExactModelMatcher.expandQueryForAutocomplete(trimmed)
+            val cachedPrimary = gsmArenaRepository.searchCachedAutocomplete(
+                query = expandedLookup,
                 limit = 15,
                 filter = DeviceTypeFilter.ALL
             ).filter { GlassGroupMerger.matchesTypedQuery(it.model, it.brand, trimmed) }
+            val cachedHits = if (!expandedLookup.equals(trimmed, ignoreCase = true) && cachedPrimary.size < 15) {
+                val rawCached = gsmArenaRepository.searchCachedAutocomplete(
+                    query = trimmed,
+                    limit = 15,
+                    filter = DeviceTypeFilter.ALL
+                ).filter { GlassGroupMerger.matchesTypedQuery(it.model, it.brand, trimmed) }
+                (cachedPrimary + rawCached).distinctBy { it.modelKey }
+            } else {
+                cachedPrimary
+            }
 
             val localCatalogHits = buildLocalCatalogSuggestions(trimmed, limit = 15)
             val immediateMerged = mergeAndFilterSuggestions(
                 primary = cachedHits,
                 secondary = localCatalogHits,
                 typedQuery = trimmed,
+                rankQuery = expandedLookup,
                 limit = 15
             )
 
@@ -368,8 +386,14 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
             delay(85L)
 
             val liveHits = try {
-                gsmArenaRepository.searchLiveAutocomplete(trimmed, limit = 25)
+                val primaryLive = gsmArenaRepository.searchLiveAutocomplete(expandedLookup, limit = 25)
                     .filter { GlassGroupMerger.matchesTypedQuery(it.model, it.brand, trimmed) }
+                if (primaryLive.isNotEmpty() || expandedLookup.equals(trimmed, ignoreCase = true)) {
+                    primaryLive
+                } else {
+                    gsmArenaRepository.searchLiveAutocomplete(trimmed, limit = 25)
+                        .filter { GlassGroupMerger.matchesTypedQuery(it.model, it.brand, trimmed) }
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Throwable) {
@@ -380,6 +404,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                 primary = immediateMerged,
                 secondary = liveHits,
                 typedQuery = trimmed,
+                rankQuery = expandedLookup,
                 limit = 15
             )
             _uiState.update {
@@ -418,6 +443,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         primary: List<AutocompletePhoneItem>,
         secondary: List<AutocompletePhoneItem>,
         typedQuery: String,
+        rankQuery: String = typedQuery,
         limit: Int
     ): List<AutocompletePhoneItem> {
         val merged = LinkedHashMap<String, AutocompletePhoneItem>(primary.size + secondary.size)
@@ -443,7 +469,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         }
         return gsmArenaRepository.rankAutocompleteItems(
             items = merged.values.toList(),
-            rawQuery = typedQuery,
+            rawQuery = rankQuery,
             limit = limit
         ).filter { GlassGroupMerger.matchesTypedQuery(it.model, it.brand, typedQuery) }
     }
@@ -520,10 +546,10 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         initialDeviceSpec: DeviceSpecEntity? = null,
         fromLatestLaunches: Boolean = false
     ) {
-        val q = query.trim()
+        val rawInput = query.trim()
         dismissAutocomplete()
 
-        if (q.isEmpty()) {
+        if (rawInput.isEmpty()) {
             if (_uiState.value.selectedMeiboCategoryId.isEmpty()) {
                 resetAll()
             } else {
@@ -532,6 +558,9 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
             return
         }
 
+        val q = initialDeviceSpec?.model?.takeIf { it.isNotBlank() }
+            ?: ExactModelMatcher.formatProperDisplayName(rawInput)
+
         if (saveHistory) {
             saveSearchHistoryAsync(q)
         }
@@ -539,7 +568,6 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         val immediateTopSpec = initialDeviceSpec ?: GsmArenaRepository.buildFallbackDeviceSpec(q)
         val snapshotBefore = _uiState.value
         val pref = preferenceOverride ?: snapshotBefore.aiModelPreference
-        val currentCategoryId = snapshotBefore.selectedMeiboCategoryId
 
         val parsedQueryKey = ExactModelMatcher.parseKey(q)
         val immediateModelCard = GsmArenaModelCardState(
@@ -562,13 +590,17 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         neMinuteJob?.cancel()
         gsmArenaCardJob?.cancel()
         deviceSpecJob?.cancel()
+        photoTimeoutJob?.cancel()
+        photoTimedOutForQuery = null
 
         // Fast-path: if pre-normalized local index is already in memory and not bypassing cache,
         // compute O(1) match list immediately on Dispatchers.Default and defer GSMArena until after!
         val preloadedIndex = catalogIndexRepository.getCurrentIndex()
         val hasWarmIndex = !preloadedIndex.isEmpty && !bypassCache
         val isLatestLaunchQuery = fromLatestLaunches ||
-            latestLaunchesRepository.snapshot.value.phones.any { it.modelName.equals(q, ignoreCase = true) }
+            latestLaunchesRepository.snapshot.value.phones.any {
+                ExactModelMatcher.isExactMatch(it.modelName, q)
+            }
 
         _uiState.update {
             it.copy(
@@ -655,6 +687,11 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
 
             // Launch GSMArena photo & specs lookup strictly AFTER compatible models appear
             val resolvedBrandHint = inferResolvedBrandHint(q, outcome)
+            val fetchQuery = if (resolvedBrandHint != null && GsmArenaRepository.extractBrandFromModel(q).isBlank()) {
+                "$resolvedBrandHint $q"
+            } else {
+                q
+            }
             launchDeviceSpecLookup(
                 query = q,
                 preferredDetailUrl = preferredGsmArenaUrl,
@@ -663,11 +700,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
             )
             launchGsmArenaCardLookup(
                 activeQuery = q,
-                fetchQuery = if (resolvedBrandHint != null && GsmArenaRepository.extractBrandFromModel(q).isBlank()) {
-                    "$resolvedBrandHint $q"
-                } else {
-                    q
-                }
+                fetchQuery = fetchQuery
             )
         }
     }
@@ -748,8 +781,34 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    private fun startPhotoLoadingTimeout(activeQuery: String) {
+        photoTimeoutJob?.cancel()
+        photoTimedOutForQuery = null
+        photoTimeoutJob = viewModelScope.launch(Dispatchers.Default + safeHandler) {
+            delay(photoLoadingTimeoutMs)
+            photoTimedOutForQuery = activeQuery
+            _uiState.update { state ->
+                if (!state.activeQuery.equals(activeQuery, ignoreCase = true)) return@update state
+                val currentCard = state.gsmArenaCardState
+                val hasPhoto = !currentCard.photoUri.isNullOrBlank() ||
+                    !state.activeDeviceSpec?.imageUrl.isNullOrBlank()
+                if (hasPhoto || !currentCard.isLoading) {
+                    state
+                } else {
+                    state.copy(
+                        gsmArenaCardState = currentCard.copy(
+                            isLoading = false,
+                            showViewOnGsmArenaButton = true
+                        )
+                    )
+                }
+            }
+        }
+    }
+
     private fun launchGsmArenaCardLookup(activeQuery: String, fetchQuery: String = activeQuery) {
         gsmArenaCardJob?.cancel()
+        startPhotoLoadingTimeout(activeQuery)
         gsmArenaCardJob = viewModelScope.launch(Dispatchers.IO + safeHandler) {
             gsmArenaModelCardRepository.loadModelCard(fetchQuery) { cardState ->
                 _uiState.update { state ->
@@ -758,8 +817,13 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                     val fallbackPhoto = activeSpec?.imageUrl
                         ?.takeIf { GsmArenaRepository.isTrustedDeviceImageUrl(it) }
                     val mergedPhoto = cardState.photoUri?.takeIf { it.isNotBlank() } ?: fallbackPhoto
+                    if (mergedPhoto != null) {
+                        photoTimeoutJob?.cancel()
+                    }
                     val hasGsmSpecs = cardState.specs != null
-                    val stillWaitingForFallback = !cardState.isLoading &&
+                    val timedOut = photoTimedOutForQuery.equals(activeQuery, ignoreCase = true)
+                    val stillWaitingForFallback = !timedOut &&
+                        !cardState.isLoading &&
                         mergedPhoto == null &&
                         deviceSpecJob?.isActive == true
                     val mergedCard = cardState.copy(
@@ -780,7 +844,8 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                             activeSpec?.formattedDeviceTypeLabel() ?: cardState.deviceTypeLabel
                         },
                         photoUri = mergedPhoto,
-                        isLoading = (cardState.isLoading || stillWaitingForFallback) && mergedPhoto == null
+                        isLoading = !timedOut && (cardState.isLoading || stillWaitingForFallback) && mergedPhoto == null,
+                        showViewOnGsmArenaButton = (cardState.showViewOnGsmArenaButton || timedOut) && mergedPhoto == null
                     )
                     state.copy(gsmArenaCardState = mergedCard)
                 }
@@ -914,6 +979,8 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         autocompleteJob?.cancel()
         gsmArenaCardJob?.cancel()
         deviceSpecJob?.cancel()
+        photoTimeoutJob?.cancel()
+        photoTimedOutForQuery = null
         val current = _uiState.value
         _uiState.value = UnifiedSearchUiState(
             meiboCategories = current.meiboCategories,

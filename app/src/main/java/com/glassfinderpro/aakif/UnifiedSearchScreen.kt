@@ -54,6 +54,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,6 +62,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -463,14 +465,15 @@ private fun CatalogSearchLoadingCard(
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CompactDeviceSpecHeaderCard(
+internal fun CompactDeviceSpecHeaderCard(
     cardState: GsmArenaModelCardState,
     deviceSpec: DeviceSpec?,
     fallbackTitle: String,
     cardRadius: androidx.compose.ui.unit.Dp,
     onPhotoClick: (photoUrl: String, title: String, subtitle: String) -> Unit,
     onViewPhotoClick: (modelName: String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    photoTimeoutMs: Long = 10_000L
 ) {
     val colors = NeoTheme.colors
     val context = LocalContext.current
@@ -544,6 +547,18 @@ private fun CompactDeviceSpecHeaderCard(
         }
     }
 
+    var photoLoadTimedOut by remember(cardState.query, photoUri) { mutableStateOf(false) }
+    var photoLoadedSuccessfully by remember(cardState.query, photoUri) { mutableStateOf(false) }
+
+    LaunchedEffect(cardState.query, photoUri, cardState.isLoading, photoLoadedSuccessfully) {
+        if (!photoLoadedSuccessfully && !photoLoadTimedOut && (photoUri != null || cardState.isLoading)) {
+            delay(photoTimeoutMs)
+            if (!photoLoadedSuccessfully) {
+                photoLoadTimedOut = true
+            }
+        }
+    }
+
     NeoCard(
         modifier = modifier
             .fillMaxWidth()
@@ -562,7 +577,7 @@ private fun CompactDeviceSpecHeaderCard(
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 // Left: 62x82dp white rounded GSMArena photo frame (tap to zoom) OR fallback "View photo" button
-                if (coilImageRequest != null && photoUri != null) {
+                if (coilImageRequest != null && photoUri != null && !photoLoadTimedOut) {
                     val lightboxSubtitle = listOfNotNull(
                         displayBrand.takeIf { it.isNotBlank() },
                         verifiedDisplayPill ?: specs?.screenSize?.takeIf { it.isNotBlank() },
@@ -583,6 +598,13 @@ private fun CompactDeviceSpecHeaderCard(
                             contentDescription = "Photo of $displayTitle — tap to zoom",
                             contentScale = ContentScale.Fit,
                             filterQuality = FilterQuality.High,
+                            onSuccess = {
+                                photoLoadedSuccessfully = true
+                                photoLoadTimedOut = false
+                            },
+                            onError = {
+                                photoLoadTimedOut = true
+                            },
                             loading = {
                                 Box(
                                     modifier = Modifier
@@ -591,7 +613,9 @@ private fun CompactDeviceSpecHeaderCard(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
+                                        modifier = Modifier
+                                            .size(18.dp)
+                                            .testTag("photo_loading_spinner"),
                                         strokeWidth = 2.dp,
                                         color = colors.accent
                                     )
@@ -618,13 +642,15 @@ private fun CompactDeviceSpecHeaderCard(
                             .size(width = 62.dp, height = 82.dp)
                             .testTag("spec_header_photo")
                     ) {
-                        if (cardState.isLoading) {
+                        if (cardState.isLoading && !photoLoadTimedOut) {
                             Box(
                                 modifier = Modifier.fillMaxSize(),
                                 contentAlignment = Alignment.Center
                             ) {
                                 CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .testTag("photo_loading_spinner"),
                                     strokeWidth = 2.dp,
                                     color = colors.accent
                                 )
@@ -930,7 +956,9 @@ private fun ViewPhotoFallbackContent(
         Modifier.fillMaxSize()
     }
     Column(
-        modifier = clickMod.padding(horizontal = 6.dp, vertical = 8.dp),
+        modifier = clickMod
+            .padding(horizontal = 6.dp, vertical = 8.dp)
+            .testTag("view_photo_fallback_button"),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {

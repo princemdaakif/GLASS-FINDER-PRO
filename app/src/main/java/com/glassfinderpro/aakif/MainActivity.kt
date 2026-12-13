@@ -385,9 +385,10 @@ class MainActivity : ComponentActivity() {
                     keyboardController?.hide()
                     if (q.isEmpty()) return
 
-                    searchInputText = q
+                    val properName = ExactModelMatcher.formatProperDisplayName(q)
+                    searchInputText = properName
                     unifiedSearchViewModel.searchAll(
-                        query = q,
+                        query = properName,
                         bypassCache = bypassCache,
                         saveHistory = !noSearchHistory,
                         fromLatestLaunches = fromLatestLaunches

@@ -133,11 +133,11 @@ internal class CatalogSearchIndex private constructor(
             )
         }
 
-        val isDual = queryKey.model in dualNetworkModels || CatalogCorrections.isDualNetworkModel(queryKey)
+        val isDual = queryKey.compactModel in dualNetworkModels || CatalogCorrections.isDualNetworkModel(queryKey)
         val groupLogs = ArrayList<String>()
 
         val matchedMeiboMolds = ArrayList<IndexedMeiboMold>()
-        for (mold in meiboByModelKey[queryKey.model].orEmpty()) {
+        for (mold in meiboByModelKey[queryKey.compactModel].orEmpty()) {
             val matchingEntries = mold.entries.filter {
                 ExactModelMatcher.isExactMatch(it.key, queryKey, modelHasBoth4GAnd5G = isDual)
             }
@@ -159,7 +159,7 @@ internal class CatalogSearchIndex private constructor(
         }
 
         val matchedNeMinuteMolds = ArrayList<IndexedNeMinuteMold>()
-        for (mold in neMinuteByModelKey[queryKey.model].orEmpty()) {
+        for (mold in neMinuteByModelKey[queryKey.compactModel].orEmpty()) {
             val matchingEntries = mold.entries.filter {
                 ExactModelMatcher.isExactMatch(it.key, queryKey, modelHasBoth4GAnd5G = isDual)
             }
@@ -295,8 +295,8 @@ internal class CatalogSearchIndex private constructor(
                     }
                     if (entry.key.isValid) {
                         allKeys.add(entry.key)
-                        if (addedModels.add(entry.key.model)) {
-                            mByModel.getOrPut(entry.key.model) { ArrayList(2) }.add(mold)
+                        if (addedModels.add(entry.key.compactModel)) {
+                            mByModel.getOrPut(entry.key.compactModel) { ArrayList(2) }.add(mold)
                         }
                     }
                 }
@@ -327,8 +327,8 @@ internal class CatalogSearchIndex private constructor(
                         }
                         if (entry.key.isValid) {
                             allKeys.add(entry.key)
-                            if (addedModels.add(entry.key.model)) {
-                                nByModel.getOrPut(entry.key.model) { ArrayList(2) }.add(mold)
+                            if (addedModels.add(entry.key.compactModel)) {
+                                nByModel.getOrPut(entry.key.compactModel) { ArrayList(2) }.add(mold)
                             }
                         }
                     }
@@ -351,7 +351,7 @@ internal class CatalogSearchIndex private constructor(
             key: ExactModelMatcher.ModelKey,
             dualNetworkModels: Set<String>
         ): String {
-            val isDual = key.model in dualNetworkModels || CatalogCorrections.isDualNetworkModel(key)
+            val isDual = key.compactModel in dualNetworkModels || CatalogCorrections.isDualNetworkModel(key)
             if (!isDual) return "ANY"
             val defaultNet = CatalogCorrections.defaultNetworkFor(key) ?: ExactModelMatcher.NetworkGen.G5
             return when (key.network) {
@@ -373,7 +373,7 @@ internal class CatalogSearchIndex private constructor(
             meiboMolds: List<IndexedMeiboMold>,
             neMinuteMolds: List<IndexedNeMinuteMold>,
             dualNetworkModels: Set<String> = emptySet(),
-            queryIsDual: Boolean = queryKey.model in dualNetworkModels || CatalogCorrections.isDualNetworkModel(queryKey)
+            queryIsDual: Boolean = queryKey.compactModel in dualNetworkModels || CatalogCorrections.isDualNetworkModel(queryKey)
         ): List<MatchedModelProvenance> {
             if (meiboMolds.isEmpty() && neMinuteMolds.isEmpty()) return emptyList()
 
@@ -397,7 +397,7 @@ internal class CatalogSearchIndex private constructor(
                 val key = entry.key
                 if (!key.isValid) return
                 if (ExactModelMatcher.isSiblingVariantOfQuery(key, queryKey, modelHasBoth4GAnd5G = queryIsDual)) return
-                val bucket = key.model to networkBucketFor(key, dualNetworkModels)
+                val bucket = key.compactModel to networkBucketFor(key, dualNetworkModels)
                 val brandMap = byModelBucket.getOrPut(bucket) { LinkedHashMap() }
                 val existing = brandMap[key.brand]
                 if (existing == null) {
