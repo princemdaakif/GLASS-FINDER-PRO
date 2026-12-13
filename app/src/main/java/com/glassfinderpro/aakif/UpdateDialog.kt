@@ -70,29 +70,40 @@ fun BackgroundUpdateStatusBanner(
     val versionLabel = release?.versionName ?: BuildConfig.VERSION_NAME
 
     val (headline, progressFraction, isIndeterminate, isError) = when {
-        installState is InstallState.Installing -> {
-            QuadState("Installing v$versionLabel automatically...", null, true, false)
+        installState is InstallState.Verifying -> {
+            QuadState("Verifying v$versionLabel signature...", null, true, false)
         }
-        installState is InstallState.PendingUserConfirmation -> {
-            QuadState("Confirm system prompt for v$versionLabel", null, true, false)
+        installState is InstallState.ReadyForBackgroundInstall -> {
+            QuadState("Update v$versionLabel ready • Installs in background", null, false, false)
+        }
+        installState is InstallState.Installing -> {
+            QuadState("Installing v$versionLabel...", null, true, false)
+        }
+        installState is InstallState.PendingUserConfirmation ||
+            installState is InstallState.PendingLegacyOneTap -> {
+            QuadState("Update ready, tap to install v$versionLabel", null, false, false)
+        }
+        installState is InstallState.Cancelled -> {
+            QuadState("Update cancelled • Tap to install v$versionLabel", null, false, true)
         }
         installState is InstallState.SignatureConflict -> {
             QuadState("Update needs one-time signature fix • Tap", null, false, true)
         }
         installState is InstallState.Failed -> {
-            QuadState("Update install paused • Tap to retry", null, false, true)
+            QuadState("Update install failed • Tap for details", null, false, true)
         }
         downloadState is UpdateDownloadState.Downloading -> {
             val pct = (downloadState.progress * 100f).toInt().coerceIn(0, 100)
+            val prefix = if (downloadState.resumedFromBytes > 0L) "Resuming" else "Downloading"
             val text = if (downloadState.totalBytes > 0L) {
-                "Downloading v$versionLabel • $pct%"
+                "$prefix v$versionLabel • $pct%"
             } else {
-                "Downloading v$versionLabel..."
+                "$prefix v$versionLabel..."
             }
             QuadState(text, downloadState.progress, downloadState.totalBytes <= 0L, false)
         }
         downloadState is UpdateDownloadState.Error -> {
-            QuadState("Update download failed • Tap to retry", null, false, true)
+            QuadState("Download paused • Tap to resume", null, false, true)
         }
         else -> QuadState("", null, false, false)
     }
@@ -122,19 +133,30 @@ fun BackgroundUpdateStatusBanner(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    if (isError) {
-                        Icon(
-                            imageVector = Icons.Default.WarningAmber,
-                            contentDescription = "Update status warning",
-                            tint = colors.error,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    } else {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = colors.accent
-                        )
+                    when {
+                        isError -> {
+                            Icon(
+                                imageVector = Icons.Default.WarningAmber,
+                                contentDescription = "Update status warning",
+                                tint = colors.error,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        isIndeterminate || progressFraction != null -> {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.accent
+                            )
+                        }
+                        else -> {
+                            Icon(
+                                imageVector = Icons.Default.SystemUpdate,
+                                contentDescription = "Update ready",
+                                tint = colors.accent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                     Text(
                         text = headline,
@@ -205,9 +227,9 @@ private data class QuadState(
  * Professional Material 3 in-app auto-updater dialog backed by AppUpdateManager's
  * application-scoped singleton CoroutineScope:
  * - Minimizing or dismissing the dialog NEVER cancels an active background download or install.
- * - One-click Update Now checks "Install unknown apps" permission, auto-resumes on ON_RESUME,
- *   downloads via dual-endpoint GitHub asset streaming with PK magic validation, and immediately
- *   commits via PackageInstaller.Session (silent on supported Android 12+ updates).
+ * - Launches Android 12+ confirmation intents and Android 11- one-tap installs directly from the
+ *   foreground Activity via ActivityResultLauncher so BAL never blocks them and returning from
+ *   the system sheet always reports the real Success, Cancelled, or Error status.
  */
 @Composable
 fun AppUpdateDialog(
@@ -233,11 +255,114 @@ fun AppUpdateDialog(
 
     var waitingForInstallPermission by remember { mutableStateOf(false) }
     var permissionDeniedHint by remember { mutableStateOf(false) }
+    var launchedConfirmSessionId by remember { mutableIntStateOf(Int.MIN_VALUE) }
+    var launchedLegacyApkPath by remember { mutableStateOf<String?>(null) }
+
+    // Track dialog visibility so UpdateInstallReceiver knows whether to post fallback notification
+    DisposableEffect(Unit) {
+        AppUpdateManager.setUpdateDialogVisible(true)
+        onDispose {
+            AppUpdateManager.setUpdateDialogVisible(false)
+        }
+    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { _ ->
         // Non-blocking: download & install continue regardless of notification permission
+    }
+
+    // Launches Android 12+ STATUS_PENDING_USER_ACTION confirmIntent directly from foreground Activity
+    val confirmInstallLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        val current = AppUpdateManager.installState.value
+        if (current is InstallState.PendingUserConfirmation) {
+            AppUpdateManager.reconcileAfterConfirmationReturned(
+                context = context,
+                expectedSessionId = current.sessionId,
+                versionName = current.versionName
+            )
+        }
+    }
+
+    // Launches Android 11-and-lower normal one-tap install directly from foreground Activity
+    val legacyOneTapLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        val current = AppUpdateManager.installState.value
+        if (current is InstallState.PendingLegacyOneTap) {
+            AppUpdateManager.reconcileLegacyOneTapReturned(
+                context = context,
+                versionName = current.versionName
+            )
+        }
+    }
+
+    fun launchConfirmIntentNow(pending: InstallState.PendingUserConfirmation) {
+        val confirm = pending.confirmIntent
+        if (confirm == null) {
+            AppUpdateManager.retryInstallOrDownload(context, release, forceRetry = true)
+            return
+        }
+        try {
+            // Strip FLAG_ACTIVITY_NEW_TASK so ActivityResultLauncher receives the return callback cleanly
+            val foregroundIntent = android.content.Intent(confirm).apply {
+                flags = flags and android.content.Intent.FLAG_ACTIVITY_NEW_TASK.inv()
+            }
+            confirmInstallLauncher.launch(foregroundIntent)
+        } catch (e: Exception) {
+            AppUpdateManager.showTapToInstallNotification(
+                context = context,
+                versionName = pending.versionName,
+                apkPath = pending.apkPath
+            )
+            AppUpdateManager.reportInstallFailure(
+                context,
+                e.localizedMessage ?: "Unable to open Android installer confirmation."
+            )
+        }
+    }
+
+    fun launchLegacyOneTapNow(pending: InstallState.PendingLegacyOneTap) {
+        val intent = AppUpdateManager.createLegacyOneTapInstallIntent(context, pending.apkFile)
+        if (intent == null) {
+            AppUpdateManager.reportInstallFailure(
+                context,
+                "Unable to open Android package installer."
+            )
+            return
+        }
+        try {
+            legacyOneTapLauncher.launch(intent)
+        } catch (e: Exception) {
+            AppUpdateManager.reportInstallFailure(
+                context,
+                e.localizedMessage ?: "Unable to open Android package installer."
+            )
+        }
+    }
+
+    // Automatically open confirmation prompt once when PackageInstaller requests user action
+    LaunchedEffect(installState) {
+        when (val ist = installState) {
+            is InstallState.PendingUserConfirmation -> {
+                if (launchedConfirmSessionId != ist.sessionId) {
+                    launchedConfirmSessionId = ist.sessionId
+                    launchConfirmIntentNow(ist)
+                }
+            }
+            is InstallState.PendingLegacyOneTap -> {
+                if (launchedLegacyApkPath != ist.apkFile.absolutePath) {
+                    launchedLegacyApkPath = ist.apkFile.absolutePath
+                    launchLegacyOneTapNow(ist)
+                }
+            }
+            else -> {
+                launchedConfirmSessionId = Int.MIN_VALUE
+                launchedLegacyApkPath = null
+            }
+        }
     }
 
     fun maybeRequestPostNotifications() {
@@ -250,12 +375,13 @@ fun AppUpdateDialog(
         }
     }
 
-    fun startBackgroundDownloadAndAutoInstall() {
+    fun startForegroundDownloadAndInstall() {
         permissionDeniedHint = false
         AppUpdateManager.startBackgroundDownloadAndInstall(
             context = context,
             release = release,
-            minimized = false
+            minimized = false,
+            deferInstallUntilBackground = false
         )
     }
 
@@ -264,7 +390,7 @@ fun AppUpdateDialog(
         waitingForInstallPermission = false
         if (AppUpdateManager.canInstallUnknownApps(context)) {
             permissionDeniedHint = false
-            AppUpdateManager.retryInstallOrDownload(context, release)
+            AppUpdateManager.retryInstallOrDownload(context, release, forceRetry = true)
         } else {
             permissionDeniedHint = true
         }
@@ -291,10 +417,21 @@ fun AppUpdateDialog(
 
     fun requestPermissionThenStartUpdate() {
         if (AppUpdateManager.canInstallUnknownApps(context)) {
-            if (installState is InstallState.Failed || installState is InstallState.PendingUserConfirmation) {
-                AppUpdateManager.retryInstallOrDownload(context, release, forceRetry = true)
-            } else {
-                startBackgroundDownloadAndAutoInstall()
+            when (val ist = installState) {
+                is InstallState.PendingUserConfirmation -> {
+                    launchConfirmIntentNow(ist)
+                }
+                is InstallState.PendingLegacyOneTap -> {
+                    launchLegacyOneTapNow(ist)
+                }
+                is InstallState.ReadyForBackgroundInstall,
+                is InstallState.Cancelled,
+                is InstallState.Failed -> {
+                    AppUpdateManager.retryInstallOrDownload(context, release, forceRetry = true)
+                }
+                else -> {
+                    startForegroundDownloadAndInstall()
+                }
             }
         } else {
             permissionDeniedHint = false
@@ -310,8 +447,9 @@ fun AppUpdateDialog(
     }
 
     val isDownloading = downloadState is UpdateDownloadState.Downloading
+    val isVerifying = installState is InstallState.Verifying
     val isInstalling = installState is InstallState.Installing
-    val isBusy = isDownloading || isInstalling
+    val isBusy = isDownloading || isVerifying || isInstalling
 
     val sanitizedChangelog = remember(release.changelog) {
         AppUpdateManager.sanitizeReleaseChangelog(release.changelog)
@@ -418,13 +556,14 @@ fun AppUpdateDialog(
             is UpdateDownloadState.Downloading -> {
                 val pct = (st.progress * 100f).toInt().coerceIn(0, 100)
                 val filledSegments = (st.progress * 10f).toInt().coerceIn(1, 10)
+                val label = if (st.resumedFromBytes > 0L) "Resuming APK · $pct%" else "Downloading APK · $pct%"
                 Spacer(modifier = Modifier.height(14.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Downloading APK · $pct%",
+                        text = label,
                         style = NeoTextStyles.MonoSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.textPrimary
                     )
@@ -451,7 +590,7 @@ fun AppUpdateDialog(
                     contentPadding = PaddingValues(12.dp)
                 ) {
                     Text(
-                        text = "Download failed: ${st.message}",
+                        text = "Download paused: ${st.message}",
                         style = NeoTextStyles.Subtitle.copy(fontSize = 12.5.sp),
                         color = colors.error
                     )
@@ -460,8 +599,83 @@ fun AppUpdateDialog(
             else -> Unit
         }
 
-        // Automatic PackageInstaller session status area
+        // PackageInstaller / verification / real install status area
         when (val ist = installState) {
+            is InstallState.Verifying -> {
+                Spacer(modifier = Modifier.height(14.dp))
+                NeoCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = 12.dp,
+                    backgroundColor = colors.accentContainer,
+                    borderColor = colors.accent.copy(alpha = 0.45f),
+                    contentPadding = PaddingValues(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.5.dp,
+                            color = colors.accent
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Verifying update package...",
+                                style = NeoTextStyles.Subtitle.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = "Checking package name, version & signing certificate",
+                                style = NeoTextStyles.MonoSmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+                }
+            }
+
+            is InstallState.ReadyForBackgroundInstall -> {
+                Spacer(modifier = Modifier.height(14.dp))
+                NeoCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = 12.dp,
+                    backgroundColor = AccentEmerald.copy(alpha = 0.12f),
+                    borderColor = AccentEmerald.copy(alpha = 0.45f),
+                    contentPadding = PaddingValues(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Verified,
+                            contentDescription = "Update verified",
+                            tint = AccentEmerald,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Update v${ist.versionName} verified & ready",
+                                style = NeoTextStyles.Subtitle.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                    "Installs automatically when you leave the app, or tap Install Now."
+                                } else {
+                                    "Tap Install Now to finish updating with one tap."
+                                },
+                                style = NeoTextStyles.Subtitle.copy(fontSize = 12.sp),
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+                }
+            }
+
             is InstallState.Installing -> {
                 Spacer(modifier = Modifier.height(14.dp))
                 NeoCard(
@@ -483,12 +697,12 @@ fun AppUpdateDialog(
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Installing update automatically...",
+                                text = "Installing update...",
                                 style = NeoTextStyles.Subtitle.copy(fontWeight = FontWeight.SemiBold),
                                 color = colors.textPrimary
                             )
                             Text(
-                                text = "Committing Glass Finder v${ist.versionName}",
+                                text = "Applying verified Glass Finder v${ist.versionName}",
                                 style = NeoTextStyles.MonoSmall,
                                 color = colors.textSecondary
                             )
@@ -509,21 +723,58 @@ fun AppUpdateDialog(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.5.dp,
-                            color = colors.accent
+                        Icon(
+                            imageVector = Icons.Default.TouchApp,
+                            contentDescription = "Confirmation required",
+                            tint = colors.accent,
+                            modifier = Modifier.size(20.dp)
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Opening system installer confirmation...",
+                                text = "Update ready, tap to install",
                                 style = NeoTextStyles.Subtitle.copy(fontWeight = FontWeight.SemiBold),
                                 color = colors.textPrimary
                             )
                             Text(
-                                text = "Confirm the Android prompt to finish installing v${ist.versionName}.",
+                                text = "Confirm the Android prompt to install v${ist.versionName}.",
+                                style = NeoTextStyles.Subtitle.copy(fontSize = 12.sp),
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+                }
+            }
+
+            is InstallState.PendingLegacyOneTap -> {
+                Spacer(modifier = Modifier.height(14.dp))
+                NeoCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = 12.dp,
+                    backgroundColor = colors.accentContainer,
+                    borderColor = colors.accent.copy(alpha = 0.45f),
+                    contentPadding = PaddingValues(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.TouchApp,
+                            contentDescription = "One-tap install",
+                            tint = colors.accent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Update ready, tap to install",
+                                style = NeoTextStyles.Subtitle.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = "Tap Install in Android's installer to update to v${ist.versionName}.",
                                 style = NeoTextStyles.Subtitle.copy(fontSize = 12.sp),
                                 color = colors.textSecondary
                             )
@@ -553,10 +804,46 @@ fun AppUpdateDialog(
                             modifier = Modifier.size(20.dp)
                         )
                         Text(
-                            text = "Glass Finder v${ist.versionName} installed successfully!",
+                            text = "Updated to version ${ist.versionName}",
                             style = NeoTextStyles.Subtitle.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.textPrimary
                         )
+                    }
+                }
+            }
+
+            is InstallState.Cancelled -> {
+                Spacer(modifier = Modifier.height(14.dp))
+                NeoCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = 12.dp,
+                    backgroundColor = AccentAmber.copy(alpha = 0.14f),
+                    borderColor = AccentAmber.copy(alpha = 0.55f),
+                    contentPadding = PaddingValues(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Cancel,
+                            contentDescription = "Installation cancelled",
+                            tint = AccentAmber,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Installation Cancelled",
+                                style = NeoTextStyles.Subtitle.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = ist.message,
+                                style = NeoTextStyles.Subtitle.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                                color = colors.textSecondary
+                            )
+                        }
                     }
                 }
             }
@@ -588,7 +875,7 @@ fun AppUpdateDialog(
                             )
                         }
                         Text(
-                            text = "This update is signed with a new release certificate that differs from the older version on your phone. Export your settings in Settings → Backup, uninstall the old build once, and install this update — all future updates will install automatically.",
+                            text = "This update is signed with a different certificate than the build on your phone. Export your settings in Settings → Backup, uninstall the old build once, and install this update — all future updates will install automatically.",
                             style = NeoTextStyles.Subtitle.copy(fontSize = 12.sp, lineHeight = 17.sp),
                             color = colors.textPrimary
                         )
@@ -630,7 +917,7 @@ fun AppUpdateDialog(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // Action buttons driven by application-scoped download + PackageInstaller state
+        // Action buttons driven by real download + verification + PackageInstaller state
         when {
             isDownloading -> {
                 NeoPrimaryButton(
@@ -661,7 +948,7 @@ fun AppUpdateDialog(
                 )
             }
 
-            isInstalling -> {
+            isVerifying || isInstalling -> {
                 NeoPrimaryButton(
                     text = "Minimize to Background",
                     leadingIcon = Icons.Default.OpenInNewOff,
@@ -737,7 +1024,100 @@ fun AppUpdateDialog(
                 )
             }
 
-            installState is InstallState.Failed || installState is InstallState.PendingUserConfirmation -> {
+            installState is InstallState.PendingUserConfirmation ||
+                installState is InstallState.PendingLegacyOneTap -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    NeoSecondaryButton(
+                        text = "Later",
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            AppUpdateManager.clearCompletedOrErrorStateIfIdle()
+                            onDismiss()
+                        },
+                        backgroundColor = colors.secondaryCard,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("dismiss_update_dialog_button")
+                    )
+                    NeoPrimaryButton(
+                        text = "Confirm Install",
+                        leadingIcon = Icons.Default.SystemUpdate,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            requestPermissionThenStartUpdate()
+                        },
+                        modifier = Modifier
+                            .weight(1.4f)
+                            .testTag("confirm_install_update_button")
+                    )
+                }
+            }
+
+            installState is InstallState.ReadyForBackgroundInstall -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    NeoSecondaryButton(
+                        text = "Later",
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onDismiss()
+                        },
+                        backgroundColor = colors.secondaryCard,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("dismiss_update_dialog_button")
+                    )
+                    NeoPrimaryButton(
+                        text = "Install Now",
+                        leadingIcon = Icons.Default.SystemUpdate,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            requestPermissionThenStartUpdate()
+                        },
+                        modifier = Modifier
+                            .weight(1.4f)
+                            .testTag("install_ready_update_button")
+                    )
+                }
+            }
+
+            installState is InstallState.Cancelled -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    NeoSecondaryButton(
+                        text = "Later",
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            AppUpdateManager.clearCompletedOrErrorStateIfIdle()
+                            onDismiss()
+                        },
+                        backgroundColor = colors.secondaryCard,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("dismiss_update_dialog_button")
+                    )
+                    NeoPrimaryButton(
+                        text = "Install Again",
+                        leadingIcon = Icons.Default.SystemUpdate,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            requestPermissionThenStartUpdate()
+                        },
+                        modifier = Modifier
+                            .weight(1.4f)
+                            .testTag("install_again_update_button")
+                    )
+                }
+            }
+
+            installState is InstallState.Failed -> {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -770,7 +1150,7 @@ fun AppUpdateDialog(
 
             else -> {
                 val primaryLabel = when {
-                    downloadState is UpdateDownloadState.Error -> "Retry Update"
+                    downloadState is UpdateDownloadState.Error -> "Resume Update"
                     permissionDeniedHint -> "Grant & Update Now"
                     else -> "Update Now"
                 }

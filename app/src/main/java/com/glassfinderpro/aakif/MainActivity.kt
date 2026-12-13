@@ -66,11 +66,24 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity() {
 
     private val unifiedSearchViewModel: UnifiedSearchViewModel by viewModels()
+    private val pendingTapInstallIntent = kotlinx.coroutines.flow.MutableStateFlow<android.content.Intent?>(null)
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(AppUpdateManager.EXTRA_OPEN_PENDING_INSTALL, false)) {
+            pendingTapInstallIntent.value = intent
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+
+        if (intent?.getBooleanExtra(AppUpdateManager.EXTRA_OPEN_PENDING_INSTALL, false) == true) {
+            pendingTapInstallIntent.value = intent
+        }
 
         val themePreferences by lazy { ThemePreferences(applicationContext) }
         val pinnedStorage by lazy { PinnedGlassStorage(applicationContext) }
@@ -176,7 +189,7 @@ class MainActivity : ComponentActivity() {
                 var isAppUnlocked by remember(appLockEnabled) { mutableStateOf(!appLockEnabled) }
 
                 val hasSeenTips by themePreferences.hasSeenTips.collectAsState(initial = true)
-                val autoBackgroundUpdate by themePreferences.autoBackgroundUpdate.collectAsStateWithLifecycle(initialValue = false)
+                val autoBackgroundUpdate by themePreferences.autoBackgroundUpdate.collectAsStateWithLifecycle(initialValue = true)
                 val bgUpdateRelease by AppUpdateManager.activeRelease.collectAsStateWithLifecycle()
                 val bgDownloadState by AppUpdateManager.downloadState.collectAsStateWithLifecycle()
                 val bgInstallState by AppUpdateManager.installState.collectAsStateWithLifecycle()
@@ -190,11 +203,14 @@ class MainActivity : ComponentActivity() {
                     if (AppUpdateManager.isUpdateWorkActive() || AppUpdateManager.isAwaitingInstallConfirmation()) {
                         return
                     }
-                    if (autoBackgroundUpdate && AppUpdateManager.canInstallUnknownApps(applicationContext)) {
+                    if (autoBackgroundUpdate) {
+                        // Download & verify in background and defer installing until app leaves foreground
+                        // so active searches are never closed.
                         AppUpdateManager.startBackgroundDownloadAndInstall(
                             context = applicationContext,
                             release = release,
-                            minimized = true
+                            minimized = true,
+                            deferInstallUntilBackground = true
                         )
                     } else if (dismissedUpdateVersionThisSession != release.versionName) {
                         pendingUpdateRelease = release
@@ -297,6 +313,87 @@ class MainActivity : ComponentActivity() {
                 var showToolsMenu by remember { mutableStateOf(false) }
                 var activeTool by remember { mutableStateOf<AppToolId?>(null) }
                 var searchInputText by remember { mutableStateOf("") }
+
+                // Launchers for tapping the "Update ready, tap to install" notification directly from foreground Activity
+                val notifConfirmInstallLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.StartActivityForResult()
+                ) {
+                    val current = AppUpdateManager.installState.value
+                    if (current is InstallState.PendingUserConfirmation) {
+                        AppUpdateManager.reconcileAfterConfirmationReturned(
+                            context = applicationContext,
+                            expectedSessionId = current.sessionId,
+                            versionName = current.versionName
+                        )
+                    }
+                }
+
+                val notifLegacyOneTapLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.StartActivityForResult()
+                ) {
+                    val current = AppUpdateManager.installState.value
+                    if (current is InstallState.PendingLegacyOneTap) {
+                        AppUpdateManager.reconcileLegacyOneTapReturned(
+                            context = applicationContext,
+                            versionName = current.versionName
+                        )
+                    }
+                }
+
+                val incomingTapInstallIntent by pendingTapInstallIntent.collectAsStateWithLifecycle()
+                LaunchedEffect(incomingTapInstallIntent) {
+                    val tapIntent = incomingTapInstallIntent ?: return@LaunchedEffect
+                    pendingTapInstallIntent.value = null
+                    val ver = tapIntent.getStringExtra(AppUpdateManager.EXTRA_INSTALL_VERSION).orEmpty()
+                    val apkPath = tapIntent.getStringExtra(AppUpdateManager.EXTRA_INSTALL_APK_PATH).orEmpty()
+                    when (val resolution = AppUpdateManager.resolveNotificationTapAction(applicationContext, ver, apkPath)) {
+                        is NotificationTapResolution.LaunchConfirmIntent -> {
+                            try {
+                                val fgIntent = android.content.Intent(resolution.confirmIntent).apply {
+                                    flags = flags and android.content.Intent.FLAG_ACTIVITY_NEW_TASK.inv()
+                                }
+                                notifConfirmInstallLauncher.launch(fgIntent)
+                            } catch (e: Exception) {
+                                AppUpdateManager.reportInstallFailure(
+                                    applicationContext,
+                                    e.localizedMessage ?: "Unable to open Android installer confirmation."
+                                )
+                                AppUpdateManager.activeRelease.value?.let { pendingUpdateRelease = it }
+                            }
+                        }
+                        is NotificationTapResolution.LaunchLegacyOneTap -> {
+                            val legacyIntent = AppUpdateManager.createLegacyOneTapInstallIntent(
+                                applicationContext,
+                                resolution.apkFile
+                            )
+                            if (legacyIntent != null) {
+                                try {
+                                    notifLegacyOneTapLauncher.launch(legacyIntent)
+                                } catch (e: Exception) {
+                                    AppUpdateManager.reportInstallFailure(
+                                        applicationContext,
+                                        e.localizedMessage ?: "Unable to open Android package installer."
+                                    )
+                                    AppUpdateManager.activeRelease.value?.let { pendingUpdateRelease = it }
+                                }
+                            } else {
+                                AppUpdateManager.activeRelease.value?.let { pendingUpdateRelease = it }
+                            }
+                        }
+                        is NotificationTapResolution.OpenUpdateDialog -> {
+                            pendingUpdateRelease = resolution.release
+                        }
+                        NotificationTapResolution.None -> Unit
+                    }
+                }
+
+                // Show "Updated to version X" confirmation once after MY_PACKAGE_REPLACED
+                LaunchedEffect(Unit) {
+                    val updatedVersion = AppUpdateManager.consumeJustUpdatedVersion(applicationContext)
+                    if (!updatedVersion.isNullOrBlank()) {
+                        snackbarHostState.showSnackbar("Updated to version $updatedVersion")
+                    }
+                }
 
                 // Clean up any legacy pre-bundled offline rows once off Frame 1
                 LaunchedEffect(Unit) {
@@ -600,8 +697,12 @@ class MainActivity : ComponentActivity() {
                                         activeTool == null &&
                                         (isUpdateMinimized ||
                                             bgDownloadState is UpdateDownloadState.Downloading ||
+                                            bgInstallState is InstallState.Verifying ||
+                                            bgInstallState is InstallState.ReadyForBackgroundInstall ||
                                             bgInstallState is InstallState.Installing ||
                                             bgInstallState is InstallState.PendingUserConfirmation ||
+                                            bgInstallState is InstallState.PendingLegacyOneTap ||
+                                            bgInstallState is InstallState.Cancelled ||
                                             bgInstallState is InstallState.SignatureConflict ||
                                             bgInstallState is InstallState.Failed ||
                                             bgDownloadState is UpdateDownloadState.Error)

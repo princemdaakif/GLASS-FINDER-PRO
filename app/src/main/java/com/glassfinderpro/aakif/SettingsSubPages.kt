@@ -1760,7 +1760,7 @@ fun AboutSettingsPage(
     val shareMethod by themePreferences.shareMethod.collectAsState(initial = "whatsapp")
     val cachedReleaseNotes by themePreferences.cachedReleaseNotes.collectAsState(initial = "")
     val cachedReleaseVersion by themePreferences.cachedReleaseVersion.collectAsState(initial = "")
-    val autoBackgroundUpdate by themePreferences.autoBackgroundUpdate.collectAsStateWithLifecycle(initialValue = false)
+    val autoBackgroundUpdate by themePreferences.autoBackgroundUpdate.collectAsStateWithLifecycle(initialValue = true)
 
     val notifPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -1980,13 +1980,14 @@ fun AboutSettingsPage(
 
             ModernSwitchRow(
                 title = "Auto-download & install in background",
-                subtitle = "Download & install new releases automatically on launch when install permission is granted",
+                subtitle = "Check on launch & every 6 hours, resume downloads, and install while in background",
                 icon = Icons.Default.CloudDownload,
                 checked = autoBackgroundUpdate,
                 onCheckedChange = { enabled ->
                     scope.launch {
                         themePreferences.setAutoBackgroundUpdate(enabled)
                         if (enabled) {
+                            AppUpdateScheduler.schedulePeriodicChecks(context, replaceExisting = false)
                             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
                                 !AppUpdateManager.canPostNotifications(context)
                             ) {

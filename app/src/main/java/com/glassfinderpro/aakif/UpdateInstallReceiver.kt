@@ -4,55 +4,69 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.util.Log
 import androidx.core.content.IntentCompat
 import java.io.File
+
+private const val RECEIVER_TAG = "UpdateInstallReceiver"
 
 /**
  * Receives installation session status callbacks from Android's PackageInstaller.Session API.
  *
- * - On Android 12+ when Glass Finder is the update owner, updates commit silently straight to STATUS_SUCCESS.
- * - On OEMs or first-time sideloads requiring confirmation (STATUS_PENDING_USER_ACTION), immediately
- *   launches the system confirmation intent automatically with zero extra user taps.
- * - On STATUS_SUCCESS, deletes cached update APK files and posts the "Updated to v<version>" notification.
- * - On signature mismatches (STATUS_FAILURE_CONFLICT / INSTALL_FAILED_UPDATE_INCOMPATIBLE), emits
- *   InstallState.SignatureConflict so UpdateDialog renders a guided backup + one-time uninstall recovery card.
+ * - On Android 12+ when Glass Finder is the installer/update owner with
+ *   UPDATE_PACKAGES_WITHOUT_USER_ACTION, commits silently straight to STATUS_SUCCESS.
+ * - On STATUS_PENDING_USER_ACTION:
+ *   - Never relies on blocked background Activity launches from a BroadcastReceiver.
+ *   - When the app is in the background (or the update dialog isn't foreground-active), posts
+ *     the "Update ready, tap to install" notification whose PendingIntent launches confirmation cleanly.
+ *   - When UpdateDialog is open in the foreground, delivers confirmIntent + sessionId via
+ *     InstallState.PendingUserConfirmation so the foreground Activity launches it directly.
+ * - Reports real Success, Cancelled (STATUS_FAILURE_ABORTED), SignatureConflict, or Error status.
  */
 class UpdateInstallReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ACTION_INSTALL_STATUS) return
 
+        val appCtx = context.applicationContext
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
         val statusMessage = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()
+        val sessionId = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
         val versionName = intent.getStringExtra(EXTRA_VERSION_NAME).orEmpty()
         val apkPath = intent.getStringExtra(EXTRA_APK_PATH).orEmpty()
 
+        Log.d(
+            RECEIVER_TAG,
+            "PackageInstaller status=$status sessionId=$sessionId version=$versionName msg=$statusMessage"
+        )
+
         when (status) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
-                if (AppUpdateManager.isAwaitingInstallConfirmation()) {
-                    return
-                }
                 val confirmIntent = IntentCompat.getParcelableExtra(
                     intent,
                     Intent.EXTRA_INTENT,
                     Intent::class.java
                 )
                 if (confirmIntent != null) {
-                    AppUpdateManager.reportPendingUserAction(context, versionName)
-                    try {
-                        confirmIntent.addFlags(
-                            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                        )
-                        context.startActivity(confirmIntent)
-                    } catch (e: Exception) {
-                        AppUpdateManager.reportInstallFailure(
-                            context,
-                            e.localizedMessage ?: "Unable to launch system package installer."
+                    AppUpdateManager.reportPendingUserAction(
+                        context = appCtx,
+                        versionName = versionName,
+                        confirmIntent = confirmIntent,
+                        sessionId = sessionId,
+                        apkPath = apkPath
+                    )
+                    // Always post "Update ready, tap to install" when not actively inside UpdateDialog
+                    // (especially in background, where startActivity from a BroadcastReceiver is blocked).
+                    if (!AppUpdateManager.isAppInForeground() || !AppUpdateManager.isUpdateDialogVisible()) {
+                        AppUpdateManager.showTapToInstallNotification(
+                            context = appCtx,
+                            versionName = versionName,
+                            apkPath = apkPath
                         )
                     }
                 } else {
                     AppUpdateManager.reportInstallFailure(
-                        context,
+                        appCtx,
                         "System confirmation prompt was unavailable."
                     )
                 }
@@ -65,47 +79,48 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                         if (file.exists()) file.delete()
                     } catch (_: Exception) {}
                 }
-                AppUpdateManager.reportInstallSuccess(context, versionName)
+                AppUpdateManager.reportInstallSuccess(appCtx, versionName)
             }
 
             PackageInstaller.STATUS_FAILURE_CONFLICT -> {
                 AppUpdateManager.reportSignatureConflict(
-                    context,
+                    appCtx,
                     statusMessage.ifBlank { "INSTALL_FAILED_UPDATE_INCOMPATIBLE" }
                 )
             }
 
             PackageInstaller.STATUS_FAILURE_ABORTED -> {
-                AppUpdateManager.reportInstallFailure(
-                    context,
-                    "Installation was cancelled. Tap Retry Install to try again."
+                AppUpdateManager.reportInstallCancelled(
+                    context = appCtx,
+                    versionName = versionName,
+                    message = "Installation was cancelled."
                 )
             }
 
             PackageInstaller.STATUS_FAILURE_STORAGE -> {
                 AppUpdateManager.reportInstallFailure(
-                    context,
+                    appCtx,
                     "Not enough free storage space to install this update."
                 )
             }
 
             PackageInstaller.STATUS_FAILURE_INVALID -> {
                 AppUpdateManager.reportInstallFailure(
-                    context,
-                    statusMessage.ifBlank { "Downloaded APK package is invalid or corrupted. Tap Retry Install." }
+                    appCtx,
+                    statusMessage.ifBlank { "Downloaded APK package is invalid or corrupted." }
                 )
             }
 
             PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> {
                 AppUpdateManager.reportInstallFailure(
-                    context,
+                    appCtx,
                     statusMessage.ifBlank { "This update package is incompatible with your device." }
                 )
             }
 
             PackageInstaller.STATUS_FAILURE_BLOCKED -> {
                 AppUpdateManager.reportInstallFailure(
-                    context,
+                    appCtx,
                     statusMessage.ifBlank { "Installation was blocked by Android security settings." }
                 )
             }
@@ -116,10 +131,10 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                     lowerMsg.contains("signatures do not match") ||
                     lowerMsg.contains("conflict")
                 ) {
-                    AppUpdateManager.reportSignatureConflict(context, statusMessage)
+                    AppUpdateManager.reportSignatureConflict(appCtx, statusMessage)
                 } else {
                     AppUpdateManager.reportInstallFailure(
-                        context,
+                        appCtx,
                         statusMessage.ifBlank { "Package installation failed (status $status)." }
                     )
                 }
@@ -136,18 +151,22 @@ class UpdateInstallReceiver : BroadcastReceiver() {
 
 /**
  * Triggered by Android immediately after Glass Finder replaces itself with a newer APK.
- * Cleans up cached update APKs and posts the "Glass Finder updated to v<version>" notification
- * even when Android restarted the app process during a silent Android 12+ background update.
+ * Restarts the 6-hour WorkManager update checks, cleans up cached APKs, records the updated
+ * version for an in-app banner/snackbar, and posts the "Updated to version X" notification.
  */
 class PackageReplacedReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         val appCtx = context.applicationContext
-        val installedVersion = AppUpdateManager.getPendingInstallVersion(appCtx)
-            .ifBlank { BuildConfig.VERSION_NAME }
+        val installedVersion = BuildConfig.VERSION_NAME.ifBlank {
+            AppUpdateManager.getPendingInstallVersion(appCtx)
+        }
         AppUpdateManager.clearPendingInstallVersion(appCtx)
+        AppUpdateManager.clearStagedBackgroundUpdate(appCtx)
         AppUpdateManager.cleanupAllUpdateApksSync(appCtx)
+        AppUpdateManager.saveJustUpdatedVersion(appCtx, installedVersion)
+        AppUpdateScheduler.schedulePeriodicChecks(appCtx, replaceExisting = true)
         AppUpdateManager.showUpdateCompletedNotification(appCtx, installedVersion)
     }
 }

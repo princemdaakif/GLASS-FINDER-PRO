@@ -954,14 +954,14 @@ class ThemePreferences(private val context: Context) {
             prefs[AI_AUTO_FETCH_KEY] = true
             prefs[AI_CUSTOM_PROVIDER_KEY] = "none"
             prefs[AI_CUSTOM_API_KEY] = ""
-            prefs[AUTO_BACKGROUND_UPDATE_KEY] = false
+            prefs[AUTO_BACKGROUND_UPDATE_KEY] = true
             mirrorBootPrefs(prefs)
         }
     }
 
     // Auto-download & install updates in background preference
     val autoBackgroundUpdate: Flow<Boolean> = context.dataStore.data.map { prefs ->
-        prefs[AUTO_BACKGROUND_UPDATE_KEY] ?: false
+        prefs[AUTO_BACKGROUND_UPDATE_KEY] ?: true
     }
 
     suspend fun setAutoBackgroundUpdate(enabled: Boolean) {
