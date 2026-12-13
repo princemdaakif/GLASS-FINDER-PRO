@@ -442,30 +442,41 @@ class MainActivity : ComponentActivity() {
                 val voiceSearchState = remember {
                     VoiceSearchState(
                         context = context,
+                        onPartialResult = { partial ->
+                            if (partial.isNotBlank()) {
+                                searchInputText = partial
+                                didYouMeanSuggestions = emptyList()
+                            }
+                        },
+                        catalogBiasingProvider = {
+                            unifiedSearchViewModel.getVoiceSearchCatalogSnapshot()
+                        },
                         onFinalHypotheses = { hypotheses ->
                             val currentCatalog = unifiedSearchViewModel.getVoiceSearchCatalogSnapshot()
-                            val aliasModels = SmartQueryEngine.getKnownAliasModelsSnapshot()
-                            val codeModels = ModelCodeMapper.getKnownMarketingNamesSnapshot()
+                            val dualModels = unifiedSearchViewModel.getVoiceSearchDualNetworkModels()
 
                             when (
                                 val matchResult = VoiceSearchHelper.resolveBestHypothesis(
                                     hypotheses = hypotheses,
                                     catalogModels = currentCatalog,
-                                    aliasModels = aliasModels,
-                                    codeModels = codeModels
+                                    dualNetworkModels = dualModels
                                 )
                             ) {
-                                is VoiceMatchResult.StrongMatch -> {
-                                    didYouMeanSuggestions = matchResult.alternatives
+                                is VoiceMatchResult.ExactMatch -> {
+                                    didYouMeanSuggestions = emptyList()
                                     executeUnifiedSearch(matchResult.matchedModel)
                                 }
-                                is VoiceMatchResult.CloseMatches -> {
-                                    didYouMeanSuggestions = matchResult.suggestions
-                                    executeUnifiedSearch(matchResult.bestModel)
+                                is VoiceMatchResult.MultipleMatches -> {
+                                    searchInputText = matchResult.cleanedQuery
+                                    didYouMeanSuggestions = matchResult.choices
+                                    unifiedSearchViewModel.dismissAutocomplete()
                                 }
                                 is VoiceMatchResult.NoMatch -> {
-                                    didYouMeanSuggestions = matchResult.alternatives
-                                    executeUnifiedSearch(matchResult.cleanedQuery)
+                                    searchInputText = matchResult.cleanedQuery
+                                    didYouMeanSuggestions = emptyList()
+                                    if (matchResult.cleanedQuery.isNotBlank()) {
+                                        unifiedSearchViewModel.onQueryTyped(matchResult.cleanedQuery, isOnline)
+                                    }
                                 }
                             }
                         },
@@ -800,7 +811,7 @@ class MainActivity : ComponentActivity() {
                                             },
                                             voiceSearchEnabled = voiceSearchEnabled,
                                             isListening = voiceSearchState.isOverlayVisible || voiceSearchState.isListening,
-                                            partialVoiceText = "",
+                                            partialVoiceText = voiceSearchState.partialText,
                                             onVoiceClick = {
                                                 if (voiceSearchState.isOverlayVisible || voiceSearchState.isListening) {
                                                     voiceSearchState.cancelAndClose()
@@ -843,7 +854,10 @@ class MainActivity : ComponentActivity() {
                                         )
 
                                         AnimatedVisibility(
-                                            visible = unifiedUiState.showAutocompleteDropdown && searchInputText.trim().length >= 2,
+                                            visible = unifiedUiState.showAutocompleteDropdown &&
+                                                searchInputText.trim().length >= 2 &&
+                                                !voiceSearchState.isListening &&
+                                                !voiceSearchState.isOverlayVisible,
                                             enter = fadeIn(tween(140)) + expandVertically(tween(160)),
                                             exit = fadeOut(tween(100)) + shrinkVertically(tween(120))
                                         ) {

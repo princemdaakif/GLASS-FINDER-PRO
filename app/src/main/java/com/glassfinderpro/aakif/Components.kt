@@ -568,7 +568,11 @@ fun PillSearchBar(
                 ) {
                     if (textFieldValue.text.isEmpty()) {
                         Text(
-                            text = if (isListening) "Listening in voice sheet…" else placeholderText,
+                            text = if (isListening) {
+                                partialVoiceText.ifBlank { "Listening…" }
+                            } else {
+                                placeholderText
+                            },
                             style = NeoTextStyles.Body.copy(fontSize = 14.sp),
                             color = if (isListening) colors.accent else colors.textSecondary.copy(alpha = 0.8f),
                             maxLines = 1,

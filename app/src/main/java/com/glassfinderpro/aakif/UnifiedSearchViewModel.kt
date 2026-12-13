@@ -151,6 +151,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
             catalogIndexRepository.indexVersion.collectLatest { version ->
                 if (version <= 0L) return@collectLatest
                 val index = catalogIndexRepository.getCurrentIndex()
+                indexedModels.clear()
                 if (index.allCleanLabels.isNotEmpty()) {
                     indexedModels.addAll(index.allCleanLabels)
                 }
@@ -301,16 +302,23 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun getVoiceSearchCatalogSnapshot(): Set<String> {
+        val index = catalogIndexRepository.getCurrentIndex()
         val state = _uiState.value
-        val out = LinkedHashSet<String>(indexedModels.size + 32)
+        val out = LinkedHashSet<String>(index.allCleanLabels.size + indexedModels.size + 32)
+        out.addAll(index.allCleanLabels)
         out.addAll(indexedModels)
-        state.meiboProducts.forEach { out.addAll(it.mobiles) }
-        state.neMinuteItems.forEach { item ->
-            out.addAll(item.compatibleDevices)
-            item.deviceGroups.forEach { g -> out.addAll(g.devices) }
-        }
-        recentSearches.value.forEach { out.add(it.query) }
+        BlockedGlassTypeFilter.filterAllowedMeiboProducts(state.meiboProducts)
+            .forEach { out.addAll(it.mobiles) }
+        BlockedGlassTypeFilter.filterAllowedNeMinuteItems(state.neMinuteItems)
+            .forEach { item ->
+                out.addAll(item.compatibleDevices)
+                item.deviceGroups.forEach { g -> out.addAll(g.devices) }
+            }
         return out
+    }
+
+    fun getVoiceSearchDualNetworkModels(): Set<String> {
+        return catalogIndexRepository.getCurrentIndex().dualNetworkModels
     }
 
     /**

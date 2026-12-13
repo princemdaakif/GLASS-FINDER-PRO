@@ -314,17 +314,17 @@ fun UnifiedSearchScreen(
                                 val isLatestLaunch = uiState.isLatestLaunchSearch ||
                                     latestLaunches.any { it.modelName.equals(uiState.activeQuery, ignoreCase = true) }
                                 UnifiedSectionEmptyOrErrorCard(
-                                    title = if (isLatestLaunch) "No glass data yet" else "No exact match found",
+                                    title = if (isLatestLaunch) "No glass data yet" else "No glass found",
                                     subtitle = if (isLatestLaunch) {
                                         "No glass data yet for \"${uiState.activeQuery}\"."
                                     } else {
-                                        "No exact match found for \"${uiState.activeQuery}\"."
+                                        "No glass found for \"${uiState.activeQuery}\"."
                                     },
                                     retryLabel = "Retry",
                                     onRetry = onRefreshAll,
                                     modifier = Modifier
                                         .padding(bottom = 12.dp)
-                                        .testTag(if (isLatestLaunch) "no_glass_data_yet_card" else "no_exact_match_card")
+                                        .testTag(if (isLatestLaunch) "no_glass_data_yet_card" else "no_glass_found_card")
                                 )
                             }
                         }

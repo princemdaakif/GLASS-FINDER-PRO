@@ -141,32 +141,39 @@ class NEMinuteScraper(private val appContext: Context? = null) {
 
             val compatibleDevices = mutableListOf<String>()
             val deviceGroups = mutableListOf<DeviceGroup>()
-            var currentGroupName = "General"
-            var currentGroupDevices = mutableListOf<String>()
 
-            val liElements = block.select("ul li")
-            for (li in liElements) {
-                val liText = li.text().trim()
-                if (liText.isEmpty()) continue
+            // Scope strictly to the product's right-pane <ul> elements (fallback to block <ul>)
+            // and treat EVERY <ul> as its own independent glass group so server groups missing a
+            // "(MODEL CODE)" header are NEVER merged into the preceding group.
+            val ulElements = block.select("div.Jieguo_list_right ul").ifEmpty { block.select("ul") }
+            ulElements.forEachIndexed { ulIndex, ul ->
+                var currentGroupName = "Group ${ulIndex + 1}"
+                var currentGroupDevices = mutableListOf<String>()
 
-                val lowerText = liText.lowercase(Locale.ROOT)
-                if (lowerText.contains("special glue")) {
-                    continue
-                }
-                if (lowerText.contains("model code")) {
-                    if (currentGroupDevices.isNotEmpty()) {
-                        deviceGroups.add(DeviceGroup(currentGroupName, currentGroupDevices))
-                        currentGroupDevices = mutableListOf()
+                for (li in ul.select("li")) {
+                    val liText = li.text().trim()
+                    if (liText.isEmpty()) continue
+
+                    val lowerText = liText.lowercase(Locale.ROOT)
+                    if (lowerText.contains("special glue") || lowerText.contains("unlock fingerprint")) {
+                        continue
                     }
-                    currentGroupName = liText
-                    continue
+                    if (lowerText.contains("model code")) {
+                        if (currentGroupDevices.isNotEmpty()) {
+                            deviceGroups.add(DeviceGroup(currentGroupName, currentGroupDevices))
+                            currentGroupDevices = mutableListOf()
+                        }
+                        currentGroupName = liText
+                        continue
+                    }
+
+                    compatibleDevices.add(liText)
+                    currentGroupDevices.add(liText)
                 }
 
-                compatibleDevices.add(liText)
-                currentGroupDevices.add(liText)
-            }
-            if (currentGroupDevices.isNotEmpty()) {
-                deviceGroups.add(DeviceGroup(currentGroupName, currentGroupDevices))
+                if (currentGroupDevices.isNotEmpty()) {
+                    deviceGroups.add(DeviceGroup(currentGroupName, currentGroupDevices))
+                }
             }
 
             if (title.isNotEmpty()) {

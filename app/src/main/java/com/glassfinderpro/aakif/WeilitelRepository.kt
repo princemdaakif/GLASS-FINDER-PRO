@@ -73,10 +73,11 @@ class WeilitelRepository {
                     list.add(CategoryItem(id, title, parent))
                 }
             }
-            if (list.isNotEmpty()) {
-                categoryCache = list
+            val allowed = BlockedGlassTypeFilter.filterAllowedMeiboCategories(list)
+            if (allowed.isNotEmpty()) {
+                categoryCache = allowed
             }
-            list
+            allowed
         } catch (_: Exception) {
             emptyList()
         }
@@ -142,7 +143,7 @@ class WeilitelRepository {
                     )
                 )
             }
-            list
+            BlockedGlassTypeFilter.filterAllowedMeiboProducts(list)
         } catch (_: Exception) {
             emptyList()
         }
@@ -266,12 +267,13 @@ class WeilitelRepository {
                     }
                 }
             }
-            if (parsedCategories.isEmpty()) {
+            val allowedCategories = BlockedGlassTypeFilter.filterAllowedMeiboCategories(parsedCategories)
+            if (allowedCategories.isEmpty()) {
                 throw IOException("Empty Meibo categories response")
             }
-            categoryCache = parsedCategories
+            categoryCache = allowedCategories
             ConditionalCatalogResult.Updated(
-                items = parsedCategories,
+                items = allowedCategories,
                 etag = respEtag,
                 lastModified = respLastMod
             )
@@ -532,8 +534,9 @@ class WeilitelRepository {
     }
 
     fun filterAndRankProducts(products: List<ProductItem>, query: String): List<ProductItem> {
+        val allowed = BlockedGlassTypeFilter.filterAllowedMeiboProducts(products)
         val q = query.trim()
-        if (q.isEmpty()) return products
-        return ExactModelMatcher.filterMeiboProducts(products, q)
+        if (q.isEmpty()) return allowed
+        return ExactModelMatcher.filterMeiboProducts(allowed, q)
     }
 }

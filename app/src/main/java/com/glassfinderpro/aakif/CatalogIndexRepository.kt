@@ -275,12 +275,17 @@ internal class CatalogSearchIndex private constructor(
             meiboProducts: List<ProductItem>,
             neMinuteItems: List<NEMinuteItem>
         ): CatalogSearchIndex {
+            // Single shared blocklist applied strictly BEFORE indexing, matching, merging,
+            // counting, suggestions, voice catalog snapshots, Copy, WhatsApp, and Share.
+            val allowedMeibo = BlockedGlassTypeFilter.filterAllowedMeiboProducts(meiboProducts)
+            val allowedNeMinute = BlockedGlassTypeFilter.filterAllowedNeMinuteItems(neMinuteItems)
+
             val mByModel = HashMap<String, MutableList<IndexedMeiboMold>>(2048)
             val nByModel = HashMap<String, MutableList<IndexedNeMinuteMold>>(4096)
             val allLabels = LinkedHashSet<String>(4096)
             val allKeys = ArrayList<ExactModelMatcher.ModelKey>(8192)
 
-            for (product in meiboProducts) {
+            for (product in allowedMeibo) {
                 val entries = ExactModelMatcher.extractMeiboGroupModels(product)
                 if (entries.isEmpty()) continue
                 val mold = IndexedMeiboMold(
@@ -302,7 +307,7 @@ internal class CatalogSearchIndex private constructor(
                 }
             }
 
-            neMinuteItems.forEachIndexed { itemIndex, item ->
+            allowedNeMinute.forEachIndexed { itemIndex, item ->
                 val groups = if (item.deviceGroups.isNotEmpty()) {
                     item.deviceGroups
                 } else if (item.compatibleDevices.isNotEmpty()) {
@@ -338,8 +343,8 @@ internal class CatalogSearchIndex private constructor(
             val dualModels = ExactModelMatcher.detectDualNetworkModels(allKeys.asSequence())
 
             return CatalogSearchIndex(
-                meiboProducts = meiboProducts,
-                neMinuteItems = neMinuteItems,
+                meiboProducts = allowedMeibo,
+                neMinuteItems = allowedNeMinute,
                 allCleanLabels = allLabels,
                 dualNetworkModels = dualModels,
                 meiboByModelKey = mByModel,
@@ -524,10 +529,14 @@ class CatalogIndexRepository internal constructor(
     private val meiboFetcher: ((etag: String?, lastModified: String?) -> ConditionalCatalogResult<ProductItem>)? = null,
     private val neMinuteFetcher: ((etag: String?, lastModified: String?) -> ConditionalCatalogResult<NEMinuteItem>)? = null,
     private val categoriesFetcher: ((etag: String?, lastModified: String?) -> ConditionalCatalogResult<CategoryItem>)? = null,
-    private val enableLegacyFileImport: Boolean = true
+    private val enableLegacyFileImport: Boolean = true,
+    private val enforceParserVersionRebuild: Boolean = true
 ) {
 
     private val appContext = context.applicationContext
+    private val indexMetaPrefs by lazy {
+        appContext.getSharedPreferences(INDEX_PREFS_NAME, Context.MODE_PRIVATE)
+    }
 
     init {
         CatalogCorrections.init(appContext)
@@ -633,10 +642,14 @@ class CatalogIndexRepository internal constructor(
                     }
                 }
 
-                Triple(meibo, neMinute, cats)
+                Triple(
+                    BlockedGlassTypeFilter.filterAllowedMeiboProducts(meibo),
+                    BlockedGlassTypeFilter.filterAllowedNeMinuteItems(neMinute),
+                    BlockedGlassTypeFilter.filterAllowedMeiboCategories(cats)
+                )
             }
 
-            if (catsList.isNotEmpty() && _meiboCategories.value.isEmpty()) {
+            if (catsList.isNotEmpty()) {
                 _meiboCategories.value = catsList
             }
 
@@ -647,7 +660,7 @@ class CatalogIndexRepository internal constructor(
                 currentIndex = built
                 _indexVersion.value += 1L
                 safeLogIndex(
-                    "Loaded Room catalog index | meibo=${meiboList.size} neMinute=${neMinuteList.size}"
+                    "Loaded Room catalog index | meibo=${built.meiboProducts.size} neMinute=${built.neMinuteItems.size}"
                 )
             }
             currentIndex
@@ -655,23 +668,86 @@ class CatalogIndexRepository internal constructor(
     }
 
     /**
+     * Rebuilds the in-memory search index cleanly from saved Room catalogs (re-applying all
+     * shared glass-type filters without requiring network access).
+     */
+    internal suspend fun rebuildLocalIndexFromSavedCatalogs(): CatalogSearchIndex {
+        return loadMutex.withLock {
+            val (meiboList, neMinuteList, catsList) = withContext(Dispatchers.IO) {
+                Triple(
+                    BlockedGlassTypeFilter.filterAllowedMeiboProducts(
+                        catalogDao.getAllMeiboProducts().map(CatalogEntityMapper::toDomain)
+                    ),
+                    BlockedGlassTypeFilter.filterAllowedNeMinuteItems(
+                        catalogDao.getAllNeMinuteItems().map(CatalogEntityMapper::toDomain)
+                    ),
+                    BlockedGlassTypeFilter.filterAllowedMeiboCategories(
+                        catalogDao.getAllMeiboCategories().map(CatalogEntityMapper::toDomain)
+                    )
+                )
+            }
+            _meiboCategories.value = catsList
+            val rebuilt = withContext(Dispatchers.Default) {
+                CatalogSearchIndex.build(meiboList, neMinuteList)
+            }
+            currentIndex = rebuilt
+            _indexVersion.value += 1L
+            rebuilt
+        }
+    }
+
+    /**
      * First-launch download ONLY: ensures both Meibo and NE-Minute catalogs exist in Room.
-     * If both catalogs are already saved locally, does zero network I/O so foreground usage
-     * stays fast and never triggers large background downloads while using the app.
+     * On app version upgrades that update catalog parsing/indexing (e.g. per-<ul> NE-Minute
+     * grouping and blocked glass types), performs a one-time clean rebuild and refresh so old
+     * cached Room data is automatically upgraded.
      */
     internal suspend fun downloadInitialCatalogsIfEmpty(): CatalogSearchIndex {
         val loaded = ensureLocalIndexLoaded()
         val (meiboCount, neMinuteCount) = withContext(Dispatchers.IO) {
             catalogDao.getMeiboCount() to catalogDao.getNeMinuteCount()
         }
-        if (meiboCount > 0 && neMinuteCount > 0) {
+        val needsParserUpgrade = enforceParserVersionRebuild &&
+            indexMetaPrefs.getInt(KEY_INDEX_PARSER_VERSION, 0) < CURRENT_INDEX_PARSER_VERSION
+
+        if (meiboCount > 0 && neMinuteCount > 0 && !needsParserUpgrade) {
             return loaded
         }
+
+        if (needsParserUpgrade) {
+            // Reset ETag/Last-Modified metadata once so the upgraded parser fetches a fresh copy
+            // and replaces any previously merged NE-Minute groups in Room, while keeping saved
+            // data intact if offline.
+            withContext(Dispatchers.IO) {
+                val oldNeMeta = catalogDao.getSyncMeta(CatalogSyncMetaEntity.SOURCE_NEMINUTE)
+                if (oldNeMeta != null) {
+                    catalogDao.upsertSyncMeta(
+                        oldNeMeta.copy(etag = null, lastModified = null, lastCheckedAtMs = 0L)
+                    )
+                }
+            }
+            val refreshed = refreshBothCatalogsInParallel(
+                force = true,
+                minCheckIntervalMs = 0L
+            )
+            // Always record current parser version once rebuilt locally (or refreshed from network)
+            indexMetaPrefs.edit()
+                .putInt(KEY_INDEX_PARSER_VERSION, CURRENT_INDEX_PARSER_VERSION)
+                .apply()
+            return refreshed
+        }
+
         // Only download whichever catalog is missing in Room
-        return refreshBothCatalogsInParallel(
+        val result = refreshBothCatalogsInParallel(
             force = false,
             minCheckIntervalMs = Long.MAX_VALUE
         )
+        if (enforceParserVersionRebuild && !result.isEmpty) {
+            indexMetaPrefs.edit()
+                .putInt(KEY_INDEX_PARSER_VERSION, CURRENT_INDEX_PARSER_VERSION)
+                .apply()
+        }
+        return result
     }
 
     /**
@@ -909,12 +985,16 @@ class CatalogIndexRepository internal constructor(
                 }
 
                 val (freshMeibo, freshNeMinute, freshCats) = fetchResult
-                if (!freshCats.isNullOrEmpty()) {
-                    _meiboCategories.value = freshCats
+                val allowedFreshCats = freshCats?.let(BlockedGlassTypeFilter::filterAllowedMeiboCategories)
+                if (!allowedFreshCats.isNullOrEmpty()) {
+                    _meiboCategories.value = allowedFreshCats
                 }
 
-                val nextMeibo = freshMeibo?.takeIf { it.isNotEmpty() } ?: existingSnapshot.meiboProducts
-                val nextNeMinute = freshNeMinute?.takeIf { it.isNotEmpty() } ?: existingSnapshot.neMinuteItems
+                val allowedFreshMeibo = freshMeibo?.let(BlockedGlassTypeFilter::filterAllowedMeiboProducts)
+                val allowedFreshNeMinute = freshNeMinute?.let(BlockedGlassTypeFilter::filterAllowedNeMinuteItems)
+
+                val nextMeibo = allowedFreshMeibo?.takeIf { it.isNotEmpty() } ?: existingSnapshot.meiboProducts
+                val nextNeMinute = allowedFreshNeMinute?.takeIf { it.isNotEmpty() } ?: existingSnapshot.neMinuteItems
 
                 if (freshMeibo != null || freshNeMinute != null) {
                     val rebuilt = withContext(Dispatchers.Default) {
@@ -923,7 +1003,7 @@ class CatalogIndexRepository internal constructor(
                     currentIndex = rebuilt
                     _indexVersion.value += 1L
                     safeLogIndex(
-                        "Room catalog sync updated | meibo=${nextMeibo.size} neMinute=${nextNeMinute.size}"
+                        "Room catalog sync updated | meibo=${rebuilt.meiboProducts.size} neMinute=${rebuilt.neMinuteItems.size}"
                     )
                 }
                 currentIndex
@@ -1121,6 +1201,9 @@ class CatalogIndexRepository internal constructor(
 
     companion object {
         const val ONE_HOUR_MS = 60L * 60L * 1000L
+        private const val INDEX_PREFS_NAME = "catalog_index_meta_prefs"
+        private const val KEY_INDEX_PARSER_VERSION = "catalog_index_parser_version"
+        const val CURRENT_INDEX_PARSER_VERSION = 2
 
         @Volatile
         private var instance: CatalogIndexRepository? = null
@@ -1151,7 +1234,8 @@ class CatalogIndexRepository internal constructor(
                 meiboFetcher = meiboFetcher,
                 neMinuteFetcher = neMinuteFetcher,
                 categoriesFetcher = categoriesFetcher,
-                enableLegacyFileImport = false
+                enableLegacyFileImport = false,
+                enforceParserVersionRebuild = false
             )
         }
     }

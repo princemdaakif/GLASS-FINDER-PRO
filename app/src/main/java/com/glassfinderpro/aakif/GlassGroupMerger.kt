@@ -131,9 +131,12 @@ object GlassGroupMerger {
             val parsedEntries: List<ExactModelMatcher.ParsedModel>
         )
 
-        val rawGroups = ArrayList<RawGroupInput>(meiboProducts.size + neMinuteItems.size * 2)
+        val allowedMeibo = BlockedGlassTypeFilter.filterAllowedMeiboProducts(meiboProducts)
+        val allowedNeMinute = BlockedGlassTypeFilter.filterAllowedNeMinuteItems(neMinuteItems)
 
-        for (product in meiboProducts) {
+        val rawGroups = ArrayList<RawGroupInput>(allowedMeibo.size + allowedNeMinute.size * 2)
+
+        for (product in allowedMeibo) {
             val entries = ExactModelMatcher.extractMeiboGroupModels(product)
             if (entries.isEmpty()) continue
             rawGroups.add(
@@ -144,7 +147,7 @@ object GlassGroupMerger {
             )
         }
 
-        for (item in neMinuteItems) {
+        for (item in allowedNeMinute) {
             val label = formatNeMinuteShortLabel(item)
             val groups = if (item.deviceGroups.isNotEmpty()) {
                 item.deviceGroups
@@ -334,7 +337,7 @@ object GlassGroupMerger {
      * Excludes internal mold codes and never repeats the searched model inside its own list.
      */
     fun formatCopyText(query: String, groups: List<MergedGlassGroup>): String {
-        if (groups.isEmpty()) return "No exact match found"
+        if (groups.isEmpty()) return "No glass found"
         val cleanQuery = query.trim()
         return buildString {
             if (cleanQuery.isNotEmpty()) {
@@ -360,7 +363,7 @@ object GlassGroupMerger {
      * Clean single-block WhatsApp / Share text for all merged glass cards.
      */
     fun formatShareText(query: String, groups: List<MergedGlassGroup>): String {
-        if (groups.isEmpty()) return "No exact match found for ${query.trim()}"
+        if (groups.isEmpty()) return "No glass found for ${query.trim()}"
         val cleanQuery = query.trim()
         return buildString {
             appendLine("Tempered Glass Match: $cleanQuery")

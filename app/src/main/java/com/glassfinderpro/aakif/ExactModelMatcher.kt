@@ -107,6 +107,10 @@ object ExactModelMatcher {
     private val NON_MODEL_LABELS: Set<String> = setOf(
         "general", "universal", "notch", "universal notch",
         "glass", "tempered glass", "special glue", "model code", "for",
+        "four sided curved", "four-sided curved", "unlock fingerprint", "unlock fingerprint glue",
+        "curved", "flat",
+        "one minute products", "prince glass products", "company profile",
+        "our customers", "our brand", "the company's news", "enterprise honor",
         "pk", "in", "india", "global", "china", "cn", "eu", "us", "uk", "ru",
         "pro", "lite", "plus", "max", "ultra", "mini", "fe", "se", "gt", "neo",
         "turbo", "play", "prime", "power", "active", "youth", "edition",
@@ -1041,9 +1045,10 @@ object ExactModelMatcher {
     fun filterMeiboProducts(products: List<ProductItem>, query: String): List<ProductItem> {
         val qKey = parseKey(query)
         if (!qKey.isValid) return emptyList()
-        val parsedByProduct = products.map { it to extractMeiboGroupModels(it) }
+        val allowedProducts = BlockedGlassTypeFilter.filterAllowedMeiboProducts(products)
+        val parsedByProduct = allowedProducts.map { it to extractMeiboGroupModels(it) }
         val dualModels = detectDualNetworkModels(parsedByProduct.asSequence().flatMap { it.second.asSequence().map { e -> e.key } })
-        val isDual = qKey.model in dualModels || CatalogCorrections.isDualNetworkModel(qKey)
+        val isDual = qKey.compactModel in dualModels || CatalogCorrections.isDualNetworkModel(qKey)
 
         return parsedByProduct.mapNotNull { (product, entries) ->
             val glassCode = extractMeiboGlassCode(product)
@@ -1068,8 +1073,9 @@ object ExactModelMatcher {
     fun filterNeMinuteItems(items: List<NEMinuteItem>, query: String): List<NEMinuteItem> {
         val qKey = parseKey(query)
         if (!qKey.isValid) return emptyList()
+        val allowedItems = BlockedGlassTypeFilter.filterAllowedNeMinuteItems(items)
 
-        val parsedItems = items.map { item ->
+        val parsedItems = allowedItems.map { item ->
             val groups = if (item.deviceGroups.isNotEmpty()) {
                 item.deviceGroups
             } else if (item.compatibleDevices.isNotEmpty()) {
@@ -1084,7 +1090,7 @@ object ExactModelMatcher {
                 gList.asSequence().flatMap { (_, entries) -> entries.asSequence().map { it.key } }
             }
         )
-        val isDual = qKey.model in dualModels || CatalogCorrections.isDualNetworkModel(qKey)
+        val isDual = qKey.compactModel in dualModels || CatalogCorrections.isDualNetworkModel(qKey)
 
         val matchedItems = ArrayList<NEMinuteItem>()
         for ((item, groupPairs) in parsedItems) {
