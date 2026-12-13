@@ -1287,7 +1287,7 @@ fun OptInTopBar(
                     modifier = Modifier
                         .size(34.dp)
                         .clip(iconShape)
-                        .background(Color(0xFF161C28))
+                        .background(Color(0xFF2563EB))
                         .border(1.dp, colors.border, iconShape)
                         .testTag("top_bar_logo"),
                     contentAlignment = Alignment.Center
