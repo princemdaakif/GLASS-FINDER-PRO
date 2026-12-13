@@ -831,7 +831,94 @@ class MainActivity : ComponentActivity() {
                                             settingsInitialPage = SettingsPage.HOME
                                         }
                                     )
+                                } else if (!unifiedUiState.showResultsLayout) {
+                                    HomeLookupSearchScreen(
+                                        query = searchInputText,
+                                        onQueryChange = { newText ->
+                                            searchInputText = newText
+                                            didYouMeanSuggestions = emptyList()
+                                            unifiedSearchViewModel.onQueryTyped(newText, isOnline)
+                                        },
+                                        onSearch = {
+                                            didYouMeanSuggestions = emptyList()
+                                            executeUnifiedSearch(searchInputText)
+                                        },
+                                        voiceSearchEnabled = voiceSearchEnabled,
+                                        isListening = voiceSearchState.isOverlayVisible || voiceSearchState.isListening,
+                                        partialVoiceText = voiceSearchState.partialText,
+                                        onVoiceClick = {
+                                            if (voiceSearchState.isOverlayVisible || voiceSearchState.isListening) {
+                                                voiceSearchState.cancelAndClose()
+                                            } else {
+                                                val hasPerm = ContextCompat.checkSelfPermission(
+                                                    context,
+                                                    Manifest.permission.RECORD_AUDIO
+                                                ) == PackageManager.PERMISSION_GRANTED
+                                                if (hasPerm) {
+                                                    voiceSearchState.startListening(scope)
+                                                } else {
+                                                    audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                                }
+                                            }
+                                        },
+                                        showAutocompleteDropdown = unifiedUiState.showAutocompleteDropdown &&
+                                            !voiceSearchState.isListening &&
+                                            !voiceSearchState.isOverlayVisible,
+                                        autocompleteSuggestions = unifiedUiState.autocompleteSuggestions,
+                                        isLiveAutocompleteLoading = unifiedUiState.isLiveAutocompleteLoading,
+                                        onAutocompleteSelect = { selectedItem ->
+                                            didYouMeanSuggestions = emptyList()
+                                            handleAutocompleteSelected(selectedItem)
+                                        },
+                                        onAutocompleteSearchDirect = { directQuery ->
+                                            didYouMeanSuggestions = emptyList()
+                                            executeUnifiedSearch(directQuery)
+                                        },
+                                        onDismissAutocomplete = {
+                                            unifiedSearchViewModel.dismissAutocomplete()
+                                        },
+                                        didYouMeanSuggestions = didYouMeanSuggestions,
+                                        onDidYouMeanClick = { suggestion ->
+                                            didYouMeanSuggestions = emptyList()
+                                            executeUnifiedSearch(suggestion)
+                                        },
+                                        onDismissDidYouMean = {
+                                            didYouMeanSuggestions = emptyList()
+                                        },
+                                        onPasteClipboardClick = {
+                                            val rawClip = GoogleLensHelper.getClipboardText(context).trim()
+                                            val cleaned = GoogleLensHelper.cleanLensText(rawClip)
+                                            if (cleaned.isNotBlank()) {
+                                                executeUnifiedSearch(cleaned)
+                                            } else {
+                                                scope.launch {
+                                                    snackbarHostState.showSnackbar("Clipboard is empty")
+                                                }
+                                            }
+                                        },
+                                        latestLaunches = latestLaunchesSnapshot.phones,
+                                        onLatestLaunchClick = { modelName ->
+                                            executeUnifiedSearch(modelName, fromLatestLaunches = true)
+                                        },
+                                        recentSearches = recentSearches,
+                                        onRecentSearchClick = { query ->
+                                            didYouMeanSuggestions = emptyList()
+                                            executeUnifiedSearch(query)
+                                        },
+                                        onDeleteRecentSearch = { query ->
+                                            unifiedSearchViewModel.deleteRecentSearch(query)
+                                        },
+                                        onClearAllRecentSearches = {
+                                            unifiedSearchViewModel.clearAllRecentSearches()
+                                        },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
                                 } else {
+                                    androidx.activity.compose.BackHandler {
+                                        searchInputText = ""
+                                        didYouMeanSuggestions = emptyList()
+                                        unifiedSearchViewModel.resetAll()
+                                    }
                                     Column(modifier = Modifier.fillMaxSize()) {
                                         PillSearchBar(
                                             query = searchInputText,
@@ -845,7 +932,7 @@ class MainActivity : ComponentActivity() {
                                                 executeUnifiedSearch(searchInputText)
                                             },
                                             placeholderText = "Search a phone model, e.g. Samsung A54",
-                                            recentSearches = recentSearches,
+                                            recentSearches = emptyList(),
                                             onRecentSearchClick = { query ->
                                                 didYouMeanSuggestions = emptyList()
                                                 executeUnifiedSearch(query)
@@ -1137,8 +1224,7 @@ fun NeoSnackbar(message: String) {
 }
 
 /**
- * Clean Material 3 Home Header with Tools menu, App Brand + Active Catalog indicator,
- * prominent Smart Scanner pill button, and Refresh action.
+ * Compact Home Header: Logo, "Glass Finder" title, then Scan and menu buttons.
  */
 @Composable
 fun OptInTopBar(
@@ -1146,13 +1232,12 @@ fun OptInTopBar(
     onToolsClick: () -> Unit,
     onTitleClick: () -> Unit,
     onScanClick: () -> Unit,
-    onRefreshClick: () -> Unit
+    onRefreshClick: () -> Unit = {}
 ) {
     val colors = NeoTheme.colors
     val uiConfig = NeoTheme.uiConfig
     val view = LocalView.current
-    val iconShape = RoundedCornerShape(12.dp)
-    val catalogLabel = "Unified Glass Search"
+    val iconShape = RoundedCornerShape(10.dp)
 
     Column(
         modifier = Modifier
@@ -1164,99 +1249,70 @@ fun OptInTopBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(if (applyStatusBarPadding) Modifier.statusBarsPadding() else Modifier)
-                .padding(horizontal = NeoDimens.ScreenPadding, vertical = 10.dp),
+                .padding(horizontal = NeoDimens.ScreenPadding, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(end = 8.dp),
+                    .padding(end = 8.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onTitleClick
+                    )
+                    .testTag("top_bar_title"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                NeoIconButton(
-                    icon = Icons.Default.MoreVert,
-                    contentDescription = "Open Tools menu",
-                    onClick = onToolsClick,
-                    size = 42.dp,
-                    iconSize = 20.dp,
-                    modifier = Modifier.testTag("tools_menu_button")
-                )
-
-                Row(
+                Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = onTitleClick
-                        )
-                        .testTag("top_bar_title"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        .size(34.dp)
+                        .clip(iconShape)
+                        .background(Color(0xFF161C28))
+                        .border(1.dp, colors.border, iconShape)
+                        .testTag("top_bar_logo"),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(iconShape)
-                            .background(Color(0xFF161C28))
-                            .border(1.dp, colors.border, iconShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.app_logo),
-                            contentDescription = "Glass Finder icon",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-
-                    Column(verticalArrangement = Arrangement.Center) {
-                        Text(
-                            text = "Glass Finder",
-                            style = NeoTextStyles.ScreenTitle.copy(
-                                fontSize = 16.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.sp,
-                                lineHeight = 19.sp
-                            ),
-                            color = colors.textPrimary,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = catalogLabel,
-                            style = NeoTextStyles.MonoSmall.copy(
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium
-                            ),
-                            color = colors.textSecondary,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Image(
+                        painter = painterResource(id = R.drawable.app_logo),
+                        contentDescription = "Glass Finder icon",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
+
+                Text(
+                    text = "Glass Finder",
+                    style = NeoTextStyles.ScreenTitle.copy(
+                        fontSize = 16.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.sp,
+                        lineHeight = 20.sp
+                    ),
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Prominent Smart Scanner Pill Button
                 Surface(
                     onClick = {
                         performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
                         onScanClick()
                     },
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(11.dp),
                     color = colors.accentContainer,
                     border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.4f)),
                     modifier = Modifier
-                        .height(42.dp)
+                        .height(40.dp)
                         .testTag("top_bar_scan_button")
                 ) {
                     Row(
@@ -1268,12 +1324,12 @@ fun OptInTopBar(
                             imageVector = Icons.Default.QrCodeScanner,
                             contentDescription = "Open Smart Scanner",
                             tint = colors.onAccentContainer,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                         Text(
                             text = "Scan",
                             style = NeoTextStyles.MonoSmall.copy(
-                                fontSize = 12.sp,
+                                fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Bold
                             ),
                             color = colors.onAccentContainer,
@@ -1283,12 +1339,13 @@ fun OptInTopBar(
                 }
 
                 NeoIconButton(
-                    icon = Icons.Default.Refresh,
-                    contentDescription = "Refresh search results",
-                    onClick = onRefreshClick,
-                    size = 42.dp,
+                    icon = Icons.Default.MoreVert,
+                    contentDescription = "Open menu",
+                    onClick = onToolsClick,
+                    size = 40.dp,
                     iconSize = 20.dp,
-                    modifier = Modifier.testTag("refresh_action_button")
+                    cornerRadius = 11.dp,
+                    modifier = Modifier.testTag("tools_menu_button")
                 )
             }
         }
