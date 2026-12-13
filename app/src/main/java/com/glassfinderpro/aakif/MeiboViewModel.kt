@@ -45,6 +45,7 @@ class MeiboViewModel(application: Application) : AndroidViewModel(application) {
     private var currentSearchJob: Job? = null
 
     init {
+        CatalogCorrections.init(appContext)
         // Cold start: hydrate disk caches off main thread and refresh categories in parallel.
         hydrateCacheThenRefreshInBackground()
 

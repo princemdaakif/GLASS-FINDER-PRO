@@ -1,0 +1,15 @@
+{
+  "models": [
+    {
+      "model": "Vivo T5",
+      "defaultNetwork": "5G",
+      "blockGroups": [
+        "AG-OP21",
+        "P-OP21",
+        "H-OP21",
+        "F467"
+      ],
+      "reason": "Meibo AG-OP21, P-OP21, and H-OP21 list bare T5/VIVO T5 inside the OPPO A6X / Vivo T5 4G / T5x mold; NE-Minute F467 is Vivo T5 4G. Verified Vivo T5 (5G) groups are F-Vi11 and V-Vi06."
+    }
+  ]
+}

@@ -98,9 +98,9 @@ fun MeiboScreen(
             performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
             val cardsList = products.map {
                 CardShareData(
-                    productName = it.title,
-                    modelCode = it.title,
-                    category = it.categoryTitle.ifEmpty { null },
+                    productName = ExactModelMatcher.formatMeiboGlassType(it),
+                    modelCode = null,
+                    category = null,
                     compatibleModels = it.mobiles
                 )
             }

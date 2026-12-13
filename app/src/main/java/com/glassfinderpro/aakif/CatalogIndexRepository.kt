@@ -58,7 +58,8 @@ internal data class CatalogSearchOutcome(
     val fromNeMinuteCount: Int,
     val latencyMs: Long,
     val hasCatalogData: Boolean,
-    val matchedModelProvenance: List<MatchedModelProvenance> = emptyList()
+    val matchedModelProvenance: List<MatchedModelProvenance> = emptyList(),
+    val matchedGroupLogs: List<String> = emptyList()
 )
 
 private fun safeLogProvenance(message: String) {
@@ -71,13 +72,15 @@ private fun safeLogProvenance(message: String) {
 
 /**
  * Immutable pre-normalized index of BOTH full catalogs (Meibo + NE-Minute) backed
- * strictly by [ExactModelMatcher]. Built ONCE off the main thread on [Dispatchers.Default]
- * so every search resolves via exact key equality in O(1) with zero partial/fuzzy matching.
+ * strictly by [ExactModelMatcher] and [CatalogCorrections]. Built ONCE off the main thread
+ * on [Dispatchers.Default] so every search resolves via exact key equality in O(1) with
+ * zero partial/fuzzy matching.
  */
 internal class CatalogSearchIndex private constructor(
     val meiboProducts: List<ProductItem>,
     val neMinuteItems: List<NEMinuteItem>,
     val allCleanLabels: Set<String>,
+    val dualNetworkModels: Set<String>,
     private val meiboByModelKey: Map<String, List<IndexedMeiboMold>>,
     private val neMinuteByModelKey: Map<String, List<IndexedNeMinuteMold>>
 ) {
@@ -90,10 +93,10 @@ internal class CatalogSearchIndex private constructor(
     }
 
     /**
-     * Exact-only catalog search using [ExactModelMatcher].
-     * A glass group is returned ONLY if at least one of its parsed keys is an exact match
-     * for the searched model key (model == model, and brand == brand when both are known).
-     * Logs the exact server (`Meibo` / `NE-Minute`) and glass code for every compatible model.
+     * Exact-only catalog search using [ExactModelMatcher] + [CatalogCorrections].
+     * A glass group is returned ONLY if it is not blocked for the query AND at least one of its
+     * parsed keys is an exact match for the searched model key (respecting 4G vs 5G separation
+     * whenever both versions exist). Logs the exact raw catalog text that matched each group.
      */
     fun search(rawQuery: String, meiboCategoryId: String = ""): CatalogSearchOutcome {
         val startNs = System.nanoTime()
@@ -130,21 +133,63 @@ internal class CatalogSearchIndex private constructor(
             )
         }
 
-        val matchedMeiboMolds = meiboByModelKey[queryKey.model].orEmpty().filter { mold ->
-            mold.entries.any { ExactModelMatcher.isExactMatch(it.key, queryKey) }
+        val isDual = queryKey.model in dualNetworkModels || CatalogCorrections.isDualNetworkModel(queryKey)
+        val groupLogs = ArrayList<String>()
+
+        val matchedMeiboMolds = ArrayList<IndexedMeiboMold>()
+        for (mold in meiboByModelKey[queryKey.model].orEmpty()) {
+            val matchingEntries = mold.entries.filter {
+                ExactModelMatcher.isExactMatch(it.key, queryKey, modelHasBoth4GAnd5G = isDual)
+            }
+            if (matchingEntries.isEmpty()) continue
+            val rawMatchedText = matchingEntries.joinToString(", ") { "\"${it.rawText}\"" }
+            if (CatalogCorrections.isGroupBlockedForQuery(queryKey, mold.glassCode)) {
+                val blockedLog = "[query=$trimmed] BLOCKED Meibo:${mold.glassCode} " +
+                    "(${ExactModelMatcher.formatMeiboGlassType(mold.product)}) by catalog_corrections.json " +
+                    "| raw matched: $rawMatchedText"
+                groupLogs.add(blockedLog)
+                safeLogProvenance(blockedLog)
+                continue
+            }
+            matchedMeiboMolds.add(mold)
+            val matchLog = "[query=$trimmed] MATCHED Meibo:${mold.glassCode} " +
+                "(${ExactModelMatcher.formatMeiboGlassType(mold.product)}) <- raw: $rawMatchedText"
+            groupLogs.add(matchLog)
+            safeLogProvenance(matchLog)
         }
-        val matchedNeMinuteMolds = neMinuteByModelKey[queryKey.model].orEmpty().filter { mold ->
-            mold.entries.any { ExactModelMatcher.isExactMatch(it.key, queryKey) }
+
+        val matchedNeMinuteMolds = ArrayList<IndexedNeMinuteMold>()
+        for (mold in neMinuteByModelKey[queryKey.model].orEmpty()) {
+            val matchingEntries = mold.entries.filter {
+                ExactModelMatcher.isExactMatch(it.key, queryKey, modelHasBoth4GAnd5G = isDual)
+            }
+            if (matchingEntries.isEmpty()) continue
+            val rawMatchedText = matchingEntries.joinToString(", ") { "\"${it.rawText}\"" }
+            if (CatalogCorrections.isGroupBlockedForQuery(queryKey, mold.glassCode)) {
+                val blockedLog = "[query=$trimmed] BLOCKED NE-Minute:${mold.glassCode} " +
+                    "(${ExactModelMatcher.formatNeMinuteDisplayTitle(mold.item)}) by catalog_corrections.json " +
+                    "| raw matched: $rawMatchedText"
+                groupLogs.add(blockedLog)
+                safeLogProvenance(blockedLog)
+                continue
+            }
+            matchedNeMinuteMolds.add(mold)
+            val matchLog = "[query=$trimmed] MATCHED NE-Minute:${mold.glassCode} " +
+                "(${ExactModelMatcher.formatNeMinuteDisplayTitle(mold.item)}) <- raw: $rawMatchedText"
+            groupLogs.add(matchLog)
+            safeLogProvenance(matchLog)
         }
 
         val mergedProvenance = mergeAndDeduplicateModelsWithProvenance(
             queryKey = queryKey,
             meiboMolds = matchedMeiboMolds,
-            neMinuteMolds = matchedNeMinuteMolds
+            neMinuteMolds = matchedNeMinuteMolds,
+            dualNetworkModels = dualNetworkModels,
+            queryIsDual = isDual
         )
         val mergedModels = mergedProvenance.map { it.modelName }
 
-        // Log every compatible model with its exact server(s) and glass code(s)
+        // Log summary + every compatible model with its exact server(s) and glass code(s)
         safeLogProvenance(
             "[query=$trimmed] matched_models=${mergedProvenance.size} | " +
                 "Meibo=${matchedMeiboMolds.map { it.glassCode }} | " +
@@ -160,12 +205,13 @@ internal class CatalogSearchIndex private constructor(
             .filter { meiboCategoryId.isBlank() || it.product.categoryId == meiboCategoryId }
             .map { mold ->
                 val visibleModels = mold.entries
-                    .filterNot { ExactModelMatcher.isSiblingVariantOfQuery(it.key, queryKey) }
+                    .filterNot { ExactModelMatcher.isSiblingVariantOfQuery(it.key, queryKey, modelHasBoth4GAnd5G = isDual) }
                     .map { it.displayName }
+                    .distinct()
                 mold.product.copy(mobiles = visibleModels)
             }
 
-        val neMinuteTabItems = buildMatchedNeMinuteItems(matchedNeMinuteMolds, queryKey)
+        val neMinuteTabItems = buildMatchedNeMinuteItems(matchedNeMinuteMolds, queryKey, isDual)
         val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
 
         return CatalogSearchOutcome(
@@ -177,13 +223,15 @@ internal class CatalogSearchIndex private constructor(
             fromNeMinuteCount = matchedNeMinuteMolds.size,
             latencyMs = elapsedMs,
             hasCatalogData = !isEmpty,
-            matchedModelProvenance = mergedProvenance
+            matchedModelProvenance = mergedProvenance,
+            matchedGroupLogs = groupLogs
         )
     }
 
     private fun buildMatchedNeMinuteItems(
         molds: List<IndexedNeMinuteMold>,
-        queryKey: ExactModelMatcher.ModelKey
+        queryKey: ExactModelMatcher.ModelKey,
+        queryIsDual: Boolean
     ): List<NEMinuteItem> {
         if (molds.isEmpty()) return emptyList()
         val groupedByItem = LinkedHashMap<Int, Pair<NEMinuteItem, MutableList<DeviceGroup>>>()
@@ -196,8 +244,9 @@ internal class CatalogSearchIndex private constructor(
             if (rawSeen.none { it === mold.group }) {
                 rawSeen.add(mold.group)
                 val visibleModels = mold.entries
-                    .filterNot { ExactModelMatcher.isSiblingVariantOfQuery(it.key, queryKey) }
+                    .filterNot { ExactModelMatcher.isSiblingVariantOfQuery(it.key, queryKey, modelHasBoth4GAnd5G = queryIsDual) }
                     .map { it.displayName }
+                    .distinct()
                 pair.second.add(mold.group.copy(devices = visibleModels))
             }
         }
@@ -214,6 +263,7 @@ internal class CatalogSearchIndex private constructor(
             meiboProducts = emptyList(),
             neMinuteItems = emptyList(),
             allCleanLabels = emptySet(),
+            dualNetworkModels = emptySet(),
             meiboByModelKey = emptyMap(),
             neMinuteByModelKey = emptyMap()
         )
@@ -228,6 +278,7 @@ internal class CatalogSearchIndex private constructor(
             val mByModel = HashMap<String, MutableList<IndexedMeiboMold>>(2048)
             val nByModel = HashMap<String, MutableList<IndexedNeMinuteMold>>(4096)
             val allLabels = LinkedHashSet<String>(4096)
+            val allKeys = ArrayList<ExactModelMatcher.ModelKey>(8192)
 
             for (product in meiboProducts) {
                 val entries = ExactModelMatcher.extractMeiboGroupModels(product)
@@ -242,8 +293,11 @@ internal class CatalogSearchIndex private constructor(
                     if (entry.displayName.isNotEmpty()) {
                         allLabels.add(entry.displayName)
                     }
-                    if (entry.key.isValid && addedModels.add(entry.key.model)) {
-                        mByModel.getOrPut(entry.key.model) { ArrayList(2) }.add(mold)
+                    if (entry.key.isValid) {
+                        allKeys.add(entry.key)
+                        if (addedModels.add(entry.key.model)) {
+                            mByModel.getOrPut(entry.key.model) { ArrayList(2) }.add(mold)
+                        }
                     }
                 }
             }
@@ -271,31 +325,55 @@ internal class CatalogSearchIndex private constructor(
                         if (entry.displayName.isNotEmpty()) {
                             allLabels.add(entry.displayName)
                         }
-                        if (entry.key.isValid && addedModels.add(entry.key.model)) {
-                            nByModel.getOrPut(entry.key.model) { ArrayList(2) }.add(mold)
+                        if (entry.key.isValid) {
+                            allKeys.add(entry.key)
+                            if (addedModels.add(entry.key.model)) {
+                                nByModel.getOrPut(entry.key.model) { ArrayList(2) }.add(mold)
+                            }
                         }
                     }
                 }
             }
 
+            val dualModels = ExactModelMatcher.detectDualNetworkModels(allKeys.asSequence())
+
             return CatalogSearchIndex(
                 meiboProducts = meiboProducts,
                 neMinuteItems = neMinuteItems,
                 allCleanLabels = allLabels,
+                dualNetworkModels = dualModels,
                 meiboByModelKey = mByModel,
                 neMinuteByModelKey = nByModel
             )
         }
 
+        internal fun networkBucketFor(
+            key: ExactModelMatcher.ModelKey,
+            dualNetworkModels: Set<String>
+        ): String {
+            val isDual = key.model in dualNetworkModels || CatalogCorrections.isDualNetworkModel(key)
+            if (!isDual) return "ANY"
+            val defaultNet = CatalogCorrections.defaultNetworkFor(key) ?: ExactModelMatcher.NetworkGen.G5
+            return when (key.network) {
+                ExactModelMatcher.NetworkGen.G4 -> "4G"
+                ExactModelMatcher.NetworkGen.G5 -> "5G"
+                ExactModelMatcher.NetworkGen.BOTH_4G_5G -> "5G"
+                ExactModelMatcher.NetworkGen.UNSPECIFIED ->
+                    if (defaultNet == ExactModelMatcher.NetworkGen.G4) "4G" else "5G"
+            }
+        }
+
         /**
          * Merges compatible models strictly from matched Meibo + NE-Minute glass groups,
-         * deduplicates by exact [ExactModelMatcher.ModelKey], and preserves every
-         * `(server, glassCode)` provenance record for logging.
+         * deduplicates by exact [ExactModelMatcher.ModelKey] (preserving 4G vs 5G distinction
+         * when both versions exist), and preserves every `(server, glassCode)` provenance record.
          */
         internal fun mergeAndDeduplicateModelsWithProvenance(
             queryKey: ExactModelMatcher.ModelKey,
             meiboMolds: List<IndexedMeiboMold>,
-            neMinuteMolds: List<IndexedNeMinuteMold>
+            neMinuteMolds: List<IndexedNeMinuteMold>,
+            dualNetworkModels: Set<String> = emptySet(),
+            queryIsDual: Boolean = queryKey.model in dualNetworkModels || CatalogCorrections.isDualNetworkModel(queryKey)
         ): List<MatchedModelProvenance> {
             if (meiboMolds.isEmpty() && neMinuteMolds.isEmpty()) return emptyList()
 
@@ -309,7 +387,7 @@ internal class CatalogSearchIndex private constructor(
             )
 
             var seq = 0
-            val byModel = LinkedHashMap<String, MutableMap<String?, CandidateSlot>>()
+            val byModelBucket = LinkedHashMap<Pair<String, String>, MutableMap<String?, CandidateSlot>>()
 
             fun record(
                 entry: ExactModelMatcher.ParsedModel,
@@ -318,8 +396,9 @@ internal class CatalogSearchIndex private constructor(
             ) {
                 val key = entry.key
                 if (!key.isValid) return
-                if (ExactModelMatcher.isSiblingVariantOfQuery(key, queryKey)) return
-                val brandMap = byModel.getOrPut(key.model) { LinkedHashMap() }
+                if (ExactModelMatcher.isSiblingVariantOfQuery(key, queryKey, modelHasBoth4GAnd5G = queryIsDual)) return
+                val bucket = key.model to networkBucketFor(key, dualNetworkModels)
+                val brandMap = byModelBucket.getOrPut(bucket) { LinkedHashMap() }
                 val existing = brandMap[key.brand]
                 if (existing == null) {
                     val origins = LinkedHashSet<ModelSourceProvenance>()
@@ -357,8 +436,8 @@ internal class CatalogSearchIndex private constructor(
                 }
             }
 
-            val mergedSlots = ArrayList<CandidateSlot>(byModel.size)
-            for (brandMap in byModel.values) {
+            val mergedSlots = ArrayList<CandidateSlot>(byModelBucket.size)
+            for (brandMap in byModelBucket.values) {
                 val unbranded = brandMap[null]
                 val brandedEntries = brandMap.entries.filter { it.key != null }
                 if (unbranded != null && brandedEntries.size == 1) {
@@ -403,9 +482,11 @@ internal class CatalogSearchIndex private constructor(
             }
 
             return mergedSlots
-                .filterNot { ExactModelMatcher.isSiblingVariantOfQuery(it.key, queryKey) }
+                .filterNot { ExactModelMatcher.isSiblingVariantOfQuery(it.key, queryKey, modelHasBoth4GAnd5G = queryIsDual) }
                 .sortedWith(
-                    compareByDescending<CandidateSlot> { if (ExactModelMatcher.isExactMatch(it.key, queryKey)) 1 else 0 }
+                    compareByDescending<CandidateSlot> {
+                        if (ExactModelMatcher.isExactMatch(it.key, queryKey, modelHasBoth4GAnd5G = queryIsDual)) 1 else 0
+                    }
                         .thenByDescending { if (it.sourcesMask == 3) 1 else 0 }
                         .thenByDescending { it.count }
                         .thenBy { it.order }
@@ -437,6 +518,11 @@ internal class CatalogSearchIndex private constructor(
 class CatalogIndexRepository private constructor(context: Context) {
 
     private val appContext = context.applicationContext
+
+    init {
+        CatalogCorrections.init(appContext)
+    }
+
     private val meiboRepository by lazy { WeilitelRepository() }
     private val neMinuteScraper by lazy { NEMinuteScraper(appContext) }
 

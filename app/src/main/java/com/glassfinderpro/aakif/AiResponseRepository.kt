@@ -121,101 +121,27 @@ class AiResponseRepository(context: Context) {
             targetModel: String,
             meiboProducts: List<ProductItem>,
             neMinuteItems: List<NEMinuteItem>,
-            knownAliases: Collection<String> = emptyList()
+            knownAliases: Collection<String> = emptyList(),
+            knownDualNetworkModels: Set<String> = emptySet()
         ): MoldExtractionResult {
             val cleanTarget = targetModel.trim()
             if (cleanTarget.isEmpty()) {
                 return MoldExtractionResult(emptyList(), emptyList(), emptyList(), 0, 0)
             }
             val queryKey = ExactModelMatcher.parseKey(cleanTarget)
-            val cleanAliases = knownAliases.map { it.trim() }.filter { it.isNotEmpty() }
-
-            data class SiblingSlot(
-                val displayLabel: String,
-                val sourcesMask: Int,
-                val count: Int,
-                val order: Int
-            )
-
-            var seq = 0
-            val siblingMap = LinkedHashMap<String, SiblingSlot>()
-
-            fun formatCleanLabel(rawLabel: String): String {
-                val translated = SmartQueryEngine.normalizeCanonicalChipLabel(rawLabel)
-                val base = translated.ifBlank { rawLabel.trim() }
-                return base.replace(Regex("""\s+"""), " ").trim()
+            if (!queryKey.isValid) {
+                return MoldExtractionResult(emptyList(), emptyList(), emptyList(), 0, 0)
             }
+            val aliasKeys = knownAliases
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .map { ExactModelMatcher.parseKey(it) }
+                .filter { it.isValid }
 
-            fun recordSiblingCandidate(rawCandidate: String, sourceBit: Int) {
-                val cleaned = formatCleanLabel(rawCandidate)
-                if (cleaned.length < 2) return
-                if (SmartQueryEngine.isCatalogNoiseLabel(cleaned)) return
-
-                // Exclude the searched model itself (and its official Known As aliases) from sibling chips
-                if (SmartQueryEngine.matchesExactModelVariant(cleaned, cleanTarget, cleanAliases)) {
-                    return
-                }
-                // Exclude same-brand sibling variants (e.g., T5x / T5 Pro / T5 Lite when searching T5)
-                val candKey = ExactModelMatcher.parseKey(cleaned)
-                if (!candKey.isValid) return
-                if (ExactModelMatcher.isSiblingVariantOfQuery(candKey, queryKey)) return
-                if (SmartQueryEngine.hasSeriesVariantConflict(cleanTarget, cleaned)) return
-
-                val dedupKey = SmartQueryEngine.canonicalVariantKey(cleaned).lowercase(Locale.ROOT)
-                if (dedupKey.length < 2) return
-
-                val existing = siblingMap[dedupKey]
-                if (existing == null) {
-                    siblingMap[dedupKey] = SiblingSlot(
-                        displayLabel = cleaned,
-                        sourcesMask = sourceBit,
-                        count = 1,
-                        order = seq++
-                    )
-                } else {
-                    val preferred = choosePreferredDisplayLabel(existing.displayLabel, cleaned)
-                    siblingMap[dedupKey] = existing.copy(
-                        displayLabel = preferred,
-                        sourcesMask = existing.sourcesMask or sourceBit,
-                        count = existing.count + 1
-                    )
-                }
+            val parsedMeibo = meiboProducts.map { product ->
+                product to ExactModelMatcher.extractMeiboGroupModels(product)
             }
-
-            // 1. Strict Card-Level Gate on Meibo Cards
-            val acceptedMeibo = ArrayList<ProductItem>()
-            for (product in meiboProducts) {
-                val parsedEntries = ExactModelMatcher.extractMeiboGroupModels(product)
-                val cardCandidates = if (parsedEntries.isNotEmpty()) {
-                    parsedEntries.map { it.displayName }
-                } else {
-                    product.mobiles
-                }
-                val isExactCard = cardCandidates.any { cand ->
-                    !SmartQueryEngine.isCatalogNoiseLabel(cand) &&
-                        SmartQueryEngine.matchesExactModelVariant(cand, cleanTarget, cleanAliases)
-                }
-                if (!isExactCard) continue
-
-                val visibleModels = cardCandidates
-                    .map(::formatCleanLabel)
-                    .filter { cand ->
-                        cand.length >= 2 &&
-                            !SmartQueryEngine.isCatalogNoiseLabel(cand) &&
-                            !ExactModelMatcher.isSiblingVariantOfQuery(ExactModelMatcher.parseKey(cand), queryKey)
-                    }
-                    .distinctBy { SmartQueryEngine.canonicalVariantKey(it).lowercase(Locale.ROOT) }
-
-                acceptedMeibo.add(product.copy(mobiles = visibleModels))
-                for (cand in cardCandidates) {
-                    recordSiblingCandidate(cand, sourceBit = 1)
-                }
-            }
-
-            // 2. Strict Card/Group-Level Gate on NE-Minute Cards
-            val acceptedNeMinute = ArrayList<NEMinuteItem>()
-            var acceptedNeGroupCount = 0
-            for (item in neMinuteItems) {
+            val parsedNeMinute = neMinuteItems.map { item ->
                 val groups = if (item.deviceGroups.isNotEmpty()) {
                     item.deviceGroups
                 } else if (item.compatibleDevices.isNotEmpty()) {
@@ -223,34 +149,136 @@ class AiResponseRepository(context: Context) {
                 } else {
                     emptyList()
                 }
+                item to groups.map { group -> group to ExactModelMatcher.extractNeMinuteGroupModels(group) }
+            }
 
-                val matchedGroups = ArrayList<DeviceGroup>()
-                for (group in groups) {
-                    val parsedEntries = ExactModelMatcher.extractNeMinuteGroupModels(group)
-                    val groupCandidates = if (parsedEntries.isNotEmpty()) {
-                        parsedEntries.map { it.displayName }
-                    } else {
-                        group.devices
+            val detectedDual = ExactModelMatcher.detectDualNetworkModels(
+                sequence {
+                    for ((_, entries) in parsedMeibo) {
+                        for (e in entries) yield(e.key)
                     }
-                    val isExactGroup = groupCandidates.any { cand ->
-                        !SmartQueryEngine.isCatalogNoiseLabel(cand) &&
-                            SmartQueryEngine.matchesExactModelVariant(cand, cleanTarget, cleanAliases)
+                    for ((_, groupList) in parsedNeMinute) {
+                        for ((_, entries) in groupList) {
+                            for (e in entries) yield(e.key)
+                        }
+                    }
+                }
+            )
+            val allDualModels = if (knownDualNetworkModels.isEmpty()) {
+                detectedDual
+            } else {
+                detectedDual + knownDualNetworkModels
+            }
+            val isDual = queryKey.model in allDualModels || CatalogCorrections.isDualNetworkModel(queryKey)
+
+            fun matchesTargetOrAlias(candKey: ExactModelMatcher.ModelKey): Boolean {
+                if (ExactModelMatcher.isExactMatch(candKey, queryKey, modelHasBoth4GAnd5G = isDual)) {
+                    return true
+                }
+                return aliasKeys.any { aliasKey ->
+                    val aliasDual = aliasKey.model in allDualModels || CatalogCorrections.isDualNetworkModel(aliasKey)
+                    ExactModelMatcher.isExactMatch(candKey, aliasKey, modelHasBoth4GAnd5G = aliasDual)
+                }
+            }
+
+            data class SiblingSlot(
+                val displayLabel: String,
+                val key: ExactModelMatcher.ModelKey,
+                val sourcesMask: Int,
+                val count: Int,
+                val order: Int
+            )
+
+            var seq = 0
+            val byModelBucket = LinkedHashMap<Pair<String, String>, MutableMap<String?, SiblingSlot>>()
+
+            fun recordSiblingEntry(entry: ExactModelMatcher.ParsedModel, sourceBit: Int) {
+                val candKey = entry.key
+                if (!candKey.isValid) return
+                val cleaned = entry.displayName.trim()
+                if (cleaned.length < 2) return
+                if (SmartQueryEngine.isCatalogNoiseLabel(cleaned)) return
+
+                // Exclude the searched model itself (and its official Known As aliases) from sibling chips
+                if (matchesTargetOrAlias(candKey)) return
+                // Exclude same-brand sibling variants (e.g., T5x / T5 4G / T5 Pro / T5 Lite when searching T5)
+                if (ExactModelMatcher.isSiblingVariantOfQuery(candKey, queryKey, modelHasBoth4GAnd5G = isDual)) return
+
+                val bucket = candKey.model to CatalogSearchIndex.networkBucketFor(candKey, allDualModels)
+                val brandMap = byModelBucket.getOrPut(bucket) { LinkedHashMap() }
+                val existing = brandMap[candKey.brand]
+                if (existing == null) {
+                    brandMap[candKey.brand] = SiblingSlot(
+                        displayLabel = cleaned,
+                        key = candKey,
+                        sourcesMask = sourceBit,
+                        count = 1,
+                        order = seq++
+                    )
+                } else {
+                    brandMap[candKey.brand] = existing.copy(
+                        displayLabel = choosePreferredDisplayLabel(existing.displayLabel, cleaned),
+                        sourcesMask = existing.sourcesMask or sourceBit,
+                        count = existing.count + 1
+                    )
+                }
+            }
+
+            // 1. Strict Card-Level Gate on Meibo Cards (with CatalogCorrections + 4G/5G exactness)
+            val acceptedMeibo = ArrayList<ProductItem>()
+            for ((product, parsedEntries) in parsedMeibo) {
+                val glassCode = ExactModelMatcher.extractMeiboGlassCode(product)
+                if (CatalogCorrections.isGroupBlockedForQuery(queryKey, glassCode)) continue
+
+                val isExactCard = parsedEntries.any { entry ->
+                    !SmartQueryEngine.isCatalogNoiseLabel(entry.displayName) &&
+                        matchesTargetOrAlias(entry.key)
+                }
+                if (!isExactCard) continue
+
+                val visibleModels = parsedEntries
+                    .filter { entry ->
+                        entry.displayName.length >= 2 &&
+                            !SmartQueryEngine.isCatalogNoiseLabel(entry.displayName) &&
+                            !ExactModelMatcher.isSiblingVariantOfQuery(entry.key, queryKey, modelHasBoth4GAnd5G = isDual)
+                    }
+                    .map { it.displayName }
+                    .distinct()
+
+                acceptedMeibo.add(product.copy(mobiles = visibleModels))
+                for (entry in parsedEntries) {
+                    recordSiblingEntry(entry, sourceBit = 1)
+                }
+            }
+
+            // 2. Strict Card/Group-Level Gate on NE-Minute Cards (with CatalogCorrections + 4G/5G exactness)
+            val acceptedNeMinute = ArrayList<NEMinuteItem>()
+            var acceptedNeGroupCount = 0
+            for ((item, groupList) in parsedNeMinute) {
+                val matchedGroups = ArrayList<DeviceGroup>()
+                for ((group, parsedEntries) in groupList) {
+                    val glassCode = ExactModelMatcher.extractNeMinuteGlassCode(group)
+                    if (CatalogCorrections.isGroupBlockedForQuery(queryKey, glassCode)) continue
+
+                    val isExactGroup = parsedEntries.any { entry ->
+                        !SmartQueryEngine.isCatalogNoiseLabel(entry.displayName) &&
+                            matchesTargetOrAlias(entry.key)
                     }
                     if (!isExactGroup) continue
 
                     acceptedNeGroupCount++
-                    val visibleDevices = groupCandidates
-                        .map(::formatCleanLabel)
-                        .filter { cand ->
-                            cand.length >= 2 &&
-                                !SmartQueryEngine.isCatalogNoiseLabel(cand) &&
-                                !ExactModelMatcher.isSiblingVariantOfQuery(ExactModelMatcher.parseKey(cand), queryKey)
+                    val visibleDevices = parsedEntries
+                        .filter { entry ->
+                            entry.displayName.length >= 2 &&
+                                !SmartQueryEngine.isCatalogNoiseLabel(entry.displayName) &&
+                                !ExactModelMatcher.isSiblingVariantOfQuery(entry.key, queryKey, modelHasBoth4GAnd5G = isDual)
                         }
-                        .distinctBy { SmartQueryEngine.canonicalVariantKey(it).lowercase(Locale.ROOT) }
+                        .map { it.displayName }
+                        .distinct()
 
                     matchedGroups.add(group.copy(devices = visibleDevices))
-                    for (cand in groupCandidates) {
-                        recordSiblingCandidate(cand, sourceBit = 2)
+                    for (entry in parsedEntries) {
+                        recordSiblingEntry(entry, sourceBit = 2)
                     }
                 }
 
@@ -264,28 +292,42 @@ class AiResponseRepository(context: Context) {
                 }
             }
 
-            // Collapse bare model labels into their branded twin if unambiguously present (e.g. "A6" -> "OPPO A6")
-            val byNoBrand = LinkedHashMap<String, MutableList<Pair<String, SiblingSlot>>>()
-            for ((k, slot) in siblingMap) {
-                val noBrand = SmartQueryEngine.canonicalVariantKeyNoBrand(slot.displayLabel).lowercase(Locale.ROOT)
-                byNoBrand.getOrPut(noBrand) { ArrayList() }.add(k to slot)
-            }
-            val collapsedSlots = ArrayList<SiblingSlot>(siblingMap.size)
-            for (entries in byNoBrand.values) {
-                if (entries.size == 1) {
-                    collapsedSlots.add(entries[0].second)
-                } else {
-                    val branded = entries.filter { GsmArenaRepository.extractBrandFromModel(it.second.displayLabel).isNotBlank() }
-                    val unbranded = entries.filter { GsmArenaRepository.extractBrandFromModel(it.second.displayLabel).isBlank() }
-                    if (branded.size == 1 && unbranded.isNotEmpty()) {
-                        val b = branded[0].second
-                        val mergedMask = unbranded.fold(b.sourcesMask) { acc, item -> acc or item.second.sourcesMask }
-                        val mergedCount = unbranded.fold(b.count) { acc, item -> acc + item.second.count }
-                        val minOrder = minOf(b.order, unbranded.minOf { it.second.order })
-                        collapsedSlots.add(b.copy(sourcesMask = mergedMask, count = mergedCount, order = minOrder))
+            // Collapse bare model labels into their branded twin if unambiguously present (e.g. "V80 Lite" -> "Vivo V80 Lite")
+            val collapsedSlots = ArrayList<SiblingSlot>(byModelBucket.size)
+            for (brandMap in byModelBucket.values) {
+                val unbranded = brandMap[null]
+                val brandedEntries = brandMap.entries.filter { it.key != null }
+                if (unbranded != null && brandedEntries.size == 1) {
+                    val onlyBranded = brandedEntries.first().value
+                    collapsedSlots.add(
+                        onlyBranded.copy(
+                            sourcesMask = onlyBranded.sourcesMask or unbranded.sourcesMask,
+                            count = onlyBranded.count + unbranded.count,
+                            order = minOf(onlyBranded.order, unbranded.order)
+                        )
+                    )
+                } else if (unbranded != null && brandedEntries.size > 1 && queryKey.brand != null) {
+                    val targetSlot = brandMap[queryKey.brand]
+                    if (targetSlot != null) {
+                        for ((bKey, slot) in brandMap) {
+                            if (bKey == null) continue
+                            if (bKey == queryKey.brand) {
+                                collapsedSlots.add(
+                                    slot.copy(
+                                        sourcesMask = slot.sourcesMask or unbranded.sourcesMask,
+                                        count = slot.count + unbranded.count,
+                                        order = minOf(slot.order, unbranded.order)
+                                    )
+                                )
+                            } else {
+                                collapsedSlots.add(slot)
+                            }
+                        }
                     } else {
-                        entries.forEach { collapsedSlots.add(it.second) }
+                        collapsedSlots.addAll(brandMap.values)
                     }
+                } else {
+                    collapsedSlots.addAll(brandMap.values)
                 }
             }
 
@@ -307,8 +349,8 @@ class AiResponseRepository(context: Context) {
         }
 
         private fun choosePreferredDisplayLabel(existing: String, candidate: String): String {
-            val exHasBrand = GsmArenaRepository.extractBrandFromModel(existing).isNotBlank()
-            val candHasBrand = GsmArenaRepository.extractBrandFromModel(candidate).isNotBlank()
+            val exHasBrand = ExactModelMatcher.parseKey(existing).brand != null
+            val candHasBrand = ExactModelMatcher.parseKey(candidate).brand != null
             if (candHasBrand && !exHasBrand) return candidate
             if (exHasBrand && !candHasBrand) return existing
             return if (candidate.length in 3 until existing.length) candidate else existing
@@ -316,6 +358,11 @@ class AiResponseRepository(context: Context) {
     }
 
     private val appContext = context.applicationContext
+
+    init {
+        CatalogCorrections.init(appContext)
+    }
+
     private val catalogIndexRepository by lazy { CatalogIndexRepository.getInstance(appContext) }
     private val responseCache = object : LruCache<String, AiCompatibilityResponse>(64) {}
 
@@ -329,10 +376,11 @@ class AiResponseRepository(context: Context) {
     }
 
     private fun cacheKey(query: String): String {
-        val canonical = SmartQueryEngine.canonicalVariantKey(query)
-        if (canonical.isNotEmpty()) return canonical
         val k = ExactModelMatcher.parseKey(query)
-        return "${k.brand.orEmpty()}|${k.model}"
+        if (k.isValid) {
+            return "${k.brand.orEmpty()}|${k.model}|${k.network.name}"
+        }
+        return SmartQueryEngine.canonicalVariantKey(query)
     }
 
     private fun formatBulletList(models: List<String>): String =
@@ -384,7 +432,8 @@ class AiResponseRepository(context: Context) {
             targetModel = rawInput,
             meiboProducts = meiboProducts,
             neMinuteItems = neMinuteItems,
-            knownAliases = knownAliases
+            knownAliases = knownAliases,
+            knownDualNetworkModels = catalogIndexRepository.getCurrentIndex().dualNetworkModels
         )
         buildResponseFromExtraction(
             rawInput = rawInput,
@@ -406,7 +455,8 @@ class AiResponseRepository(context: Context) {
             targetModel = rawInput,
             meiboProducts = outcome.meiboProducts,
             neMinuteItems = outcome.neMinuteItems,
-            knownAliases = knownAliases
+            knownAliases = knownAliases,
+            knownDualNetworkModels = catalogIndexRepository.getCurrentIndex().dualNetworkModels
         )
         return buildResponseFromExtraction(
             rawInput = rawInput,

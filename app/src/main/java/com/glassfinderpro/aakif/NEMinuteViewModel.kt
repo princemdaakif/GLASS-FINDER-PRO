@@ -36,6 +36,10 @@ class NEMinuteViewModel(application: Application) : AndroidViewModel(application
 
     private var currentSearchJob: Job? = null
 
+    init {
+        CatalogCorrections.init(appContext)
+    }
+
     private fun performSearch(query: String, bypassCache: Boolean = false) {
         val q = query.trim()
 

@@ -349,8 +349,8 @@ fun CopyAndShareSettingsPage(
             icon = Icons.Default.Share
         ) {
             ModernSwitchRow(
-                title = "Include Model Code & Category",
-                subtitle = "Add product title and category code in copied text",
+                title = "Include Glass Type & Category",
+                subtitle = "Add glass type and category in copied text",
                 icon = Icons.AutoMirrored.Filled.FormatListBulleted,
                 checked = includeDetailsShare,
                 onCheckedChange = { enabled ->

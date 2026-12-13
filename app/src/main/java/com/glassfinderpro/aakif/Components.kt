@@ -376,11 +376,20 @@ fun formatSingleCardText(
     return if (!includeDetails) {
         "Compatible: $modelsStr"
     } else {
+        val cleanName = productName.trim()
+        val cleanCategory = category?.trim()?.takeIf {
+            it.isNotEmpty() && !it.equals(cleanName, ignoreCase = true)
+        }
         buildString {
-            if (productName.isNotBlank()) append(productName)
-            if (!modelCode.isNullOrBlank() && modelCode != productName) append(" ($modelCode)")
-            if (!category.isNullOrBlank()) append("\nCategory: ").append(category)
-            if (compatibleModels.isNotEmpty()) append("\nCompatible: ").append(modelsStr)
+            if (cleanName.isNotEmpty()) append(cleanName)
+            if (cleanCategory != null) {
+                if (isNotEmpty()) append("\n")
+                append("Category: ").append(cleanCategory)
+            }
+            if (compatibleModels.isNotEmpty()) {
+                if (isNotEmpty()) append("\n")
+                append("Compatible: ").append(modelsStr)
+            }
         }
     }
 }
@@ -918,21 +927,22 @@ fun ProductCard(
     }
     val cardRadius = uiConfig.cornerRadiusDp.coerceIn(12, 24).dp
 
-    val cardFormattedText = remember(product, includeDetails) {
+    val glassTypeTitle = remember(product) {
+        ExactModelMatcher.formatMeiboGlassType(product)
+    }
+
+    val cardFormattedText = remember(product, glassTypeTitle, includeDetails) {
         formatSingleCardText(
-            productName = product.title,
-            modelCode = product.title,
-            category = product.categoryTitle.ifEmpty { null },
+            productName = glassTypeTitle,
+            modelCode = null,
+            category = null,
             compatibleModels = product.mobiles,
             includeDetails = includeDetails
         )
     }
 
-    val subtitleText = remember(product) {
-        buildString {
-            if (product.goodsNo.isNotBlank()) append(product.goodsNo.uppercase()) else append("Meibo")
-            if (product.stock > 0) append(" · Stock ${product.stock}")
-        }
+    val stockSubtitle = remember(product.stock) {
+        if (product.stock > 0) "Stock ${product.stock}" else ""
     }
 
     if (layoutMode == CatalogLayoutMode.GRID_2_COL) {
@@ -952,7 +962,7 @@ fun ProductCard(
                         imageUrl = product.imageUrl,
                         sizeDp = 96.dp,
                         onClick = if (onImageClick != null) {
-                            { onImageClick(product.imageUrl, product.title, subtitleText) }
+                            { onImageClick(product.imageUrl, glassTypeTitle, stockSubtitle.ifEmpty { "Meibo" }) }
                         } else null,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -979,17 +989,9 @@ fun ProductCard(
             } else if (onTogglePin != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = product.goodsNo.ifBlank { "MEIBO" }.uppercase(),
-                        style = NeoTextStyles.MonoSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                        color = colors.accent,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
                     NeoIconButton(
                         icon = if (isPinned) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
                         contentDescription = if (isPinned) "Unpin" else "Pin",
@@ -1006,7 +1008,7 @@ fun ProductCard(
             Spacer(modifier = Modifier.height(8.dp))
 
             Text(
-                text = product.title,
+                text = glassTypeTitle,
                 style = NeoTextStyles.CardTitle.copy(fontSize = 14.sp, lineHeight = 18.sp),
                 color = colors.textPrimary,
                 maxLines = 2,
@@ -1015,7 +1017,7 @@ fun ProductCard(
 
             Spacer(modifier = Modifier.height(3.dp))
             Text(
-                text = "${product.mobiles.size} compatible · ${product.categoryTitle.ifEmpty { "Guard" }}",
+                text = if (product.mobiles.size == 1) "1 compatible" else "${product.mobiles.size} compatible",
                 style = NeoTextStyles.MonoSmall.copy(fontSize = 10.5.sp),
                 color = colors.textSecondary,
                 maxLines = 1,
@@ -1074,19 +1076,6 @@ fun ProductCard(
         "${product.mobiles.size} MODELS"
     }
     val hasProductImage = product.imageUrl.isNotBlank()
-    val monoCodeHeader = remember(product) {
-        buildString {
-            val code = product.goodsNo.trim().uppercase()
-            val cat = product.categoryTitle.trim().uppercase()
-            if (code.isNotEmpty()) append(code)
-            if (cat.isNotEmpty()) {
-                if (isNotEmpty()) append(" • ")
-                append(cat)
-            }
-            if (isEmpty()) append("MEIBO CATALOG")
-            if (product.stock > 0) append(" • STOCK ${product.stock}")
-        }
-    }
 
     NeoCard(
         modifier = modifier
@@ -1188,7 +1177,7 @@ fun ProductCard(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Product Title + Optional Thumbnail (never render an empty broken placeholder box)
+        // Glass Type Title + Optional Thumbnail (model codes like AG-OP21 and A6X are hidden)
         if (hasProductImage) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1199,7 +1188,7 @@ fun ProductCard(
                     imageUrl = product.imageUrl,
                     sizeDp = thumbSize,
                     onClick = if (onImageClick != null) {
-                        { onImageClick(product.imageUrl, product.title, monoCodeHeader) }
+                        { onImageClick(product.imageUrl, glassTypeTitle, stockSubtitle.ifEmpty { "Meibo" }) }
                     } else null,
                     modifier = Modifier
                         .size(thumbSize)
@@ -1212,7 +1201,7 @@ fun ProductCard(
                     verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Text(
-                        text = product.title,
+                        text = glassTypeTitle,
                         style = NeoTextStyles.CardTitle.copy(
                             fontSize = if (isCompactLayout) 15.5.sp else 17.sp,
                             lineHeight = if (isCompactLayout) 20.sp else 22.sp,
@@ -1223,13 +1212,15 @@ fun ProductCard(
                         overflow = TextOverflow.Ellipsis
                     )
 
-                    Text(
-                        text = monoCodeHeader,
-                        style = NeoTextStyles.MonoSmall.copy(fontSize = 11.sp),
-                        color = colors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (stockSubtitle.isNotEmpty()) {
+                        Text(
+                            text = stockSubtitle,
+                            style = NeoTextStyles.MonoSmall.copy(fontSize = 11.sp),
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         } else {
@@ -1242,18 +1233,7 @@ fun ProductCard(
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Text(
-                    text = monoCodeHeader,
-                    style = NeoTextStyles.MonoSmall.copy(
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.4.sp
-                    ),
-                    color = colors.accent,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = product.title,
+                    text = glassTypeTitle,
                     style = NeoTextStyles.CardTitle.copy(
                         fontSize = if (isCompactLayout) 15.5.sp else 16.5.sp,
                         lineHeight = if (isCompactLayout) 20.sp else 21.sp,
@@ -1263,6 +1243,15 @@ fun ProductCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (stockSubtitle.isNotEmpty()) {
+                    Text(
+                        text = stockSubtitle,
+                        style = NeoTextStyles.MonoSmall.copy(fontSize = 10.5.sp),
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
 
@@ -1316,11 +1305,14 @@ fun NEMinuteProductCard(
     val allList = remember(item) {
         if (item.deviceGroups.isNotEmpty()) item.deviceGroups.flatMap { it.devices } else item.compatibleDevices
     }
-    val cardFormattedText = remember(item, allList, includeDetails) {
+    val displayTitle = remember(item) {
+        ExactModelMatcher.formatNeMinuteDisplayTitle(item)
+    }
+    val cardFormattedText = remember(item, displayTitle, allList, includeDetails) {
         formatSingleCardText(
-            productName = "NE-Minute Temper",
-            modelCode = item.title,
-            category = item.type.ifEmpty { null },
+            productName = displayTitle,
+            modelCode = null,
+            category = item.type.ifEmpty { null }?.takeUnless { it.equals(displayTitle, ignoreCase = true) },
             compatibleModels = allList,
             includeDetails = includeDetails
         )
@@ -1343,7 +1335,7 @@ fun NEMinuteProductCard(
                         imageUrl = item.imageUrl,
                         sizeDp = 96.dp,
                         onClick = if (onImageClick != null) {
-                            { onImageClick(item.imageUrl, item.title, item.type.ifEmpty { "NE-Minute" }) }
+                            { onImageClick(item.imageUrl, displayTitle, item.type.ifEmpty { "NE-Minute" }) }
                         } else null,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1395,7 +1387,7 @@ fun NEMinuteProductCard(
             }
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = item.title,
+                text = displayTitle,
                 style = NeoTextStyles.CardTitle.copy(fontSize = 14.sp, lineHeight = 18.sp),
                 color = colors.textPrimary,
                 maxLines = 2,
@@ -1574,7 +1566,7 @@ fun NEMinuteProductCard(
                     imageUrl = item.imageUrl,
                     sizeDp = thumbSize,
                     onClick = if (onImageClick != null) {
-                        { onImageClick(item.imageUrl, item.title, item.type.ifEmpty { "NE-Minute" }) }
+                        { onImageClick(item.imageUrl, displayTitle, item.type.ifEmpty { "NE-Minute" }) }
                     } else null,
                     modifier = Modifier
                         .size(thumbSize)
@@ -1587,7 +1579,7 @@ fun NEMinuteProductCard(
                     verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Text(
-                        text = item.title,
+                        text = displayTitle,
                         style = NeoTextStyles.CardTitle.copy(
                             fontSize = if (isCompactLayout) 15.5.sp else 17.sp,
                             lineHeight = if (isCompactLayout) 20.sp else 22.sp,
@@ -1628,7 +1620,7 @@ fun NEMinuteProductCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = item.title,
+                    text = displayTitle,
                     style = NeoTextStyles.CardTitle.copy(
                         fontSize = if (isCompactLayout) 15.5.sp else 16.5.sp,
                         lineHeight = if (isCompactLayout) 20.sp else 21.sp,
@@ -1645,6 +1637,7 @@ fun NEMinuteProductCard(
         HorizontalDivider(thickness = 1.dp, color = colors.divider)
         Spacer(modifier = Modifier.height(14.dp))
 
+        // Render compatible device chips directly without showing internal "(MODEL CODE)" headers
         if (item.deviceGroups.isNotEmpty()) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 item.deviceGroups.forEachIndexed { index, group ->
@@ -1653,18 +1646,6 @@ fun NEMinuteProductCard(
                         HorizontalDivider(thickness = 1.dp, color = colors.divider.copy(alpha = 0.7f))
                         Spacer(modifier = Modifier.height(12.dp))
                     }
-                    val rawName = group.groupName.trim()
-                    val labelText = if (rawName.contains("model code", ignoreCase = true)) rawName else "$rawName (Model Code)"
-                    Text(
-                        text = labelText,
-                        style = NeoTextStyles.MonoSmall.copy(
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.3.sp
-                        ),
-                        color = colors.textSecondary,
-                        modifier = Modifier.padding(bottom = 9.dp)
-                    )
                     DeviceChips(
                         devices = group.devices,
                         searchHighlight = searchHighlight,
@@ -1678,18 +1659,6 @@ fun NEMinuteProductCard(
                 }
             }
         } else {
-            if (item.title.isNotBlank()) {
-                Text(
-                    text = "${item.title.trim()} (Model Code)",
-                    style = NeoTextStyles.MonoSmall.copy(
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.3.sp
-                    ),
-                    color = colors.textSecondary,
-                    modifier = Modifier.padding(bottom = 9.dp)
-                )
-            }
             DeviceChips(
                 devices = item.compatibleDevices,
                 searchHighlight = searchHighlight,
@@ -2010,17 +1979,19 @@ fun DeviceChips(
     }
 
     // Partition exact matched (starred) models at top and remaining compatible models below,
-    // hiding any sibling variants of the searched model
+    // hiding any sibling variants of the searched model (respecting 4G vs 5G separation)
     val partitioned = remember(parsedDevices, searchHighlight) {
         val qKey = ExactModelMatcher.parseKey(searchHighlight)
         if (!qKey.isValid) {
             emptyList<String>() to parsedDevices.map { it.displayName }
         } else {
+            val localDual = ExactModelMatcher.detectDualNetworkModels(parsedDevices.asSequence().map { it.key })
+            val isDual = qKey.model in localDual || CatalogCorrections.isDualNetworkModel(qKey)
             val matched = ArrayList<String>()
             val others = ArrayList<String>()
             for (entry in parsedDevices) {
-                if (ExactModelMatcher.isSiblingVariantOfQuery(entry.key, qKey)) continue
-                if (ExactModelMatcher.isExactMatch(entry.key, qKey)) {
+                if (ExactModelMatcher.isSiblingVariantOfQuery(entry.key, qKey, modelHasBoth4GAnd5G = isDual)) continue
+                if (ExactModelMatcher.isExactMatch(entry.key, qKey, modelHasBoth4GAnd5G = isDual)) {
                     matched.add(entry.displayName)
                 } else {
                     others.add(entry.displayName)

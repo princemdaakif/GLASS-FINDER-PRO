@@ -117,6 +117,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
     private var deviceSpecJob: Job? = null
 
     init {
+        CatalogCorrections.init(appContext)
         initializeCatalogIndexAndBackgroundSync()
     }
 

@@ -95,10 +95,11 @@ fun NEMinuteScreen(
                 } else {
                     itm.compatibleDevices
                 }
+                val displayTitle = ExactModelMatcher.formatNeMinuteDisplayTitle(itm)
                 CardShareData(
-                    productName = "NE-Minute Temper",
-                    modelCode = itm.title,
-                    category = itm.type.ifEmpty { null },
+                    productName = displayTitle,
+                    modelCode = null,
+                    category = itm.type.ifEmpty { null }?.takeUnless { it.equals(displayTitle, ignoreCase = true) },
                     compatibleModels = devs
                 )
             }

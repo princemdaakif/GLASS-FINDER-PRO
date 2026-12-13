@@ -30,9 +30,17 @@ import java.util.Locale
  */
 object ExactModelMatcher {
 
+    enum class NetworkGen {
+        UNSPECIFIED,
+        G4,
+        G5,
+        BOTH_4G_5G
+    }
+
     data class ModelKey(
         val brand: String?,
-        val model: String
+        val model: String,
+        val network: NetworkGen = NetworkGen.UNSPECIFIED
     ) {
         val isValid: Boolean
             get() = model.isNotEmpty()
@@ -40,7 +48,8 @@ object ExactModelMatcher {
 
     data class ParsedModel(
         val displayName: String,
-        val key: ModelKey
+        val key: ModelKey,
+        val rawText: String = ""
     )
 
     private val CHINESE_BRAND_REPLACEMENTS: List<Pair<String, String>> = listOf(
@@ -190,7 +199,8 @@ object ExactModelMatcher {
     /**
      * Re-joins adjacent raw lines when a server (notably Meibo's `mobiles` array) broke a
      * parenthetical tag across two list items (e.g. `["vivo v80 lite(in", "pk)"]` ->
-     * `["vivo v80 lite(in/pk)"]`).
+     * `["vivo v80 lite(in/pk)"]`) OR split `"4G/5G"` across two adjacent items
+     * (e.g. `["A6 4G", "5G"]` -> `["A6 4G/5G"]`).
      */
     fun repairBrokenBracketLines(rawLines: List<String>): List<String> {
         if (rawLines.isEmpty()) return emptyList()
@@ -218,12 +228,22 @@ object ExactModelMatcher {
                 }
                 out.add(merged.toString())
                 i = j
+            } else if (i + 1 < rawLines.size && isSplitNetworkContinuation(current, rawLines[i + 1].trim())) {
+                out.add("$current/${rawLines[i + 1].trim()}")
+                i += 2
             } else {
                 out.add(current)
                 i++
             }
         }
         return out
+    }
+
+    private fun isSplitNetworkContinuation(current: String, next: String): Boolean {
+        val nextLower = next.lowercase(Locale.ROOT)
+        val curLower = current.lowercase(Locale.ROOT)
+        return (nextLower == "5g" && (curLower.endsWith(" 4g") || curLower.endsWith("-4g"))) ||
+            (nextLower == "4g" && (curLower.endsWith(" 5g") || curLower.endsWith("-5g")))
     }
 
     private fun bracketBalance(text: String): Int {
@@ -298,7 +318,8 @@ object ExactModelMatcher {
 
     /**
      * Builds a normalized [ModelKey] from any single model name or search query:
-     * lowercase, remove bracket text, remove 4G/5G, collapse spaces, separate brand from model name.
+     * lowercase, extract 4G / 5G / 4G-5G network generation, remove bracket text,
+     * collapse spaces, and separate brand from model name.
      */
     fun parseKey(raw: String, inheritedBrand: String? = null): ModelKey {
         val trimmedRaw = raw.trim()
@@ -306,9 +327,17 @@ object ExactModelMatcher {
         if (hasUnmatchedClosingBracket(trimmedRaw)) return ModelKey(brand = null, model = "")
         if (isGlassCodeOrNonModel(trimmedRaw)) return ModelKey(brand = null, model = "")
 
-        val noBrackets = stripBracketText(translateChineseBrands(trimmedRaw))
-        val cleaned = normalizeLowerCollapseAndRemoveNetwork(noBrackets)
+        val translated = translateChineseBrands(trimmedRaw)
+        val bracketNetwork = extractNetworkFromBrackets(translated)
+        val noBrackets = stripBracketText(translated)
+        val (cleaned, outsideNetwork) = normalizeLowerCollapseAndExtractNetwork(noBrackets)
         if (cleaned.isEmpty()) return ModelKey(brand = null, model = "")
+
+        val resolvedNetwork = when {
+            outsideNetwork != NetworkGen.UNSPECIFIED -> outsideNetwork
+            bracketNetwork != NetworkGen.UNSPECIFIED -> bracketNetwork
+            else -> NetworkGen.UNSPECIFIED
+        }
 
         val tokens = cleaned.split(' ').filter { it.isNotEmpty() }.toMutableList()
         // Drop a leading "for" if present (e.g. "for Vivo T5")
@@ -342,7 +371,7 @@ object ExactModelMatcher {
         }
 
         val finalBrand = detectedBrand ?: inheritedBrand?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }
-        return ModelKey(brand = finalBrand, model = model)
+        return ModelKey(brand = finalBrand, model = model, network = resolvedNetwork)
     }
 
     /**
@@ -421,13 +450,17 @@ object ExactModelMatcher {
 
     /**
      * Returns true when [candidate] is a DIFFERENT variant of the same brand and base model
-     * as [query] (e.g. searching Vivo T5 hides Vivo T5x / T5 Pro / T5 Lite; searching Vivo T5x
-     * hides Vivo T5; searching Vivo T5 never hides OPPO A6 / A6s / A6x).
+     * as [query] (e.g. searching Vivo T5 hides Vivo T5x / T5 4G / T5 Pro / T5 Lite; searching
+     * Vivo T5x hides Vivo T5 / T5 4G; searching Vivo T5 never hides OPPO A6 / A6s / A6x).
      * Never returns true for the exact searched model itself.
      */
-    fun isSiblingVariantOfQuery(candidate: ModelKey, query: ModelKey): Boolean {
+    fun isSiblingVariantOfQuery(
+        candidate: ModelKey,
+        query: ModelKey,
+        modelHasBoth4GAnd5G: Boolean = false
+    ): Boolean {
         if (!candidate.isValid || !query.isValid) return false
-        if (isExactMatch(candidate, query)) return false
+        if (isExactMatch(candidate, query, modelHasBoth4GAnd5G = modelHasBoth4GAnd5G)) return false
         if (candidate.brand != null && query.brand != null && candidate.brand != query.brand) {
             return false
         }
@@ -444,21 +477,26 @@ object ExactModelMatcher {
     fun isSiblingVariantOfQuery(
         candidateRaw: String,
         queryRaw: String,
-        candidateInheritedBrand: String? = null
+        candidateInheritedBrand: String? = null,
+        modelHasBoth4GAnd5G: Boolean = false
     ): Boolean {
         val qKey = parseKey(queryRaw)
         if (!qKey.isValid) return false
         val cKey = parseKey(candidateRaw, inheritedBrand = candidateInheritedBrand)
-        return isSiblingVariantOfQuery(cKey, qKey)
+        return isSiblingVariantOfQuery(cKey, qKey, modelHasBoth4GAnd5G = modelHasBoth4GAnd5G)
     }
 
     /**
      * Returns a view-only copy of [product] with clean display names and sibling variants of
      * [queryKey] hidden. Never mutates saved server data.
      */
-    fun toFilteredMeiboProductView(product: ProductItem, queryKey: ModelKey): ProductItem {
+    fun toFilteredMeiboProductView(
+        product: ProductItem,
+        queryKey: ModelKey,
+        modelHasBoth4GAnd5G: Boolean = false
+    ): ProductItem {
         val visibleModels = extractMeiboGroupModels(product)
-            .filterNot { isSiblingVariantOfQuery(it.key, queryKey) }
+            .filterNot { isSiblingVariantOfQuery(it.key, queryKey, modelHasBoth4GAnd5G = modelHasBoth4GAnd5G) }
             .map { it.displayName }
         return product.copy(mobiles = visibleModels)
     }
@@ -467,24 +505,75 @@ object ExactModelMatcher {
      * Returns a view-only copy of [group] with clean display names and sibling variants of
      * [queryKey] hidden. Never mutates saved server data.
      */
-    fun toFilteredNeMinuteGroupView(group: DeviceGroup, queryKey: ModelKey): DeviceGroup {
+    fun toFilteredNeMinuteGroupView(
+        group: DeviceGroup,
+        queryKey: ModelKey,
+        modelHasBoth4GAnd5G: Boolean = false
+    ): DeviceGroup {
         val visibleModels = extractNeMinuteGroupModels(group)
-            .filterNot { isSiblingVariantOfQuery(it.key, queryKey) }
+            .filterNot { isSiblingVariantOfQuery(it.key, queryKey, modelHasBoth4GAnd5G = modelHasBoth4GAnd5G) }
             .map { it.displayName }
         return group.copy(devices = visibleModels)
     }
 
     /**
-     * Exact match check:
-     * Model keys MUST be strictly equal, and brands MUST be equal when both are known.
+     * Exact match check across ALL brands:
+     * 1. Model keys MUST be strictly equal (`candidate.model == query.model`).
+     * 2. Brands MUST be equal when both are known.
+     * 3. 4G and 5G are distinct phones:
+     *    - Explicit `4G` NEVER matches explicit `5G` (and vice versa).
+     *    - When both 4G and 5G versions exist for the model (auto-detected from the catalog
+     *      or configured in `catalog_corrections.json`, e.g. `"Vivo T5"` -> `"5G"`):
+     *      - An unqualified query like `"Vivo T5"` means its default version (`5G`) and NEVER
+     *        matches `"4G"`.
+     *      - An explicit `"4G"` query (e.g. `"Vivo T5 4G"`) NEVER matches an unqualified entry
+     *        (e.g. `"vivo t5"` which is 5G) or `"5G"`.
+     *    - `"4G/5G"` fits both 4G and 5G.
      */
-    fun isExactMatch(candidate: ModelKey, query: ModelKey): Boolean {
+    fun isExactMatch(
+        candidate: ModelKey,
+        query: ModelKey,
+        modelHasBoth4GAnd5G: Boolean = false
+    ): Boolean {
         if (!candidate.isValid || !query.isValid) return false
         if (candidate.model != query.model) return false
         if (candidate.brand != null && query.brand != null && candidate.brand != query.brand) {
             return false
         }
-        return true
+
+        if (candidate.network == NetworkGen.BOTH_4G_5G || query.network == NetworkGen.BOTH_4G_5G) {
+            return true
+        }
+
+        val dual = modelHasBoth4GAnd5G ||
+            CatalogCorrections.isDualNetworkModel(query) ||
+            CatalogCorrections.isDualNetworkModel(candidate)
+        val defaultNet = CatalogCorrections.defaultNetworkFor(query)
+            ?: CatalogCorrections.defaultNetworkFor(candidate)
+            ?: NetworkGen.G5
+
+        val effectiveQueryNet = if (query.network == NetworkGen.UNSPECIFIED && dual) {
+            defaultNet
+        } else {
+            query.network
+        }
+
+        return when (effectiveQueryNet) {
+            NetworkGen.BOTH_4G_5G -> true
+            NetworkGen.G4 -> when (candidate.network) {
+                NetworkGen.G4 -> true
+                NetworkGen.G5 -> false
+                NetworkGen.UNSPECIFIED -> !dual || defaultNet == NetworkGen.G4
+                NetworkGen.BOTH_4G_5G -> true
+            }
+            NetworkGen.G5 -> when (candidate.network) {
+                NetworkGen.G5 -> true
+                NetworkGen.G4 -> false
+                NetworkGen.UNSPECIFIED -> !dual || defaultNet == NetworkGen.G5
+                NetworkGen.BOTH_4G_5G -> true
+            }
+            NetworkGen.UNSPECIFIED -> true
+        }
     }
 
     /**
@@ -493,12 +582,37 @@ object ExactModelMatcher {
     fun isExactMatch(
         candidateRaw: String,
         queryRaw: String,
-        candidateInheritedBrand: String? = null
+        candidateInheritedBrand: String? = null,
+        modelHasBoth4GAnd5G: Boolean = false
     ): Boolean {
         val qKey = parseKey(queryRaw)
         if (!qKey.isValid) return false
         val cKey = parseKey(candidateRaw, inheritedBrand = candidateInheritedBrand)
-        return isExactMatch(cKey, qKey)
+        return isExactMatch(cKey, qKey, modelHasBoth4GAnd5G = modelHasBoth4GAnd5G)
+    }
+
+    /**
+     * Auto-detects model names across ALL brands for which BOTH an explicit `4G` entry and
+     * an explicit `5G` entry exist in the given parsed catalog entries.
+     */
+    fun detectDualNetworkModels(allEntries: Sequence<ModelKey>): Set<String> {
+        val flagsByModel = HashMap<String, Int>(1024)
+        for (key in allEntries) {
+            if (!key.isValid) continue
+            val bit = when (key.network) {
+                NetworkGen.G4 -> 1
+                NetworkGen.G5 -> 2
+                else -> 0
+            }
+            if (bit != 0) {
+                flagsByModel[key.model] = (flagsByModel[key.model] ?: 0) or bit
+            }
+        }
+        val dual = HashSet<String>()
+        for ((model, mask) in flagsByModel) {
+            if (mask == 3) dual.add(model)
+        }
+        return dual
     }
 
     /**
@@ -507,7 +621,8 @@ object ExactModelMatcher {
     fun doesEntryLineMatchQuery(
         entryLine: String,
         queryRaw: String,
-        clearEntryBrand: String? = null
+        clearEntryBrand: String? = null,
+        modelHasBoth4GAnd5G: Boolean = false
     ): Boolean {
         val qKey = parseKey(queryRaw)
         if (!qKey.isValid) return false
@@ -515,7 +630,7 @@ object ExactModelMatcher {
             rawLines = listOf(entryLine),
             explicitClearBrand = clearEntryBrand
         )
-        return parsed.any { isExactMatch(it.key, qKey) }
+        return parsed.any { isExactMatch(it.key, qKey, modelHasBoth4GAnd5G = modelHasBoth4GAnd5G) }
     }
 
     /**
@@ -543,6 +658,7 @@ object ExactModelMatcher {
 
         data class Draft(
             val key: ModelKey,
+            val rawText: String,
             val hadInheritedOrExplicitBrand: Boolean
         )
 
@@ -568,12 +684,12 @@ object ExactModelMatcher {
                     distinctEntryBrands.add(directKey.brand)
                     lastSeriesBrand = directKey.brand
                     lastSeriesFamily = familyStem
-                    drafts.add(Draft(key = directKey, hadInheritedOrExplicitBrand = true))
+                    drafts.add(Draft(key = directKey, rawText = seg, hadInheritedOrExplicitBrand = true))
                 } else if (activeLineBrand != null && isShortUnbrandedModel(directKey.model)) {
                     val inheritedKey = directKey.copy(brand = activeLineBrand)
                     lastSeriesBrand = activeLineBrand
                     if (familyStem != null) lastSeriesFamily = familyStem
-                    drafts.add(Draft(key = inheritedKey, hadInheritedOrExplicitBrand = true))
+                    drafts.add(Draft(key = inheritedKey, rawText = seg, hadInheritedOrExplicitBrand = true))
                 } else if (
                     lastSeriesBrand != null &&
                     lastSeriesFamily != null &&
@@ -582,12 +698,12 @@ object ExactModelMatcher {
                     isShortUnbrandedModel(directKey.model)
                 ) {
                     val inheritedKey = directKey.copy(brand = lastSeriesBrand)
-                    drafts.add(Draft(key = inheritedKey, hadInheritedOrExplicitBrand = true))
+                    drafts.add(Draft(key = inheritedKey, rawText = seg, hadInheritedOrExplicitBrand = true))
                 } else {
                     // Break series carry-over when an unrelated unbranded model appears
                     lastSeriesBrand = null
                     lastSeriesFamily = null
-                    drafts.add(Draft(key = directKey, hadInheritedOrExplicitBrand = false))
+                    drafts.add(Draft(key = directKey, rawText = seg, hadInheritedOrExplicitBrand = false))
                 }
             }
         }
@@ -619,7 +735,8 @@ object ExactModelMatcher {
                 result.add(
                     ParsedModel(
                         displayName = formatModelDisplay(finalKey),
-                        key = finalKey
+                        key = finalKey,
+                        rawText = draft.rawText
                     )
                 )
             }
@@ -689,18 +806,24 @@ object ExactModelMatcher {
 
     /**
      * Shared Meibo catalog filter: shows a Meibo glass group ONLY if at least one of its
-     * normalized model keys is an exact match for [query], and hides sibling variants of
-     * [query] in the returned view copy without touching saved server data.
+     * normalized model keys is an exact match for [query] (respecting 4G/5G separation and
+     * [CatalogCorrections]), and removes the whole group otherwise.
      */
     fun filterMeiboProducts(products: List<ProductItem>, query: String): List<ProductItem> {
         val qKey = parseKey(query)
         if (!qKey.isValid) return emptyList()
-        return products.mapNotNull { product ->
-            val entries = extractMeiboGroupModels(product)
-            if (entries.any { isExactMatch(it.key, qKey) }) {
+        val parsedByProduct = products.map { it to extractMeiboGroupModels(it) }
+        val dualModels = detectDualNetworkModels(parsedByProduct.asSequence().flatMap { it.second.asSequence().map { e -> e.key } })
+        val isDual = qKey.model in dualModels || CatalogCorrections.isDualNetworkModel(qKey)
+
+        return parsedByProduct.mapNotNull { (product, entries) ->
+            val glassCode = extractMeiboGlassCode(product)
+            if (CatalogCorrections.isGroupBlockedForQuery(qKey, glassCode)) return@mapNotNull null
+            if (entries.any { isExactMatch(it.key, qKey, modelHasBoth4GAnd5G = isDual) }) {
                 val visibleModels = entries
-                    .filterNot { isSiblingVariantOfQuery(it.key, qKey) }
+                    .filterNot { isSiblingVariantOfQuery(it.key, qKey, modelHasBoth4GAnd5G = isDual) }
                     .map { it.displayName }
+                    .distinct()
                 product.copy(mobiles = visibleModels)
             } else {
                 null
@@ -710,15 +833,14 @@ object ExactModelMatcher {
 
     /**
      * Shared NE-Minute catalog filter: keeps ONLY glass groups ([DeviceGroup]) where at least
-     * one model key is an exact match for [query], hides sibling variants of [query] in the
-     * returned view copy without touching saved server data, and returns ONLY items with >= 1 matched group.
+     * one model key is an exact match for [query] (respecting 4G/5G separation and
+     * [CatalogCorrections]), removing the whole non-matching or blocked group.
      */
     fun filterNeMinuteItems(items: List<NEMinuteItem>, query: String): List<NEMinuteItem> {
         val qKey = parseKey(query)
         if (!qKey.isValid) return emptyList()
 
-        val matchedItems = ArrayList<NEMinuteItem>()
-        for (item in items) {
+        val parsedItems = items.map { item ->
             val groups = if (item.deviceGroups.isNotEmpty()) {
                 item.deviceGroups
             } else if (item.compatibleDevices.isNotEmpty()) {
@@ -726,13 +848,25 @@ object ExactModelMatcher {
             } else {
                 emptyList()
             }
+            item to groups.map { it to extractNeMinuteGroupModels(it) }
+        }
+        val dualModels = detectDualNetworkModels(
+            parsedItems.asSequence().flatMap { (_, gList) ->
+                gList.asSequence().flatMap { (_, entries) -> entries.asSequence().map { it.key } }
+            }
+        )
+        val isDual = qKey.model in dualModels || CatalogCorrections.isDualNetworkModel(qKey)
 
-            val matchedGroups = groups.mapNotNull { group ->
-                val entries = extractNeMinuteGroupModels(group)
-                if (entries.any { isExactMatch(it.key, qKey) }) {
+        val matchedItems = ArrayList<NEMinuteItem>()
+        for ((item, groupPairs) in parsedItems) {
+            val matchedGroups = groupPairs.mapNotNull { (group, entries) ->
+                val glassCode = extractNeMinuteGlassCode(group)
+                if (CatalogCorrections.isGroupBlockedForQuery(qKey, glassCode)) return@mapNotNull null
+                if (entries.any { isExactMatch(it.key, qKey, modelHasBoth4GAnd5G = isDual) }) {
                     val visibleModels = entries
-                        .filterNot { isSiblingVariantOfQuery(it.key, qKey) }
+                        .filterNot { isSiblingVariantOfQuery(it.key, qKey, modelHasBoth4GAnd5G = isDual) }
                         .map { it.displayName }
+                        .distinct()
                     group.copy(devices = visibleModels)
                 } else {
                     null
@@ -759,6 +893,55 @@ object ExactModelMatcher {
         return if (key.brand != null) "${key.brand} ${key.model}" else key.model
     }
 
+    /**
+     * Returns ONLY the user-facing glass type for a Meibo card (e.g. `"AG Glass"`, `"Privacy Glass"`,
+     * `"HD Glass"`, `"3D Full Glue"`, `"UV Glass"`), completely hiding internal model/mold codes
+     * like `"AG-OP21"`, `"P-OP21"`, `"F-Vi11"`, `"V-Vi06"`, and `"A6X"`.
+     */
+    fun formatMeiboGlassType(product: ProductItem): String {
+        val rawCat = product.categoryTitle.trim().replace(Regex("""\s+"""), " ")
+        if (rawCat.isNotEmpty()) {
+            return formatGlassTypeLabel(rawCat)
+        }
+        val codeUpper = product.title.trim().uppercase(Locale.ROOT)
+        return when {
+            codeUpper.startsWith("AG-") -> "AG Glass"
+            codeUpper.startsWith("P-") -> "Privacy Glass"
+            codeUpper.startsWith("H-") -> "HD Glass"
+            codeUpper.startsWith("F-") -> "3D Full Glue"
+            codeUpper.startsWith("V-") -> "UV Glass"
+            else -> "Tempered Glass"
+        }
+    }
+
+    /**
+     * Returns a clean user-facing title for an NE-Minute card with any internal model codes stripped.
+     */
+    fun formatNeMinuteDisplayTitle(item: NEMinuteItem): String {
+        val cleanedTitle = MODEL_CODE_HEADER_REGEX.replace(item.title, "").trim()
+        if (cleanedTitle.isNotEmpty() && !isGlassCodeOrNonModel(cleanedTitle)) {
+            return cleanedTitle
+        }
+        val rawType = item.type.trim().replace(Regex("""\s+"""), " ")
+        if (rawType.isNotEmpty()) return formatGlassTypeLabel(rawType)
+        return "Tempered Glass"
+    }
+
+    private val GLASS_ACRONYM_TOKENS = setOf("ag", "hd", "uv", "3d", "2.5d", "2d", "esd", "bdl", "ar", "og", "5d", "9d")
+
+    internal fun formatGlassTypeLabel(raw: String): String {
+        val collapsed = raw.trim().replace(Regex("""\s+"""), " ")
+        if (collapsed.isEmpty()) return "Tempered Glass"
+        return collapsed.split(' ').filter { it.isNotEmpty() }.joinToString(" ") { word ->
+            val lower = word.lowercase(Locale.ROOT)
+            when {
+                lower in GLASS_ACRONYM_TOKENS -> lower.uppercase(Locale.ROOT)
+                lower.any { it.isDigit() } -> lower.uppercase(Locale.ROOT)
+                else -> lower.replaceFirstChar { it.uppercase(Locale.ROOT) }
+            }
+        }
+    }
+
     fun formatBrandDisplay(brand: String?): String = when (brand?.lowercase(Locale.ROOT)) {
         null, "" -> ""
         "oppo" -> "OPPO"
@@ -777,25 +960,29 @@ object ExactModelMatcher {
     /**
      * Produces a clean, consistent human-readable model label from a normalized [ModelKey],
      * e.g. `ModelKey("oppo", "a6 pro")` -> `"OPPO A6 Pro"`,
+     * `ModelKey("vivo", "t5", NetworkGen.G4)` -> `"Vivo T5 4G"`,
      * `ModelKey("oneplus", "n6")` -> `"OnePlus N6"`,
      * `ModelKey("iqoo", "z11x")` -> `"iQOO Z11X"`.
      */
-    fun formatModelDisplay(key: ModelKey): String {
+    fun formatModelDisplay(key: ModelKey, include5GTag: Boolean = false): String {
         if (!key.isValid) return ""
         val formattedTokens = key.model.split(' ').filter { it.isNotEmpty() }.map { token ->
             formatModelToken(token)
         }
         val modelPart = formattedTokens.joinToString(" ")
+        val networkSuffix = when (key.network) {
+            NetworkGen.G4 -> " 4G"
+            NetworkGen.G5 -> if (include5GTag) " 5G" else ""
+            else -> ""
+        }
         val brand = key.brand
-        if (brand.isNullOrBlank()) return modelPart
+        if (brand.isNullOrBlank()) return "$modelPart$networkSuffix"
 
         val brandDisplay = formatBrandDisplay(brand)
         val firstLower = key.model.substringBefore(' ').lowercase(Locale.ROOT)
-        // Avoid duplicating "Apple iPhone" -> "iPhone" or "Google Pixel" -> "Pixel" only if desired;
-        // keep "Realme Narzo 90X", "iPhone 15", "Google Pixel 9" natural and clean.
         return when {
-            brand == "apple" && (firstLower == "iphone" || firstLower == "ipad") -> modelPart
-            else -> "$brandDisplay $modelPart"
+            brand == "apple" && (firstLower == "iphone" || firstLower == "ipad") -> "$modelPart$networkSuffix"
+            else -> "$brandDisplay $modelPart$networkSuffix"
         }
     }
 
@@ -860,12 +1047,49 @@ object ExactModelMatcher {
         return sb.toString()
     }
 
-    private fun normalizeLowerCollapseAndRemoveNetwork(raw: String): String {
+    private fun extractNetworkFromBrackets(raw: String): NetworkGen {
+        var depth = 0
+        val inside = StringBuilder()
+        for (ch in raw) {
+            when {
+                isOpenBracket(ch) -> {
+                    if (depth == 0) inside.append(' ')
+                    depth++
+                }
+                isCloseBracket(ch) -> {
+                    if (depth > 0) depth--
+                }
+                depth > 0 -> inside.append(ch)
+            }
+        }
+        if (inside.isEmpty()) return NetworkGen.UNSPECIFIED
+        val lower = inside.toString().lowercase(Locale.ROOT).replace('／', '/')
+        val tokens = lower.split(' ', ',', ';', '\t').map { it.trim('.', ':', '-', '_') }.filter { it.isNotEmpty() }
+        var saw4G = false
+        var saw5G = false
+        for (tok in tokens) {
+            when (tok) {
+                "4g/5g", "5g/4g" -> return NetworkGen.BOTH_4G_5G
+                "4g", "lte" -> saw4G = true
+                "5g" -> saw5G = true
+            }
+        }
+        return when {
+            saw4G && saw5G -> NetworkGen.BOTH_4G_5G
+            saw4G -> NetworkGen.G4
+            saw5G -> NetworkGen.G5
+            else -> NetworkGen.UNSPECIFIED
+        }
+    }
+
+    private fun normalizeLowerCollapseAndExtractNetwork(raw: String): Pair<String, NetworkGen> {
         val lowered = raw.lowercase(Locale.ROOT).replace('／', '/')
         val rawTokens = lowered.split(' ', '\t', '\n', '\r').filter { it.isNotEmpty() }
-        if (rawTokens.isEmpty()) return ""
+        if (rawTokens.isEmpty()) return "" to NetworkGen.UNSPECIFIED
 
         val out = ArrayList<String>(rawTokens.size)
+        var saw4G = false
+        var saw5G = false
         var i = 0
         while (i < rawTokens.size) {
             val tok = rawTokens[i].trim('.', ':', ';', '-', '_')
@@ -874,41 +1098,77 @@ object ExactModelMatcher {
                 continue
             }
 
-            // Drop spaced "4g / 5g" or "5g / 4g"
+            // Capture spaced "4g / 5g" or "5g / 4g"
             if ((tok == "4g" || tok == "5g") &&
                 i + 2 < rawTokens.size &&
                 rawTokens[i + 1] == "/" &&
                 (rawTokens[i + 2].trim('.', ':', ';', '-', '_') == "4g" ||
                     rawTokens[i + 2].trim('.', ':', ';', '-', '_') == "5g")
             ) {
+                saw4G = true
+                saw5G = true
                 i += 3
                 continue
             }
 
-            // Drop standalone "4g", "5g", "4g/5g", "5g/4g"
-            if (tok == "4g" || tok == "5g" || tok == "4g/5g" || tok == "5g/4g") {
-                i++
-                continue
+            // Capture standalone "4g", "5g", "4g/5g", "5g/4g", "lte"
+            when (tok) {
+                "4g/5g", "5g/4g" -> {
+                    saw4G = true
+                    saw5G = true
+                    i++
+                    continue
+                }
+                "4g", "lte" -> {
+                    saw4G = true
+                    i++
+                    continue
+                }
+                "5g" -> {
+                    saw5G = true
+                    i++
+                    continue
+                }
             }
 
-            // Strip hyphenated trailing network tag like "t5-5g" or "t5-4g/5g"
-            val strippedHyphen = stripTrailingNetworkHyphen(tok)
+            // Strip hyphenated trailing network tag like "t5-5g", "t5-4g", or "t5-4g/5g"
+            val (strippedHyphen, hyphenNet) = extractTrailingNetworkHyphen(tok)
+            when (hyphenNet) {
+                NetworkGen.BOTH_4G_5G -> {
+                    saw4G = true
+                    saw5G = true
+                }
+                NetworkGen.G4 -> saw4G = true
+                NetworkGen.G5 -> saw5G = true
+                NetworkGen.UNSPECIFIED -> Unit
+            }
             if (strippedHyphen.isNotEmpty()) {
                 out.add(strippedHyphen)
             }
             i++
         }
-        return out.joinToString(" ")
+        val net = when {
+            saw4G && saw5G -> NetworkGen.BOTH_4G_5G
+            saw4G -> NetworkGen.G4
+            saw5G -> NetworkGen.G5
+            else -> NetworkGen.UNSPECIFIED
+        }
+        return out.joinToString(" ") to net
     }
 
-    private fun stripTrailingNetworkHyphen(token: String): String {
-        val suffixes = arrayOf("-4g/5g", "-5g/4g", "-5g", "-4g")
-        for (suffix in suffixes) {
+    private fun extractTrailingNetworkHyphen(token: String): Pair<String, NetworkGen> {
+        val suffixes = arrayOf(
+            "-4g/5g" to NetworkGen.BOTH_4G_5G,
+            "-5g/4g" to NetworkGen.BOTH_4G_5G,
+            "-5g" to NetworkGen.G5,
+            "-4g" to NetworkGen.G4
+        )
+        for ((suffix, net) in suffixes) {
             if (token.length > suffix.length && token.endsWith(suffix)) {
-                return token.substring(0, token.length - suffix.length)
+                return token.substring(0, token.length - suffix.length) to net
             }
         }
-        return token
+        return token to NetworkGen.UNSPECIFIED
     }
 
     private fun separateBrandAndModel(tokens: List<String>): Pair<String?, List<String>> {
@@ -944,7 +1204,7 @@ object ExactModelMatcher {
     }
 
     private fun extractStandaloneBrand(raw: String): String? {
-        val cleaned = normalizeLowerCollapseAndRemoveNetwork(stripBracketText(translateChineseBrands(raw)))
+        val (cleaned, _) = normalizeLowerCollapseAndExtractNetwork(stripBracketText(translateChineseBrands(raw)))
         if (cleaned.isEmpty()) return null
         val tokens = cleaned.split(' ').filter { it.isNotEmpty() }
         if (tokens.isEmpty()) return null

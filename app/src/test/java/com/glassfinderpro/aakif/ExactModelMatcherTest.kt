@@ -1,5 +1,6 @@
 package com.glassfinderpro.aakif
 
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -7,13 +8,51 @@ import org.junit.Test
 
 class ExactModelMatcherTest {
 
+    @After
+    fun tearDown() {
+        CatalogCorrections.resetToDefault()
+    }
+
     @Test
-    fun t5_doesNotMatch_t5x() {
+    fun t5_doesNotMatch_t5x_or_t5_4g() {
         assertFalse(ExactModelMatcher.isExactMatch("T5x", "T5"))
         assertFalse(ExactModelMatcher.isExactMatch("T5", "T5x"))
         assertFalse(ExactModelMatcher.isExactMatch("Vivo T5x", "Vivo T5"))
         assertFalse(ExactModelMatcher.isExactMatch("Vivo T5x 5G", "Vivo T5"))
         assertFalse(ExactModelMatcher.isExactMatch("Vivo T5 5G", "Vivo T5x"))
+
+        // 4G vs 5G strict separation for Vivo T5 ("Vivo T5" == Vivo T5 5G)
+        assertFalse(ExactModelMatcher.isExactMatch("Vivo T5 4G", "Vivo T5"))
+        assertFalse(ExactModelMatcher.isExactMatch("Vivo T5 4G", "Vivo T5 5G"))
+        assertFalse(ExactModelMatcher.isExactMatch("Vivo T5", "Vivo T5 4G"))
+        assertFalse(ExactModelMatcher.isExactMatch("Vivo T5 5G", "Vivo T5 4G"))
+        assertTrue(ExactModelMatcher.isExactMatch("Vivo T5 4G", "Vivo T5 4G"))
+        assertTrue(ExactModelMatcher.isExactMatch("Vivo T5 5G", "Vivo T5"))
+        assertTrue(ExactModelMatcher.isExactMatch("vivo t5", "Vivo T5"))
+    }
+
+    @Test
+    fun dualNetwork4gVs5g_isSeparatedAcrossAllBrands() {
+        // Explicit 4G never matches explicit 5G for any brand
+        assertFalse(ExactModelMatcher.isExactMatch("Samsung A15 4G", "Samsung A15 5G"))
+        assertFalse(ExactModelMatcher.isExactMatch("Samsung A15 5G", "Samsung A15 4G"))
+        assertFalse(ExactModelMatcher.isExactMatch("Redmi Note 13 4G", "Redmi Note 13 5G"))
+        assertFalse(ExactModelMatcher.isExactMatch("Redmi Note 13 5G", "Redmi Note 13 4G"))
+
+        // When catalog contains both 4G and 5G versions (modelHasBoth4GAnd5G = true),
+        // unqualified query defaults to 5G and does not match 4G
+        assertFalse(ExactModelMatcher.isExactMatch("Samsung A15 4G", "Samsung A15", modelHasBoth4GAnd5G = true))
+        assertTrue(ExactModelMatcher.isExactMatch("Samsung A15 5G", "Samsung A15", modelHasBoth4GAnd5G = true))
+        assertTrue(ExactModelMatcher.isExactMatch("Samsung A15 4G", "Samsung A15 4G", modelHasBoth4GAnd5G = true))
+
+        // 4G/5G glass fits both 4G and 5G
+        assertTrue(ExactModelMatcher.isExactMatch("OPPO A6 4G/5G", "OPPO A6 4G", modelHasBoth4GAnd5G = true))
+        assertTrue(ExactModelMatcher.isExactMatch("OPPO A6 4G/5G", "OPPO A6 5G", modelHasBoth4GAnd5G = true))
+        assertTrue(ExactModelMatcher.isExactMatch("OPPO A6 4G/5G", "OPPO A6", modelHasBoth4GAnd5G = true))
+
+        // Single-version phone (e.g. only 4G exists) still matches unqualified search
+        assertTrue(ExactModelMatcher.isExactMatch("Vivo Y31D 4G", "Vivo Y31D", modelHasBoth4GAnd5G = false))
+        assertTrue(ExactModelMatcher.isExactMatch("Vivo T5x 5G", "Vivo T5x", modelHasBoth4GAnd5G = false))
     }
 
     @Test
@@ -84,9 +123,11 @@ class ExactModelMatcherTest {
 
     @Test
     fun siblingVariantDetection_coversAllSuffixesAndPreservesOtherBrands() {
-        // Same brand & base with all variant suffixes: x, s, T, i, e, Pro, Plus, Max, Lite, FE, Ultra, Neo, Turbo
         assertTrue(ExactModelMatcher.isSiblingVariantOfQuery("Vivo T5x", "Vivo T5"))
         assertTrue(ExactModelMatcher.isSiblingVariantOfQuery("Vivo T5", "Vivo T5x"))
+        assertTrue(ExactModelMatcher.isSiblingVariantOfQuery("Vivo T5 4G", "Vivo T5"))
+        assertTrue(ExactModelMatcher.isSiblingVariantOfQuery("Vivo T5", "Vivo T5 4G"))
+        assertTrue(ExactModelMatcher.isSiblingVariantOfQuery("Vivo T5x", "Vivo T5 4G"))
         assertTrue(ExactModelMatcher.isSiblingVariantOfQuery("Vivo T5 Pro", "Vivo T5"))
         assertTrue(ExactModelMatcher.isSiblingVariantOfQuery("Vivo T5 Lite", "Vivo T5"))
         assertTrue(ExactModelMatcher.isSiblingVariantOfQuery("Vivo T5e", "Vivo T5"))
@@ -104,11 +145,10 @@ class ExactModelMatcherTest {
         assertTrue(ExactModelMatcher.isSiblingVariantOfQuery("Moto Edge 50 Neo", "Moto Edge 50"))
         assertTrue(ExactModelMatcher.isSiblingVariantOfQuery("Vivo Y600 Turbo", "Vivo Y600"))
 
-        // Exact searched model is NEVER hidden
         assertFalse(ExactModelMatcher.isSiblingVariantOfQuery("Vivo T5 5G", "Vivo T5"))
         assertFalse(ExactModelMatcher.isSiblingVariantOfQuery("Vivo T5x 5G", "Vivo T5x"))
+        assertFalse(ExactModelMatcher.isSiblingVariantOfQuery("Vivo T5 4G", "Vivo T5 4G"))
 
-        // Other brands or other base models are NEVER hidden
         assertFalse(ExactModelMatcher.isSiblingVariantOfQuery("OPPO A6", "Vivo T5"))
         assertFalse(ExactModelMatcher.isSiblingVariantOfQuery("OPPO A6s", "Vivo T5"))
         assertFalse(ExactModelMatcher.isSiblingVariantOfQuery("OPPO A6x", "Vivo T5"))
@@ -116,7 +156,7 @@ class ExactModelMatcherTest {
     }
 
     @Test
-    fun oppoSeriesList_preservesOppoBrandWithoutMisbrandingUnrelatedSeries() {
+    fun oppoSeriesList_preservesOppoBrandAndRepairsSplit4G5G() {
         val meiboA6List = listOf(
             "VIVO T5",
             "OP A6X(INDIA)",
@@ -134,23 +174,27 @@ class ExactModelMatcherTest {
             "T5X"
         )
         val parsed = ExactModelMatcher.parseEntryModels(meiboA6List)
-        val byModel = parsed.associate { it.key.model to it.key.brand }
+        val byModel = parsed.associate { it.key.model to it.key }
 
-        assertEquals("oppo", byModel["a6x"])
-        assertEquals("oppo", byModel["a6 pro"])
-        assertEquals("oppo", byModel["a6t pro"])
-        assertEquals("oppo", byModel["a6t"])
-        assertEquals("oppo", byModel["a6"])
-        assertEquals("oppo", byModel["a6s"])
-        assertEquals("realme", byModel["15x"])
-        assertEquals("realme", byModel["narzo 90x"])
-        assertEquals("realme", byModel["c85"])
-        assertEquals(null, byModel["t5x"])
+        assertEquals("oppo", byModel["a6x"]?.brand)
+        assertEquals("oppo", byModel["a6 pro"]?.brand)
+        assertEquals("oppo", byModel["a6t pro"]?.brand)
+        assertEquals(ExactModelMatcher.NetworkGen.G4, byModel["a6t pro"]?.network)
+        assertEquals("oppo", byModel["a6t"]?.brand)
+        assertEquals(ExactModelMatcher.NetworkGen.BOTH_4G_5G, byModel["a6t"]?.network)
+        assertEquals("oppo", byModel["a6"]?.brand)
+        assertEquals(ExactModelMatcher.NetworkGen.BOTH_4G_5G, byModel["a6"]?.network)
+        assertEquals("oppo", byModel["a6s"]?.brand)
+        assertEquals(ExactModelMatcher.NetworkGen.BOTH_4G_5G, byModel["a6s"]?.network)
+        assertEquals("realme", byModel["15x"]?.brand)
+        assertEquals("realme", byModel["narzo 90x"]?.brand)
+        assertEquals("realme", byModel["c85"]?.brand)
+        assertEquals(null, byModel["t5x"]?.brand)
         assertFalse(parsed.any { it.displayName.equals("5G", ignoreCase = true) })
     }
 
     @Test
-    fun realLiveServerPayloads_hideSiblingVariantsForVivoT5_and_VivoT5x_withoutModifyingSavedData() {
+    fun realLiveServerPayloads_exactGroupsFor_VivoT5_VivoT5_4G_and_VivoT5x() {
         val sharedMeiboA6Mobiles = listOf(
             "VIVO T5", "OP A6X(INDIA)", "A6 PRO(INDIA)", "A6T PRO 4G", "A6T 4G", "5G",
             "A6 4G", "5G", "A6S 4G", "5G", "REALME 15X", "NARZO 90X", "REALME C85",
@@ -277,80 +321,191 @@ class ExactModelMatcherTest {
 
         val index = CatalogSearchIndex.build(liveMeiboProducts, liveNeMinuteItems)
 
-        // ========== TEST 1: SEARCH "Vivo T5" ==========
+        // ========== TEST 1: SEARCH "Vivo T5" (means Vivo T5 5G) ==========
         val t5Outcome = index.search("Vivo T5")
-        assertEquals(listOf("AG-OP21", "P-OP21", "H-OP21", "F-Vi11", "V-Vi06"), t5Outcome.meiboProducts.map { it.title })
-        assertEquals(1, t5Outcome.neMinuteItems.size)
-        assertEquals(listOf("F467 （MODEL CODE）"), t5Outcome.neMinuteItems[0].deviceGroups.map { it.groupName })
-
-        // T5x MUST be hidden from Compatible Models, Meibo cards, and NE-Minute cards
-        assertTrue(t5Outcome.matchedModels.contains("Vivo T5"))
-        assertFalse(t5Outcome.matchedModels.any { it.contains("T5X", ignoreCase = true) })
-        assertTrue(t5Outcome.meiboProducts.all { p -> p.mobiles.none { it.contains("T5X", ignoreCase = true) } })
-        assertTrue(t5Outcome.neMinuteItems.all { item ->
-            item.compatibleDevices.none { it.contains("T5X", ignoreCase = true) } &&
-                item.deviceGroups.all { g -> g.devices.none { it.contains("T5X", ignoreCase = true) } }
-        })
-
-        // Other brands' models (OPPO A6, A6s, A6x, A6 Pro) MUST remain visible
-        assertTrue(t5Outcome.matchedModels.contains("OPPO A6"))
-        assertTrue(t5Outcome.matchedModels.contains("OPPO A6S"))
-        assertTrue(t5Outcome.matchedModels.contains("OPPO A6X"))
-        assertTrue(t5Outcome.matchedModels.contains("OPPO A6 Pro"))
-
-        // Copy/WhatsApp/Share payload for Meibo & NE-Minute cards must also hide T5x
-        val t5MeiboShare = formatSingleCardText(
-            productName = t5Outcome.meiboProducts.first().title,
-            modelCode = t5Outcome.meiboProducts.first().title,
-            category = t5Outcome.meiboProducts.first().categoryTitle,
-            compatibleModels = t5Outcome.meiboProducts.first().mobiles,
-            includeDetails = true
+        val t5Compat = AiResponseRepository.extractExactMoldSiblings(
+            targetModel = "Vivo T5",
+            meiboProducts = t5Outcome.meiboProducts,
+            neMinuteItems = t5Outcome.neMinuteItems,
+            knownDualNetworkModels = index.dualNetworkModels
         )
-        assertFalse(t5MeiboShare.contains("T5X", ignoreCase = true))
 
-        println("=== TEST RESULT: VIVO T5 (${t5Outcome.matchedModelProvenance.size} models) ===")
-        t5Outcome.matchedModelProvenance.forEachIndexed { idx, p ->
-            println("T5[${idx + 1}] ${p.modelName} <- ${p.sources.joinToString(", ")}")
-        }
+        // ONLY F-Vi11 (3D Full Glue) and V-Vi06 (UV Glass); AG-OP21, P-OP21, H-OP21, F467 removed completely
+        assertEquals(listOf("F-Vi11", "V-Vi06"), t5Outcome.meiboProducts.map { it.title })
+        assertEquals(listOf("3D Full Glue", "UV Glass"), t5Outcome.meiboProducts.map { ExactModelMatcher.formatMeiboGlassType(it) })
+        assertTrue(t5Outcome.neMinuteItems.isEmpty())
+        assertEquals(listOf("Vivo S2", "iQOO Z11", "Vivo V80 Lite"), t5Compat.siblingModels)
+        assertEquals(listOf("Vivo T5", "Vivo S2", "iQOO Z11", "Vivo V80 Lite"), t5Outcome.matchedModels)
+        assertTrue(t5Outcome.matchedGroupLogs.any { it.contains("MATCHED Meibo:F-Vi11") && it.contains("\"vivo t5\"") })
+        assertTrue(t5Outcome.matchedGroupLogs.any { it.contains("BLOCKED Meibo:AG-OP21") })
 
-        // ========== TEST 2: SEARCH "Vivo T5x" ==========
+        println("=== RESULT 1: VIVO T5 ===")
+        println("Meibo glass types: ${t5Outcome.meiboProducts.map { ExactModelMatcher.formatMeiboGlassType(it) }}")
+        println("NE-Minute cards: ${t5Outcome.neMinuteItems.map { ExactModelMatcher.formatNeMinuteDisplayTitle(it) }}")
+        println("Compatible Models (${t5Compat.siblingModels.size}): ${t5Compat.siblingModels}")
+        t5Outcome.matchedGroupLogs.forEach { println("  LOG: $it") }
+
+        // ========== TEST 2: SEARCH "Vivo T5 4G" ==========
+        val t54gOutcome = index.search("Vivo T5 4G")
+        val t54gCompat = AiResponseRepository.extractExactMoldSiblings(
+            targetModel = "Vivo T5 4G",
+            meiboProducts = t54gOutcome.meiboProducts,
+            neMinuteItems = t54gOutcome.neMinuteItems,
+            knownDualNetworkModels = index.dualNetworkModels
+        )
+
+        // F-Vi11 and V-Vi06 are 5G molds -> NOT matched for Vivo T5 4G
+        assertTrue(t54gOutcome.meiboProducts.isEmpty())
+        // NE-Minute F467 explicitly lists "VIVO T5 4G" -> matched!
+        assertEquals(1, t54gOutcome.neMinuteItems.size)
+        assertEquals(listOf("F467 （MODEL CODE）"), t54gOutcome.neMinuteItems[0].deviceGroups.map { it.groupName })
+        assertTrue(t54gOutcome.matchedGroupLogs.any { it.contains("MATCHED NE-Minute:F467") && it.contains("\"VIVO T5 4G\"") })
+        // T5x and bare T5 (5G) are hidden; OPPO A6 / Realme / Vivo Y / iQOO Z11X / OnePlus N6 are preserved
+        assertFalse(t54gCompat.siblingModels.any { it.contains("T5", ignoreCase = true) })
+        assertTrue(t54gCompat.siblingModels.contains("OPPO A6"))
+        assertTrue(t54gCompat.siblingModels.contains("OPPO A6X"))
+        assertTrue(t54gCompat.siblingModels.contains("OnePlus N6"))
+        assertTrue(t54gCompat.siblingModels.contains("iQOO Z11X"))
+
+        println("=== RESULT 2: VIVO T5 4G ===")
+        println("Meibo glass types: ${t54gOutcome.meiboProducts.map { ExactModelMatcher.formatMeiboGlassType(it) }}")
+        println("NE-Minute cards: ${t54gOutcome.neMinuteItems.map { ExactModelMatcher.formatNeMinuteDisplayTitle(it) }}")
+        println("Compatible Models (${t54gCompat.siblingModels.size}): ${t54gCompat.siblingModels}")
+        t54gOutcome.matchedGroupLogs.forEach { println("  LOG: $it") }
+
+        // ========== TEST 3: SEARCH "Vivo T5x" ==========
         val t5xOutcome = index.search("Vivo T5x")
+        val t5xCompat = AiResponseRepository.extractExactMoldSiblings(
+            targetModel = "Vivo T5x",
+            meiboProducts = t5xOutcome.meiboProducts,
+            neMinuteItems = t5xOutcome.neMinuteItems,
+            knownDualNetworkModels = index.dualNetworkModels
+        )
+
+        // AG-OP21, P-OP21, H-OP21, W-OP21, F467, K746 are ALL kept for Vivo T5x!
         assertEquals(listOf("W-OP21", "AG-OP21", "P-OP21", "H-OP21"), t5xOutcome.meiboProducts.map { it.title })
+        assertEquals(
+            listOf("300C BDL", "AG Glass", "Privacy Glass", "HD Glass"),
+            t5xOutcome.meiboProducts.map { ExactModelMatcher.formatMeiboGlassType(it) }
+        )
         assertEquals(2, t5xOutcome.neMinuteItems.size)
         assertEquals(
             listOf("F467 （MODEL CODE）", "K746 (MODEL CODE)"),
             t5xOutcome.neMinuteItems.flatMap { it.deviceGroups }.map { it.groupName }
         )
-
-        // Vivo T5 MUST be hidden from Compatible Models, Meibo cards, and NE-Minute cards
-        assertTrue(t5xOutcome.matchedModels.contains("Vivo T5X"))
-        assertFalse(t5xOutcome.matchedModels.any { ExactModelMatcher.isExactMatch(it, "Vivo T5") })
-        assertTrue(t5xOutcome.meiboProducts.all { p ->
-            p.mobiles.none { ExactModelMatcher.isExactMatch(it, "Vivo T5") }
-        })
+        // Both Vivo T5 and Vivo T5 4G are hidden as sibling variants
+        assertFalse(t5xCompat.siblingModels.any { it.contains("T5", ignoreCase = true) })
+        assertTrue(t5xOutcome.meiboProducts.all { p -> p.mobiles.none { ExactModelMatcher.isExactMatch(it, "Vivo T5") } })
         assertTrue(t5xOutcome.neMinuteItems.all { item ->
-            item.compatibleDevices.none { ExactModelMatcher.isExactMatch(it, "Vivo T5") } &&
-                item.deviceGroups.all { g -> g.devices.none { ExactModelMatcher.isExactMatch(it, "Vivo T5") } }
+            item.compatibleDevices.none { it.equals("Vivo T5 4G", ignoreCase = true) || it.equals("Vivo T5", ignoreCase = true) }
         })
+        assertTrue(t5xCompat.siblingModels.contains("OPPO A6"))
+        assertTrue(t5xCompat.siblingModels.contains("OPPO A6 4G"))
+        assertTrue(t5xCompat.siblingModels.contains("OPPO A6X"))
+        assertTrue(t5xCompat.siblingModels.contains("OPPO A6 Pro"))
+        assertTrue(t5xCompat.siblingModels.contains("OnePlus N6"))
+        assertTrue(t5xCompat.siblingModels.contains("iQOO Z11X"))
 
-        // Other brands' models (OPPO A6, A6s, A6x, A6 Pro) MUST remain visible
-        assertTrue(t5xOutcome.matchedModels.contains("OPPO A6"))
-        assertTrue(t5xOutcome.matchedModels.contains("OPPO A6S"))
-        assertTrue(t5xOutcome.matchedModels.contains("OPPO A6X"))
-        assertTrue(t5xOutcome.matchedModels.contains("OPPO A6 Pro"))
+        println("=== RESULT 3: VIVO T5X ===")
+        println("Meibo glass types: ${t5xOutcome.meiboProducts.map { ExactModelMatcher.formatMeiboGlassType(it) }}")
+        println("NE-Minute cards: ${t5xOutcome.neMinuteItems.map { ExactModelMatcher.formatNeMinuteDisplayTitle(it) }}")
+        println("Compatible Models (${t5xCompat.siblingModels.size}): ${t5xCompat.siblingModels}")
+        t5xOutcome.matchedGroupLogs.forEach { println("  LOG: $it") }
 
-        println("=== TEST RESULT: VIVO T5X (${t5xOutcome.matchedModelProvenance.size} models) ===")
-        t5xOutcome.matchedModelProvenance.forEachIndexed { idx, p ->
-            println("T5X[${idx + 1}] ${p.modelName} <- ${p.sources.joinToString(", ")}")
-        }
-
-        // ========== TEST 3: SAVED SERVER DATA IS 100% UNTOUCHED ==========
+        // ========== TEST 4: SAVED SERVER DATA IS 100% UNTOUCHED ==========
         val rawAgOp21 = index.meiboProducts.first { it.title == "AG-OP21" }
         assertTrue(rawAgOp21.mobiles.contains("VIVO T5"))
         assertTrue(rawAgOp21.mobiles.contains("T5X"))
         val rawF467 = index.neMinuteItems.first().deviceGroups.first { it.groupName.startsWith("F467") }
         assertTrue(rawF467.devices.contains("VIVO T5 4G"))
         assertTrue(rawF467.devices.contains("VIVO T5X 5G"))
+    }
+
+    @Test
+    fun editableCorrectionFile_worksForAnyBrandOrModel() {
+        CatalogCorrections.loadFromJson(
+            """
+            {
+              "models": [
+                {
+                  "model": "Samsung A15",
+                  "defaultNetwork": "5G",
+                  "blockGroups": ["AG-SM15", "F900"],
+                  "reason": "Wrong 4G mold"
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+
+        val meibo = listOf(
+            ProductItem("1", "AG-SM15", "A15", "", "1", "AG GLASS", "", listOf("Samsung A15", "Samsung A16"), 5, 0.0),
+            ProductItem("2", "HD-SM15", "A15", "", "2", "HD GLASS", "", listOf("Samsung A15 5G", "Samsung A25 5G"), 5, 0.0)
+        )
+        val neMinute = listOf(
+            NEMinuteItem(
+                title = "ONE MINUTE ARC GLASS",
+                type = "ARC GLASS",
+                imageUrl = "",
+                compatibleDevices = emptyList(),
+                deviceGroups = listOf(
+                    DeviceGroup("F900 (MODEL CODE)", listOf("Samsung A15", "Samsung A14")),
+                    DeviceGroup("F901 (MODEL CODE)", listOf("Samsung A15 5G", "Samsung M15 5G"))
+                )
+            )
+        )
+
+        val index = CatalogSearchIndex.build(meibo, neMinute)
+        val a15 = index.search("Samsung A15")
+        assertEquals(listOf("HD-SM15"), a15.meiboProducts.map { it.title })
+        assertEquals(listOf("F901 (MODEL CODE)"), a15.neMinuteItems.flatMap { it.deviceGroups }.map { it.groupName })
+
+        // Blocked groups still work for OTHER models they do fit (Samsung A16 & Samsung A14)
+        val a16 = index.search("Samsung A16")
+        assertEquals(listOf("AG-SM15"), a16.meiboProducts.map { it.title })
+        val a14 = index.search("Samsung A14")
+        assertEquals(listOf("F900 (MODEL CODE)"), a14.neMinuteItems.flatMap { it.deviceGroups }.map { it.groupName })
+    }
+
+    @Test
+    fun hiddenModelCodes_neverAppearInGlassTitlesOrShareCopyText() {
+        val agCard = ProductItem("1", "AG-OP21", "A6X", "", "1", "AG  GLASS", "", listOf("OPPO A6X", "Vivo T5X"), 10, 0.0)
+        val privacyCard = ProductItem("2", "P-OP21", "A6X", "", "2", "PRIVACY GLASS", "", listOf("OPPO A6X"), 10, 0.0)
+        val hdCard = ProductItem("3", "H-OP21", "A6X", "", "3", "HD  GLASS", "", listOf("OPPO A6X"), 10, 0.0)
+        val fullGlueCard = ProductItem("4", "F-Vi11", "vivo s2", "", "4", "3D FULL GLUE", "", listOf("Vivo T5", "Vivo S2"), 10, 0.0)
+        val uvCard = ProductItem("5", "V-Vi06", "vivo s2", "", "5", "UV GLASS", "", listOf("Vivo T5", "Vivo S2"), 10, 0.0)
+
+        assertEquals("AG Glass", ExactModelMatcher.formatMeiboGlassType(agCard))
+        assertEquals("Privacy Glass", ExactModelMatcher.formatMeiboGlassType(privacyCard))
+        assertEquals("HD Glass", ExactModelMatcher.formatMeiboGlassType(hdCard))
+        assertEquals("3D Full Glue", ExactModelMatcher.formatMeiboGlassType(fullGlueCard))
+        assertEquals("UV Glass", ExactModelMatcher.formatMeiboGlassType(uvCard))
+
+        val singleShare = formatSingleCardText(
+            productName = ExactModelMatcher.formatMeiboGlassType(agCard),
+            modelCode = "AG-OP21",
+            category = "AG Glass",
+            compatibleModels = agCard.mobiles,
+            includeDetails = true
+        )
+        assertTrue(singleShare.startsWith("AG Glass\nCompatible:"))
+        assertFalse(singleShare.contains("AG-OP21"))
+        assertFalse(singleShare.contains("A6X •"))
+
+        val neShare = formatShareAllResultsText(
+            cards = listOf(
+                CardShareData(
+                    productName = "ONE MINUTE ARC GLASS",
+                    modelCode = "F467 (MODEL CODE)",
+                    category = "ARC GLASS",
+                    compatibleModels = listOf("Vivo T5 4G", "OPPO A6")
+                )
+            ),
+            includeDetails = true
+        )
+        assertFalse(neShare.contains("F467"))
+        assertFalse(neShare.contains("MODEL CODE"))
+        assertTrue(neShare.contains("ONE MINUTE ARC GLASS"))
     }
 
     @Test

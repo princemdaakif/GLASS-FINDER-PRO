@@ -43,15 +43,16 @@ class PinnedGlassStorage(private val context: Context) {
 
     suspend fun togglePinProduct(product: ProductItem, searchQuery: String = ""): Boolean {
         val pinId = "meibo_${product.id}"
+        val glassType = ExactModelMatcher.formatMeiboGlassType(product)
         val item = PinnedGlassItem(
             id = pinId,
             source = "meibo",
-            title = product.title,
-            subtitle = product.goodsNo.ifBlank { "MEIBO" },
-            category = product.categoryTitle.ifBlank { "SCREEN GUARD" },
+            title = glassType,
+            subtitle = "Meibo",
+            category = glassType,
             imageUrl = product.imageUrl,
             models = product.mobiles.take(24),
-            searchQuery = searchQuery.trim().ifBlank { product.mobiles.firstOrNull() ?: product.title }
+            searchQuery = searchQuery.trim().ifBlank { product.mobiles.firstOrNull() ?: glassType }
         )
         return toggleItem(item)
     }
@@ -63,15 +64,16 @@ class PinnedGlassStorage(private val context: Context) {
         } else {
             item.compatibleDevices.take(24)
         }
+        val displayTitle = ExactModelMatcher.formatNeMinuteDisplayTitle(item)
         val pinned = PinnedGlassItem(
             id = pinId,
             source = "ne_minute",
-            title = item.title,
-            subtitle = item.type.ifBlank { "TEMPERED GLASS" },
-            category = "NE-MINUTE TEMPER",
+            title = displayTitle,
+            subtitle = item.type.ifBlank { "Tempered Glass" },
+            category = "NE-Minute",
             imageUrl = item.imageUrl,
             models = models,
-            searchQuery = searchQuery.trim().ifBlank { models.firstOrNull() ?: item.title }
+            searchQuery = searchQuery.trim().ifBlank { models.firstOrNull() ?: displayTitle }
         )
         return toggleItem(pinned)
     }

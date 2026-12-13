@@ -267,9 +267,9 @@ fun UnifiedSearchScreen(
             performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
             val cardsList = uiState.meiboProducts.map {
                 CardShareData(
-                    productName = it.title,
-                    modelCode = it.title,
-                    category = it.categoryTitle.ifEmpty { null },
+                    productName = ExactModelMatcher.formatMeiboGlassType(it),
+                    modelCode = null,
+                    category = null,
                     compatibleModels = it.mobiles
                 )
             }
@@ -299,10 +299,11 @@ fun UnifiedSearchScreen(
                 } else {
                     itm.compatibleDevices
                 }
+                val displayTitle = ExactModelMatcher.formatNeMinuteDisplayTitle(itm)
                 CardShareData(
-                    productName = "NE-Minute Temper",
-                    modelCode = itm.title,
-                    category = itm.type.ifEmpty { null },
+                    productName = displayTitle,
+                    modelCode = null,
+                    category = itm.type.ifEmpty { null }?.takeUnless { it.equals(displayTitle, ignoreCase = true) },
                     compatibleModels = devs
                 )
             }
