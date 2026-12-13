@@ -97,6 +97,14 @@ private val KNOWN_AS_SPLIT_REGEX = Regex("""\s*(?:,|/|;|\band\b|\bor\b)\s*""", R
 private val KNOWN_AS_REGION_REGEX = Regex("""(?i)\s+in\s+[a-z\s]+$""")
 private val MODEL_CODE_SPLIT_REGEX = Regex("""\s*[,;/|]\s*""")
 private val MODEL_CODE_VALID_REGEX = Regex("""^[A-Za-z0-9][A-Za-z0-9\-\s]{2,28}$""")
+private val RESOLUTION_VALUE_REGEX = Regex("""(\d{3,4})\s*[x×]\s*(\d{3,4})\s*(?:pixels?|px)?""", RegexOption.IGNORE_CASE)
+private val REFRESH_RATE_HZ_REGEX = Regex("""\b(60|90|120|144|165|240)\s*Hz\b""", RegexOption.IGNORE_CASE)
+private val BATTERY_MAH_REGEX = Regex("""\b(\d{3,5})\s*mAh\b""", RegexOption.IGNORE_CASE)
+private val CAMERA_LENS_MP_REGEX = Regex("""(\d+(?:\.\d+)?)\s*MP(?:\s*ƒ/[\d.]+)?(?:\s*\(([^)]+)\))?""", RegexOption.IGNORE_CASE)
+private val INR_PRICE_TEXT_REGEX = Regex("""₹\s*[\d,]+""")
+private val WEIGHT_GRAMS_REGEX = Regex("""\b(\d{2,4}(?:\.\d+)?)\s*g\b""", RegexOption.IGNORE_CASE)
+private val MEMORY_RAM_PAIR_REGEX = Regex("""(?i)\b(\d+\s*GB)\s*RAM[,\s]+(\d+\s*(?:GB|TB))\s*(?:inbuilt|storage|rom)?\b""")
+private val GSM_STATUS_DATE_REGEX = Regex("""(?i)(?:Available\.?\s*Released|Released|Coming\s*soon\.?\s*Exp\.?\s*release)\s*([^.;]+)""")
 private val NON_DEVICE_HREF_REGEX = Regex(
     """(?i)(news|reviews|makers|search|glossary|compare|contact|privacy|terms|tipus|deals|coverage|network-bands|rumored|piccmp|vidcmp|battery-test)""",
     RegexOption.IGNORE_CASE
@@ -818,7 +826,12 @@ class GsmArenaRepository private constructor(context: Context) {
     private fun DeviceSpecEntity.isCompleteSpec(): Boolean {
         val hasTrustedPhoto = isTrustedDeviceImageUrl(imageUrl)
         val hasVerifiedInches = (verifiedInches ?: displayInches.toFloat()) > 4.0f
-        return hasTrustedPhoto && hasVerifiedInches && hasValidDimensions()
+        val hasExtendedSpecs = !processor.isNullOrBlank() ||
+            !ramStorage.isNullOrBlank() ||
+            !batteryCharging.isNullOrBlank() ||
+            !rearCamera.isNullOrBlank() ||
+            !indiaPrice.isNullOrBlank()
+        return hasTrustedPhoto && hasVerifiedInches && hasValidDimensions() && hasExtendedSpecs
     }
 
     private fun sanitizeCachedSpec(spec: DeviceSpecEntity): DeviceSpecEntity =
@@ -899,11 +912,11 @@ class GsmArenaRepository private constructor(context: Context) {
         }
         accumulated = mergeSpecs(accumulated, gsmPrimary)
 
-        // SCRAPER 2: Smartprix Fallback (`smartprix.com/mobiles/?q=...`) — 4000ms timeout
+        // SCRAPER 2: Smartprix Fallback (`smartprix.com/mobiles/?q=...`) — 6000ms timeout (search + detail)
         // Triggers if GSMArena failed, returned 429/403, or lacks photo/specs for an Indian model
         if (accumulated == null || !accumulated.isCompleteSpec()) {
             val smartprixQuery = accumulated?.model?.takeIf { it.isNotBlank() } ?: cascadeQuery
-            val smartprixHit = withTimeoutOrNull(CASCADE_SOURCE_TIMEOUT_MS) {
+            val smartprixHit = withTimeoutOrNull(6_000L) {
                 fetchSpecFromSmartprix(
                     query = smartprixQuery,
                     targetQueryForMatch = cleanModel,
@@ -922,11 +935,11 @@ class GsmArenaRepository private constructor(context: Context) {
             }
         }
 
-        // SCRAPER 3: DeviceSpecifications JSON + Spec Fallback — 4000ms timeout
+        // SCRAPER 3: DeviceSpecifications JSON + Spec Fallback — 6000ms timeout
         // Triggers if photo or Height × Width mm dimensions are still missing after GSMArena & Smartprix
         if (accumulated == null || !accumulated.isCompleteSpec()) {
             val deviceSpecsQuery = accumulated?.model?.takeIf { it.isNotBlank() } ?: cascadeQuery
-            val deviceSpecsHit = withTimeoutOrNull(CASCADE_SOURCE_TIMEOUT_MS) {
+            val deviceSpecsHit = withTimeoutOrNull(6_000L) {
                 fetchSpecFromDeviceSpecifications(
                     query = deviceSpecsQuery,
                     partialSpec = accumulated,
@@ -2149,6 +2162,13 @@ class GsmArenaRepository private constructor(context: Context) {
 
             val bodyRows = specSections["body"].orEmpty()
             val displayRows = specSections["display"].orEmpty()
+            val platformRows = specSections["platform"].orEmpty()
+            val memoryRows = specSections["memory"].orEmpty()
+            val mainCamRows = specSections["main camera"].orEmpty()
+            val selfieCamRows = specSections["selfie camera"].orEmpty()
+            val batteryRows = specSections["battery"].orEmpty()
+            val networkRows = specSections["network"].orEmpty()
+            val launchRows = specSections["launch"].orEmpty()
             val miscRows = specSections["misc"].orEmpty()
 
             val dimensionsText = bodyRows["dimensions"].orEmpty()
@@ -2182,6 +2202,71 @@ class GsmArenaRepository private constructor(context: Context) {
             val panel = extractDisplayPanelFromText(displayTypeText) ?: fallback?.displayPanel
             val verifiedCurved = extractVerifiedCurvatureFromDisplayType(displayTypeText)
                 ?: fallback?.verifiedIsCurved
+
+            // Extended GSMArena fields
+            val gsmResolutionRaw = displayRows["resolution"].orEmpty()
+                .ifBlank { doc.selectFirst("[data-spec=displayresolution]")?.text().orEmpty() }
+            val resolution = RESOLUTION_VALUE_REGEX.find(gsmResolutionRaw)?.let { m ->
+                "${m.groupValues[1]} × ${m.groupValues[2]} px"
+            } ?: gsmResolutionRaw.takeIf { it.isNotBlank() } ?: fallback?.resolution
+
+            val refreshRate = extractRefreshRate(displayTypeText) ?: fallback?.refreshRate
+            val protectionGlass = displayRows["protection"].orEmpty()
+                .ifBlank { doc.selectFirst("[data-spec=displayprotection]")?.text().orEmpty() }
+                .takeIf { it.isNotBlank() } ?: fallback?.protectionGlass
+            val processor = platformRows["chipset"].orEmpty()
+                .ifBlank { doc.selectFirst("[data-spec=chipset]")?.text().orEmpty() }
+                .takeIf { it.isNotBlank() } ?: fallback?.processor
+            val ramStorage = memoryRows["internal"].orEmpty()
+                .ifBlank { doc.selectFirst("[data-spec=internalmemory]")?.text().orEmpty() }
+                .takeIf { it.isNotBlank() } ?: fallback?.ramStorage
+
+            val rearRaw = mainCamRows.entries
+                .firstOrNull { (k, _) -> k == "triple" || k == "quad" || k == "dual" || k == "single" || k == "penta" }
+                ?.value
+                ?.ifBlank { null }
+                ?: doc.selectFirst("[data-spec=cam1modules]")?.text()?.takeIf { it.isNotBlank() }
+            val rearCamera = rearRaw?.let { formatCameraSummary(it) } ?: fallback?.rearCamera
+
+            val frontRaw = selfieCamRows.entries
+                .firstOrNull { (k, _) -> k == "single" || k == "dual" }
+                ?.value
+                ?.ifBlank { null }
+                ?: doc.selectFirst("[data-spec=cam2modules]")?.text()?.takeIf { it.isNotBlank() }
+            val frontCamera = frontRaw?.let { formatCameraSummary(it) } ?: fallback?.frontCamera
+
+            val batteryTypeRaw = batteryRows["type"].orEmpty()
+                .ifBlank { doc.selectFirst("[data-spec=batdescription1]")?.text().orEmpty() }
+            val chargingRaw = batteryRows["charging"].orEmpty()
+            val batteryCharging = buildBatteryChargingString(
+                capacityText = batteryTypeRaw,
+                chargingText = chargingRaw
+            ) ?: fallback?.batteryCharging
+
+            val netRaw = networkRows["technology"].orEmpty()
+                .ifBlank { doc.selectFirst("[data-spec=nettech]")?.text().orEmpty() }
+            val networkSupport = buildNetworkSupportString(netRaw) ?: fallback?.networkSupport
+
+            val weightRaw = bodyRows["weight"].orEmpty()
+                .ifBlank { doc.selectFirst("[data-spec=weight]")?.text().orEmpty() }
+            val weight = WEIGHT_GRAMS_REGEX.find(weightRaw)?.let { "${it.groupValues[1]} g" }
+                ?: weightRaw.takeIf { it.isNotBlank() }
+                ?: fallback?.weight
+
+            val colours = miscRows["colors"].orEmpty()
+                .ifBlank { doc.selectFirst("[data-spec=colors]")?.text().orEmpty() }
+                .takeIf { it.isNotBlank() } ?: fallback?.colours
+
+            val launchRaw = launchRows["status"].orEmpty()
+                .ifBlank { launchRows["announced"].orEmpty() }
+            val launchDate = launchRaw.takeIf { it.isNotBlank() }?.let { raw ->
+                GSM_STATUS_DATE_REGEX.find(raw)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() } ?: raw
+            } ?: fallback?.launchDate
+
+            val priceRaw = miscRows["price"].orEmpty()
+                .ifBlank { doc.selectFirst("[data-spec=price]")?.text().orEmpty() }
+            val indiaPrice = INR_PRICE_TEXT_REGEX.find(priceRaw)?.value?.replace(MULTI_WHITESPACE_REGEX, " ")
+                ?: fallback?.indiaPrice
 
             // Misc -> Models + Known as / Versions / Comment aliases
             val knownAs = LinkedHashSet<String>()
@@ -2224,7 +2309,20 @@ class GsmArenaRepository private constructor(context: Context) {
                 displayPanel = panel,
                 verifiedCutoutType = fallback?.verifiedCutoutType,
                 verifiedHeightMm = (parsedH ?: heightMm.takeIf { it > 0.0 })?.toFloat(),
-                verifiedWidthMm = (parsedW ?: widthMm.takeIf { it > 0.0 })?.toFloat()
+                verifiedWidthMm = (parsedW ?: widthMm.takeIf { it > 0.0 })?.toFloat(),
+                resolution = resolution,
+                refreshRate = refreshRate,
+                protectionGlass = protectionGlass,
+                processor = processor,
+                ramStorage = ramStorage,
+                rearCamera = rearCamera,
+                frontCamera = frontCamera,
+                batteryCharging = batteryCharging,
+                networkSupport = networkSupport,
+                weight = weight,
+                colours = colours,
+                launchDate = launchDate,
+                indiaPrice = indiaPrice
             )
         }
 
@@ -2291,7 +2389,8 @@ class GsmArenaRepository private constructor(context: Context) {
             val title: String,
             val url: String,
             val thumbnailUrl: String,
-            val summaryText: String
+            val summaryText: String,
+            val price: String = ""
         )
 
         /**
@@ -2332,12 +2431,18 @@ class GsmArenaRepository private constructor(context: Context) {
                 val summary = container.select("ul.sm-feat, .sm-feat, .sm-specs").text().trim()
                     .ifBlank { container.text().trim() }
 
+                val priceRaw = container.selectFirst("span.price, div.price")?.text()?.trim().orEmpty()
+                val price = INR_PRICE_TEXT_REGEX.find(priceRaw)?.value
+                    ?.replace(MULTI_WHITESPACE_REGEX, " ")
+                    .orEmpty()
+
                 out.add(
                     SmartprixProductCard(
                         title = rawTitle,
                         url = fullUrl,
                         thumbnailUrl = thumbUrl,
-                        summaryText = summary
+                        summaryText = summary,
+                        price = price
                     )
                 )
             }
@@ -2395,6 +2500,21 @@ class GsmArenaRepository private constructor(context: Context) {
 
             if (imgUrl.isBlank() && inches <= 4.0 && finalH <= 0.0) return null
 
+            val resolution = RESOLUTION_VALUE_REGEX.find(card.summaryText)?.let { m ->
+                "${m.groupValues[1]} × ${m.groupValues[2]} px"
+            } ?: fallback?.resolution
+            val refreshRate = extractRefreshRate(card.summaryText) ?: fallback?.refreshRate
+            val ramStorage = MEMORY_RAM_PAIR_REGEX.find(card.summaryText)?.let { m ->
+                "${m.groupValues[1].trim()} RAM, ${m.groupValues[2].trim()}"
+            } ?: fallback?.ramStorage
+            val batteryCharging = BATTERY_MAH_REGEX.find(card.summaryText)?.let { m ->
+                val mah = "${m.groupValues[1]} mAh"
+                val wMatch = Regex("""\b(\d{2,3}W\s*(?:Fast|Wired|SuperVOOC|FlashCharge)?\s*(?:Charging)?)\b""", RegexOption.IGNORE_CASE)
+                    .find(card.summaryText)?.groupValues?.getOrNull(1)?.trim()
+                if (!wMatch.isNullOrBlank()) "$mah, $wMatch" else mah
+            } ?: fallback?.batteryCharging
+            val indiaPrice = card.price.takeIf { it.isNotBlank() } ?: fallback?.indiaPrice
+
             val key = SmartQueryEngine.normalizeModelKeyForMatch(title)
             return DeviceSpecEntity(
                 modelKey = key,
@@ -2416,14 +2536,20 @@ class GsmArenaRepository private constructor(context: Context) {
                 displayPanel = panel,
                 verifiedCutoutType = verifiedCutout,
                 verifiedHeightMm = finalH.takeIf { it > 0.0 }?.toFloat(),
-                verifiedWidthMm = finalW.takeIf { it > 0.0 }?.toFloat()
+                verifiedWidthMm = finalW.takeIf { it > 0.0 }?.toFloat(),
+                resolution = resolution,
+                refreshRate = refreshRate,
+                ramStorage = ramStorage,
+                batteryCharging = batteryCharging,
+                indiaPrice = indiaPrice
             )
         }
 
         /**
          * Parses a Smartprix product detail page (`Full Specs` tables + header photo) for official
          * title, image URL, `Dimensions` (`Height × Width mm`), `Display size` (`inches`), panel,
-         * cutout (`Punch Hole` / `Water Drop Notch`), and `Curved` vs `Flat` display notes.
+         * cutout (`Punch Hole` / `Water Drop Notch`), `Curved` vs `Flat` display notes, and all
+         * extended "More details" specifications (without ever guessing unverified values).
          */
         internal fun parseSmartprixDetailHtml(
             html: String,
@@ -2456,12 +2582,14 @@ class GsmArenaRepository private constructor(context: Context) {
                 .orEmpty()
 
             val specRows = LinkedHashMap<String, String>()
+            val specRowValues = LinkedHashMap<String, MutableList<String>>()
             for (tr in doc.select("table tr")) {
                 val cells = tr.select("td, th")
                 if (cells.size >= 2) {
                     val label = cells[0].text().trim().lowercase(Locale.ROOT)
                     val value = cells[1].text().trim()
                     if (label.isNotBlank() && value.isNotBlank()) {
+                        specRowValues.getOrPut(label) { mutableListOf() }.add(value)
                         val existing = specRows[label]
                         specRows[label] = if (existing.isNullOrBlank()) value else "$existing; $value"
                     }
@@ -2471,12 +2599,20 @@ class GsmArenaRepository private constructor(context: Context) {
             val dimensionsRow = specRows["dimensions"].orEmpty()
             val heightRow = specRows["height"].orEmpty()
             val widthRow = specRows["width"].orEmpty()
-            val displaySizeRow = specRows["size"].orEmpty()
-                .ifBlank { specRows["display size"].orEmpty() }
-                .ifBlank { specRows["screen size"].orEmpty() }
-            val displayTypeRow = specRows["type"].orEmpty()
-                .ifBlank { specRows["display type"].orEmpty() }
-                .ifBlank { specRows["display"].orEmpty() }
+            // Note: Smartprix uses "Size" for BOTH Display (inches/resolution/Hz) and Battery (mAh)
+            val allSizeValues = specRowValues["size"].orEmpty()
+            val displaySizeRow = allSizeValues.firstOrNull {
+                DISPLAY_INCHES_REGEX.containsMatchIn(it) || RESOLUTION_VALUE_REGEX.containsMatchIn(it)
+            } ?: specRows["display size"].orEmpty().ifBlank { specRows["screen size"].orEmpty() }
+            val batterySizeRow = allSizeValues.firstOrNull {
+                BATTERY_MAH_REGEX.containsMatchIn(it)
+            } ?: specRows["battery"].orEmpty().ifBlank { specRows["capacity"].orEmpty() }
+
+            val allTypeValues = specRowValues["type"].orEmpty()
+            val displayTypeRow = allTypeValues.firstOrNull {
+                !it.contains("battery", ignoreCase = true)
+            } ?: specRows["display type"].orEmpty().ifBlank { specRows["display"].orEmpty() }
+
             val notchRow = specRows["notch"].orEmpty()
                 .ifBlank { specRows["screen design"].orEmpty() }
             val featuresRow = specRows["features"].orEmpty()
@@ -2512,6 +2648,106 @@ class GsmArenaRepository private constructor(context: Context) {
             val verifiedCutout = extractCutoutFromSpecText(displayCombined, rawTitle, resolvedType)
                 ?: fallback?.verifiedCutoutType
 
+            // Extended More Details fields (strictly real values, null if missing)
+            val resolutionSource = specRows["resolution"].orEmpty()
+                .ifBlank { displaySizeRow }
+                .ifBlank { card?.summaryText.orEmpty() }
+            val resolution = RESOLUTION_VALUE_REGEX.find(resolutionSource)?.let { m ->
+                val ppiText = specRows["ppi"]?.trim()?.takeIf { it.isNotBlank() }
+                val base = "${m.groupValues[1]} × ${m.groupValues[2]} px"
+                if (ppiText != null) "$base ($ppiText)" else base
+            } ?: fallback?.resolution
+
+            val refreshRate = extractRefreshRate(
+                listOf(
+                    specRows["refresh rate"].orEmpty(),
+                    displaySizeRow,
+                    displayTypeRow,
+                    featuresRow,
+                    card?.summaryText.orEmpty()
+                ).joinToString(" ")
+            ) ?: fallback?.refreshRate
+
+            val protectionGlass = specRows["glass type"].orEmpty()
+                .ifBlank { specRows["protection"].orEmpty() }
+                .ifBlank { specRows["screen protection"].orEmpty() }
+                .trim()
+                .takeIf { it.isNotBlank() && !it.equals("yes", true) && !it.equals("no", true) }
+                ?: fallback?.protectionGlass
+
+            val processor = specRows["chipset"].orEmpty()
+                .ifBlank { specRows["processor"].orEmpty() }
+                .trim()
+                .takeIf { it.isNotBlank() }
+                ?: fallback?.processor
+
+            val ramVal = specRows["ram"]?.trim()?.takeIf { it.isNotBlank() }
+            val storageVal = specRows["storage"]?.trim()?.takeIf { it.isNotBlank() }
+                ?: specRows["internal storage"]?.trim()?.takeIf { it.isNotBlank() }
+            val ramStorage = when {
+                ramVal != null && storageVal != null -> "$ramVal RAM, $storageVal"
+                ramVal != null -> "$ramVal RAM"
+                storageVal != null -> storageVal
+                else -> MEMORY_RAM_PAIR_REGEX.find(card?.summaryText.orEmpty())?.let {
+                    "${it.groupValues[1].trim()} RAM, ${it.groupValues[2].trim()}"
+                }
+            } ?: fallback?.ramStorage
+
+            val rearCamera = specRows["rear camera"]?.takeIf { it.isNotBlank() }?.let { raw ->
+                formatCameraSummary(raw)
+            } ?: fallback?.rearCamera
+
+            val frontCamera = specRows["front camera"]?.takeIf { it.isNotBlank() }?.let { raw ->
+                formatCameraSummary(raw)
+            } ?: fallback?.frontCamera
+
+            val chargingParts = buildList {
+                specRows["fast charging"]?.trim()?.takeIf {
+                    it.isNotBlank() && !it.equals("no", ignoreCase = true)
+                }?.let { add(cleanYesPrefix(it)) }
+                specRows["wireless charging"]?.trim()?.takeIf {
+                    it.isNotBlank() && !it.equals("no", ignoreCase = true)
+                }?.let { add(cleanYesPrefix(it)) }
+            }.distinct().joinToString(", ")
+
+            val batteryCharging = buildBatteryChargingString(
+                capacityText = batterySizeRow,
+                chargingText = chargingParts
+            ) ?: fallback?.batteryCharging
+
+            val netSupportList = buildList {
+                val v5g = specRows["5g"].orEmpty()
+                val v4g = specRows["4g"].orEmpty()
+                val v3g = specRows["3g"].orEmpty()
+                if (v4g.equals("yes", true) || v4g.contains("lte", true)) add("4G")
+                if (v5g.equals("yes", true) || v5g.contains("nr", true)) add("5G")
+                if (isEmpty()) {
+                    if (v3g.equals("yes", true)) add("3G")
+                }
+            }
+            val networkSupport = netSupportList
+                .takeIf { it.isNotEmpty() }
+                ?.joinToString(", ")
+                ?: buildNetworkSupportString(card?.summaryText.orEmpty())
+                ?: fallback?.networkSupport
+
+            val weight = specRows["weight"]?.trim()?.takeIf {
+                it.isNotBlank() && !it.equals("no", ignoreCase = true)
+            } ?: fallback?.weight
+
+            val colours = (specRows["colors"] ?: specRows["colours"])
+                ?.trim()
+                ?.takeIf { it.isNotBlank() && !it.equals("no", ignoreCase = true) }
+                ?: fallback?.colours
+
+            val launchDate = (specRows["release date"] ?: specRows["launch date"] ?: specRows["announced"])
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?: fallback?.launchDate
+
+            val indiaPrice = extractSmartprixIndiaPrice(doc, card?.price)
+                ?: fallback?.indiaPrice
+
             val key = SmartQueryEngine.normalizeModelKeyForMatch(rawTitle)
             return DeviceSpecEntity(
                 modelKey = key,
@@ -2533,7 +2769,20 @@ class GsmArenaRepository private constructor(context: Context) {
                 displayPanel = panel,
                 verifiedCutoutType = verifiedCutout,
                 verifiedHeightMm = (parsedH.takeIf { it > 0.0 } ?: finalH.takeIf { it > 0.0 })?.toFloat(),
-                verifiedWidthMm = (parsedW.takeIf { it > 0.0 } ?: finalW.takeIf { it > 0.0 })?.toFloat()
+                verifiedWidthMm = (parsedW.takeIf { it > 0.0 } ?: finalW.takeIf { it > 0.0 })?.toFloat(),
+                resolution = resolution,
+                refreshRate = refreshRate,
+                protectionGlass = protectionGlass,
+                processor = processor,
+                ramStorage = ramStorage,
+                rearCamera = rearCamera,
+                frontCamera = frontCamera,
+                batteryCharging = batteryCharging,
+                networkSupport = networkSupport,
+                weight = weight,
+                colours = colours,
+                launchDate = launchDate,
+                indiaPrice = indiaPrice
             )
         }
 
@@ -2609,6 +2858,44 @@ class GsmArenaRepository private constructor(context: Context) {
             val verifiedCurved = extractVerifiedCurvatureFromDisplayType(displayTypeRow)
             val verifiedCutout = extractCutoutFromSpecText(briefAndTables, pageTitle, resolvedType)
 
+            val resolution = specRows["resolution"]?.let { res ->
+                RESOLUTION_VALUE_REGEX.find(res)?.let { "${it.groupValues[1]} × ${it.groupValues[2]} px" } ?: res
+            } ?: partialSpec?.resolution
+            val refreshRate = specRows["refresh rate"]?.let(::extractRefreshRate)
+                ?: extractRefreshRate(displayTypeRow)
+                ?: partialSpec?.refreshRate
+            val protectionGlass = (specRows["protection"] ?: specRows["glass type"])
+                ?.takeIf { it.isNotBlank() }
+                ?: partialSpec?.protectionGlass
+            val processor = (specRows["soc"] ?: specRows["chipset"] ?: specRows["cpu"])
+                ?.takeIf { it.isNotBlank() }
+                ?: partialSpec?.processor
+            val ramVal = specRows["ram"]?.takeIf { it.isNotBlank() }
+            val storageVal = specRows["storage"]?.takeIf { it.isNotBlank() }
+            val ramStorage = when {
+                ramVal != null && storageVal != null -> "$ramVal RAM, $storageVal"
+                ramVal != null -> "$ramVal RAM"
+                storageVal != null -> storageVal
+                else -> partialSpec?.ramStorage
+            }
+            val weight = specRows["weight"]?.let { WEIGHT_GRAMS_REGEX.find(it)?.let { m -> "${m.groupValues[1]} g" } ?: it }
+                ?.takeIf { it.isNotBlank() }
+                ?: partialSpec?.weight
+            val colours = (specRows["colors"] ?: specRows["colours"])
+                ?.takeIf { it.isNotBlank() }
+                ?: partialSpec?.colours
+            val batteryCharging = buildBatteryChargingString(
+                capacityText = specRows["capacity"] ?: specRows["battery"] ?: briefAndTables,
+                chargingText = specRows["fast charging"] ?: specRows["charging"].orEmpty()
+            ) ?: partialSpec?.batteryCharging
+            val rearCamera = (specRows["rear camera"] ?: specRows["primary camera"])?.let(::formatCameraSummary)
+                ?: partialSpec?.rearCamera
+            val frontCamera = (specRows["front camera"] ?: specRows["secondary camera"])?.let(::formatCameraSummary)
+                ?: partialSpec?.frontCamera
+            val networkSupport = buildNetworkSupportString(
+                listOf(specRows["mobile network technologies"].orEmpty(), briefAndTables).joinToString(" ")
+            ) ?: partialSpec?.networkSupport
+
             return DeviceSpecEntity(
                 modelKey = SmartQueryEngine.normalizeModelKeyForMatch(pageTitle).ifBlank { best?.modelKey ?: "" },
                 model = pageTitle,
@@ -2628,7 +2915,20 @@ class GsmArenaRepository private constructor(context: Context) {
                 displayPanel = panel,
                 verifiedCutoutType = verifiedCutout,
                 verifiedHeightMm = finalH.takeIf { it > 0.0 }?.toFloat(),
-                verifiedWidthMm = finalW.takeIf { it > 0.0 }?.toFloat()
+                verifiedWidthMm = finalW.takeIf { it > 0.0 }?.toFloat(),
+                resolution = resolution,
+                refreshRate = refreshRate,
+                protectionGlass = protectionGlass,
+                processor = processor,
+                ramStorage = ramStorage,
+                rearCamera = rearCamera,
+                frontCamera = frontCamera,
+                batteryCharging = batteryCharging,
+                networkSupport = networkSupport,
+                weight = weight,
+                colours = colours,
+                launchDate = partialSpec?.launchDate,
+                indiaPrice = partialSpec?.indiaPrice
             )
         }
 
@@ -2749,8 +3049,129 @@ class GsmArenaRepository private constructor(context: Context) {
                 displayPanel = mergedPanel,
                 verifiedCutoutType = mergedVerifiedCutout,
                 verifiedHeightMm = mergedVerifiedHeight ?: mergedHeight.takeIf { it > 0.0 }?.toFloat(),
-                verifiedWidthMm = mergedVerifiedWidth ?: mergedWidth.takeIf { it > 0.0 }?.toFloat()
+                verifiedWidthMm = mergedVerifiedWidth ?: mergedWidth.takeIf { it > 0.0 }?.toFloat(),
+                resolution = base.resolution?.takeIf { it.isNotBlank() } ?: incoming.resolution?.takeIf { it.isNotBlank() },
+                refreshRate = base.refreshRate?.takeIf { it.isNotBlank() } ?: incoming.refreshRate?.takeIf { it.isNotBlank() },
+                protectionGlass = base.protectionGlass?.takeIf { it.isNotBlank() } ?: incoming.protectionGlass?.takeIf { it.isNotBlank() },
+                processor = base.processor?.takeIf { it.isNotBlank() } ?: incoming.processor?.takeIf { it.isNotBlank() },
+                ramStorage = base.ramStorage?.takeIf { it.isNotBlank() } ?: incoming.ramStorage?.takeIf { it.isNotBlank() },
+                rearCamera = base.rearCamera?.takeIf { it.isNotBlank() } ?: incoming.rearCamera?.takeIf { it.isNotBlank() },
+                frontCamera = base.frontCamera?.takeIf { it.isNotBlank() } ?: incoming.frontCamera?.takeIf { it.isNotBlank() },
+                batteryCharging = base.batteryCharging?.takeIf { it.isNotBlank() } ?: incoming.batteryCharging?.takeIf { it.isNotBlank() },
+                networkSupport = base.networkSupport?.takeIf { it.isNotBlank() } ?: incoming.networkSupport?.takeIf { it.isNotBlank() },
+                weight = base.weight?.takeIf { it.isNotBlank() } ?: incoming.weight?.takeIf { it.isNotBlank() },
+                colours = base.colours?.takeIf { it.isNotBlank() } ?: incoming.colours?.takeIf { it.isNotBlank() },
+                launchDate = base.launchDate?.takeIf { it.isNotBlank() } ?: incoming.launchDate?.takeIf { it.isNotBlank() },
+                indiaPrice = base.indiaPrice?.takeIf { it.isNotBlank() } ?: incoming.indiaPrice?.takeIf { it.isNotBlank() }
             )
+        }
+
+        private fun cleanYesPrefix(raw: String): String {
+            return raw.trim()
+                .replace(Regex("""(?i)^yes\s*[,:-]?\s*"""), "")
+                .replace(MULTI_WHITESPACE_REGEX, " ")
+                .trim()
+        }
+
+        private fun extractRefreshRate(text: String): String? {
+            if (text.isBlank()) return null
+            val matches = REFRESH_RATE_HZ_REGEX.findAll(text)
+                .mapNotNull { it.groupValues.getOrNull(1)?.toIntOrNull() }
+                .distinct()
+                .sortedDescending()
+                .toList()
+            return matches.firstOrNull()?.let { "$it Hz" }
+        }
+
+        internal fun formatCameraSummary(raw: String): String? {
+            val cleaned = raw.replace(MULTI_WHITESPACE_REGEX, " ").trim()
+            if (cleaned.isBlank()) return null
+            val lenses = CAMERA_LENS_MP_REGEX.findAll(cleaned)
+                .map { m ->
+                    val mp = "${m.groupValues[1]} MP"
+                    val roleRaw = m.groupValues[2].trim()
+                    val role = when {
+                        roleRaw.contains("telephoto", true) -> "Telephoto"
+                        roleRaw.contains("periscope", true) -> "Periscope"
+                        roleRaw.contains("ultra", true) -> "Ultra Wide"
+                        roleRaw.contains("wide", true) -> "Wide"
+                        roleRaw.contains("macro", true) -> "Macro"
+                        roleRaw.contains("depth", true) -> "Depth"
+                        roleRaw.isNotBlank() && roleRaw.length <= 16 -> roleRaw
+                        else -> ""
+                    }
+                    if (role.isNotBlank()) "$mp ($role)" else mp
+                }
+                .toList()
+            if (lenses.isNotEmpty()) {
+                return lenses.distinct().take(4).joinToString(" + ")
+            }
+            return cleaned.take(120)
+        }
+
+        private fun buildBatteryChargingString(
+            capacityText: String,
+            chargingText: String
+        ): String? {
+            val mah = BATTERY_MAH_REGEX.find(capacityText)?.groupValues?.getOrNull(1)?.let { "$it mAh" }
+            val cleanCharging = chargingText
+                .replace(";", ", ")
+                .replace(MULTI_WHITESPACE_REGEX, " ")
+                .trim()
+                .takeIf { it.isNotBlank() && !it.equals("no", true) }
+            val parts = listOfNotNull(mah, cleanCharging)
+            return if (parts.isNotEmpty()) parts.joinToString(", ") else null
+        }
+
+        private fun buildNetworkSupportString(text: String): String? {
+            if (text.isBlank()) return null
+            val has4g = Regex("""\b(?:4G|LTE)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text)
+            val has5g = Regex("""\b5G\b""", RegexOption.IGNORE_CASE).containsMatchIn(text)
+            return when {
+                has4g && has5g -> "4G, 5G"
+                has5g -> "5G"
+                has4g -> "4G"
+                else -> null
+            }
+        }
+
+        private fun formatInrAmount(amount: Long): String {
+            if (amount <= 0L) return ""
+            val s = amount.toString()
+            if (s.length <= 3) return "₹$s"
+            val last3 = s.takeLast(3)
+            val prefix = s.dropLast(3)
+            val grouped = prefix.reversed().chunked(2).joinToString(",").reversed()
+            return "₹$grouped,$last3"
+        }
+
+        private fun extractSmartprixIndiaPrice(doc: Document, fallbackCardPrice: String?): String? {
+            val domPriceRaw = doc.selectFirst("div.pg-prd-pricewrap .price, .pg-prd-price .price, div.price")
+                ?.text()?.trim().orEmpty()
+            INR_PRICE_TEXT_REGEX.find(domPriceRaw)?.value?.replace(MULTI_WHITESPACE_REGEX, " ")
+                ?.takeIf { it.isNotBlank() }
+                ?.let { return it }
+
+            for (script in doc.select("script[type=application/ld+json]")) {
+                val jsonText = script.data().trim()
+                if (!jsonText.contains("Product", ignoreCase = true) || !jsonText.contains("INR", ignoreCase = true)) {
+                    continue
+                }
+                try {
+                    val obj = JSONObject(jsonText)
+                    if (!obj.optString("@type").equals("Product", ignoreCase = true)) continue
+                    val offers = obj.optJSONObject("offers") ?: continue
+                    val currency = offers.optString("priceCurrency", "")
+                    if (!currency.equals("INR", ignoreCase = true)) continue
+                    val priceNum = offers.optDouble("price", 0.0).toLong()
+                    if (priceNum > 0L) {
+                        return formatInrAmount(priceNum)
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+
+            return fallbackCardPrice?.trim()?.takeIf { it.isNotBlank() }
         }
 
         fun refererForImageUrl(url: String?): String {

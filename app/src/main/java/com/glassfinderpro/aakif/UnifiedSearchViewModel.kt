@@ -34,6 +34,7 @@ data class UnifiedSearchUiState(
     val isLatestLaunchSearch: Boolean = false,
     // Top Basic Device Spec Overview
     val activeDeviceSpec: DeviceSpecEntity? = null,
+    val isSpecDetailsLoading: Boolean = false,
     // Direct GSMArena Top Model Card (loaded in background AFTER match list appears)
     val gsmArenaCardState: GsmArenaModelCardState = GsmArenaModelCardState(),
     // Live GSMArena Autocomplete (up to 25 dynamic Phone & Tablet items)
@@ -70,7 +71,33 @@ data class UnifiedSearchUiState(
         get() = hasSearched
 
     val selectedDeviceSpec: DeviceSpec?
-        get() = activeDeviceSpec?.toBasicDeviceSpec()
+        get() {
+            val base = activeDeviceSpec?.toBasicDeviceSpec()
+            val cardSpecs = gsmArenaCardState.specs ?: return base
+            val cardPhoto = gsmArenaCardState.photoUri?.takeIf { it.isNotBlank() }
+            if (base == null) {
+                return DeviceSpec(
+                    model = cardSpecs.modelName,
+                    brand = cardSpecs.brand,
+                    deviceType = cardSpecs.deviceType,
+                    imageUrl = cardPhoto,
+                    gsmArenaUrl = cardSpecs.deviceUrl,
+                    resolution = cardSpecs.resolution,
+                    processor = cardSpecs.chipset,
+                    ramStorage = cardSpecs.memory,
+                    batteryCharging = cardSpecs.battery,
+                    launchDate = cardSpecs.launchDate
+                )
+            }
+            return base.copy(
+                imageUrl = base.imageUrl ?: cardPhoto,
+                resolution = base.resolution ?: cardSpecs.resolution,
+                processor = base.processor ?: cardSpecs.chipset,
+                ramStorage = base.ramStorage ?: cardSpecs.memory,
+                batteryCharging = base.batteryCharging ?: cardSpecs.battery,
+                launchDate = base.launchDate ?: cardSpecs.launchDate
+            )
+        }
 }
 
 /**
@@ -610,13 +637,20 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                 ExactModelMatcher.isExactMatch(it.modelName, q)
             }
 
+        val hasInitialDetails = initialDeviceSpec != null &&
+            (initialDeviceSpec.displayInches > 4.0 || !initialDeviceSpec.processor.isNullOrBlank())
+
         _uiState.update {
             it.copy(
                 activeQuery = q,
                 hasSearched = true,
                 isLatestLaunchSearch = isLatestLaunchQuery,
                 activeDeviceSpec = immediateTopSpec,
-                gsmArenaCardState = immediateModelCard,
+                isSpecDetailsLoading = !hasInitialDetails,
+                gsmArenaCardState = immediateModelCard.copy(
+                    photoUri = immediateTopSpec.imageUrl.takeIf { u -> GsmArenaRepository.isTrustedDeviceImageUrl(u) },
+                    isLoading = immediateTopSpec.imageUrl.isBlank()
+                ),
                 aiModelPreference = pref,
                 mergedGlassGroups = if (hasWarmIndex) it.mergedGlassGroups else emptyList(),
                 aiState = if (hasWarmIndex) {
@@ -745,6 +779,11 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
     ) {
         deviceSpecJob?.cancel()
         deviceSpecJob = viewModelScope.launch(Dispatchers.IO + safeHandler) {
+            _uiState.update { state ->
+                if (!state.activeQuery.equals(query, ignoreCase = true)) return@update state
+                val alreadyDetailed = state.activeDeviceSpec?.toBasicDeviceSpec()?.hasMoreDetails() == true
+                state.copy(isSpecDetailsLoading = !alreadyDetailed || bypassCache)
+            }
             try {
                 val resolvedSpec = gsmArenaRepository.getOrFetchDeviceSpec(
                     query = query,
@@ -771,19 +810,26 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                     )
                     state.copy(
                         activeDeviceSpec = resolvedSpec,
+                        isSpecDetailsLoading = false,
                         gsmArenaCardState = updatedCard
                     )
                 }
             } finally {
                 _uiState.update { state ->
                     if (!state.activeQuery.equals(query, ignoreCase = true)) return@update state
-                    if (gsmArenaCardJob?.isActive == true && state.gsmArenaCardState.photoUri.isNullOrBlank()) {
-                        state
-                    } else if (state.gsmArenaCardState.isLoading) {
-                        state.copy(gsmArenaCardState = state.gsmArenaCardState.copy(isLoading = false))
+                    val nextLoading = if (gsmArenaCardJob?.isActive == true && state.gsmArenaCardState.photoUri.isNullOrBlank()) {
+                        state.gsmArenaCardState.isLoading
                     } else {
-                        state
+                        false
                     }
+                    state.copy(
+                        isSpecDetailsLoading = false,
+                        gsmArenaCardState = if (nextLoading != state.gsmArenaCardState.isLoading) {
+                            state.gsmArenaCardState.copy(isLoading = nextLoading)
+                        } else {
+                            state.gsmArenaCardState
+                        }
+                    )
                 }
             }
         }

@@ -84,7 +84,14 @@ enum class OnDeviceAiModel(
         fallbackUrl = null,
         expectedApproxBytes = 67_051_787L,
         minValidBytes = 60_000_000L
-    )
+    );
+
+    val requiresMobileDataWarning: Boolean
+        get() = expectedApproxBytes > OnDeviceAiModelManager.MOBILE_DATA_WARNING_THRESHOLD_BYTES
+
+    companion object {
+        fun fromId(id: String?): OnDeviceAiModel? = entries.firstOrNull { it.id == id }
+    }
 }
 
 /**
@@ -113,19 +120,22 @@ data class LoadedOrtSession(
 )
 
 /**
- * Unified manager for downloading, verifying, caching, deleting, and running
+ * Unified manager for downloading, verifying, resuming, caching, deleting, and running
  * on-device ONNX Runtime models.
  *
  * Startup & status rules:
  * - Zero ONNX/AI initialization at cold start.
- * - Model files are scanned ONCE on a background thread (Dispatchers.IO) at startup via [initStatusOnceAsync].
- * - Statuses stay in memory in StateFlows and update instantaneously on download/delete with zero UI-thread disk I/O.
- * - ONNX sessions are created lazily on Dispatchers.IO when a tool opens or is tapped, kept loaded for reuse,
- *   and warmed up with one tiny dummy inference run.
+ * - Saved model files on disk are re-verified whenever the Toolkit opens or the app restarts,
+ *   so downloaded tools never ask to download again (even offline).
+ * - Background downloads run through [ModelDownloadWorker] (WorkManager) and resume partial
+ *   downloads via HTTP Range headers if interrupted or retried.
+ * - Shared models (e.g. MI-GAN shared by AI Photo Extender & AI Magic Eraser) download once
+ *   and update all subscribing tools simultaneously.
  */
 object OnDeviceAiModelManager {
 
     private const val MODEL_DIR_NAME = "ai_models"
+    const val MOBILE_DATA_WARNING_THRESHOLD_BYTES: Long = 50L * 1_000_000L
 
     private val managerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val hasScannedFilesOnce = AtomicBoolean(false)
@@ -134,12 +144,22 @@ object OnDeviceAiModelManager {
     private val downloadMutexes = ConcurrentHashMap<OnDeviceAiModel, Mutex>()
     private val sessionMutexes = ConcurrentHashMap<OnDeviceAiModel, Mutex>()
     private val activeJobs = ConcurrentHashMap<OnDeviceAiModel, Job>()
+    private val explicitlyCancelled = ConcurrentHashMap.newKeySet<OnDeviceAiModel>()
     private val cachedSessions = ConcurrentHashMap<OnDeviceAiModel, LoadedOrtSession>()
     private val warmedModels = ConcurrentHashMap.newKeySet<OnDeviceAiModel>()
     private val warmupInFlight = ConcurrentHashMap.newKeySet<OnDeviceAiModel>()
 
     @Volatile
+    private var appContextRef: Context? = null
+
+    @Volatile
     private var cachedEnv: OrtEnvironment? = null
+
+    @Volatile
+    internal var testMinValidBytesOverride: Map<OnDeviceAiModel, Long>? = null
+
+    @Volatile
+    internal var testUrlOverride: ((OnDeviceAiModel) -> String)? = null
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -149,6 +169,14 @@ object OnDeviceAiModelManager {
             .readTimeout(120, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)
             .build()
+    }
+
+    private fun effectiveMinValidBytes(model: OnDeviceAiModel): Long {
+        return testMinValidBytesOverride?.get(model) ?: model.minValidBytes
+    }
+
+    fun isExplicitlyCancelled(model: OnDeviceAiModel): Boolean {
+        return explicitlyCancelled.contains(model)
     }
 
     fun optimalCpuThreads(): Int {
@@ -175,6 +203,13 @@ object OnDeviceAiModelManager {
         getMutableState(model).value = state
     }
 
+    private fun emitState(model: OnDeviceAiModel, state: OnDeviceModelState) {
+        getMutableState(model).value = state
+        if (model == OnDeviceAiModel.MIGAN_EXTENDER) {
+            MiganModelManager.syncStateFromExternal(state)
+        }
+    }
+
     private fun getMutableState(model: OnDeviceAiModel): MutableStateFlow<OnDeviceModelState> {
         return stateFlows.getOrPut(model) { MutableStateFlow(OnDeviceModelState.NotDownloaded) }
     }
@@ -193,7 +228,7 @@ object OnDeviceAiModelManager {
         return File(dir, model.fileName)
     }
 
-    private fun getTempFile(context: Context, model: OnDeviceAiModel): File {
+    internal fun getTempFile(context: Context, model: OnDeviceAiModel): File {
         val dir = File(context.applicationContext.filesDir, MODEL_DIR_NAME)
         if (!dir.exists()) dir.mkdirs()
         return File(dir, "${model.fileName}.part")
@@ -204,7 +239,7 @@ object OnDeviceAiModelManager {
      */
     fun isModelReady(context: Context, model: OnDeviceAiModel): Boolean {
         val file = getModelFile(context, model)
-        return file.exists() && file.isFile && file.length() >= model.minValidBytes
+        return file.exists() && file.isFile && file.canRead() && file.length() >= effectiveMinValidBytes(model)
     }
 
     /**
@@ -212,12 +247,11 @@ object OnDeviceAiModelManager {
      * Never loads ONNX Runtime or creates sessions. Subsequent calls are instant no-ops.
      */
     fun initStatusOnceAsync(context: Context) {
-        if (!hasScannedFilesOnce.compareAndSet(false, true)) return
         val appContext = context.applicationContext
+        appContextRef = appContext
+        if (!hasScannedFilesOnce.compareAndSet(false, true)) return
         managerScope.launch {
-            OnDeviceAiModel.entries.forEach { model ->
-                scanModelFileOnIo(appContext, model)
-            }
+            reconcileWithDiskAndWorkInternal(appContext)
         }
     }
 
@@ -225,39 +259,149 @@ object OnDeviceAiModelManager {
      * Refreshes one model's file status on Dispatchers.IO (never blocks main thread).
      */
     suspend fun refreshStatusAsync(context: Context, model: OnDeviceAiModel) = withContext(Dispatchers.IO) {
+        appContextRef = context.applicationContext
         scanModelFileOnIo(context.applicationContext, model)
     }
 
     /**
-     * Refreshes all models on Dispatchers.IO (never blocks main thread).
+     * Refreshes all models on Dispatchers.IO and reconciles with any active WorkManager jobs.
+     * Called every time the Toolkit sheet opens so downloaded tools never ask again.
      */
     suspend fun refreshAllStatusesAsync(context: Context) = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
+        appContextRef = appContext
+        reconcileWithDiskAndWorkInternal(appContext)
+    }
+
+    private fun reconcileWithDiskAndWorkInternal(appContext: Context) {
         OnDeviceAiModel.entries.forEach { model ->
-            scanModelFileOnIo(appContext, model)
+            val targetFile = getModelFile(appContext, model)
+            val minValid = effectiveMinValidBytes(model)
+            if (targetFile.exists() && targetFile.isFile && targetFile.canRead() && targetFile.length() >= minValid) {
+                emitState(model, OnDeviceModelState.Ready(targetFile.length()))
+                return@forEach
+            }
+
+            if (targetFile.exists()) {
+                targetFile.delete()
+            }
+
+            val current = getMutableState(model).value
+            if (activeJobs[model]?.isActive == true && current is OnDeviceModelState.Downloading) {
+                return@forEach
+            }
+
+            val isWorkActive = isWorkManagerDownloadActive(appContext, model)
+            if (isWorkActive) {
+                val partBytes = getTempFile(appContext, model).takeIf { it.exists() }?.length() ?: 0L
+                val total = model.expectedApproxBytes.coerceAtLeast(1L)
+                val progress = (partBytes.toFloat() / total.toFloat()).coerceIn(0f, 0.99f)
+                emitState(
+                    model,
+                    OnDeviceModelState.Downloading(
+                        progress = progress,
+                        downloadedBytes = partBytes,
+                        totalBytes = total
+                    )
+                )
+            } else if (current is OnDeviceModelState.Error) {
+                // Keep Error ("Retry") state so user can resume from partial .part bytes
+                emitState(model, current)
+            } else {
+                val partFile = getTempFile(appContext, model)
+                if (partFile.exists() && partFile.isFile && partFile.length() > 0L) {
+                    emitState(model, OnDeviceModelState.Error("Download incomplete. Tap Retry to resume."))
+                } else {
+                    emitState(model, OnDeviceModelState.NotDownloaded)
+                }
+            }
+        }
+    }
+
+    private fun isWorkManagerDownloadActive(appContext: Context, model: OnDeviceAiModel): Boolean {
+        return try {
+            val infos = androidx.work.WorkManager.getInstance(appContext)
+                .getWorkInfosForUniqueWork(ModelDownloadWorker.uniqueWorkName(model))
+                .get(1500L, TimeUnit.MILLISECONDS)
+            infos.any { info ->
+                info.state == androidx.work.WorkInfo.State.RUNNING ||
+                    info.state == androidx.work.WorkInfo.State.ENQUEUED
+            }
+        } catch (_: Throwable) {
+            false
         }
     }
 
     private fun scanModelFileOnIo(appContext: Context, model: OnDeviceAiModel) {
         val flow = getMutableState(model)
-        if (flow.value is OnDeviceModelState.Downloading) return
+        if (flow.value is OnDeviceModelState.Downloading && activeJobs[model]?.isActive == true) return
         val file = getModelFile(appContext, model)
-        val newState = if (file.exists() && file.isFile && file.length() >= model.minValidBytes) {
+        val newState = if (file.exists() && file.isFile && file.canRead() && file.length() >= effectiveMinValidBytes(model)) {
             OnDeviceModelState.Ready(file.length())
         } else {
             if (file.exists()) file.delete()
             OnDeviceModelState.NotDownloaded
         }
-        flow.value = newState
-        if (model == OnDeviceAiModel.MIGAN_EXTENDER) {
-            MiganModelManager.syncStateFromExternal(newState)
+        emitState(model, newState)
+    }
+
+    /**
+     * Starts or resumes a background WorkManager download for [model].
+     * Continues running even if the Toolkit sheet or app is closed.
+     */
+    fun startBackgroundDownload(context: Context, model: OnDeviceAiModel) {
+        val appContext = context.applicationContext
+        appContextRef = appContext
+        explicitlyCancelled.remove(model)
+
+        // Fast check in-memory
+        if (getMutableState(model).value is OnDeviceModelState.Ready) return
+        if (activeJobs[model]?.isActive == true) return
+
+        val partBytes = try {
+            getTempFile(appContext, model).takeIf { it.exists() }?.length() ?: 0L
+        } catch (_: Throwable) {
+            0L
+        }
+        val total = model.expectedApproxBytes.coerceAtLeast(1L)
+        val initialProgress = (partBytes.toFloat() / total.toFloat()).coerceIn(0f, 0.99f)
+        emitState(
+            model,
+            OnDeviceModelState.Downloading(
+                progress = initialProgress,
+                downloadedBytes = partBytes,
+                totalBytes = total
+            )
+        )
+
+        managerScope.launch {
+            if (isModelReady(appContext, model)) {
+                val file = getModelFile(appContext, model)
+                emitState(model, OnDeviceModelState.Ready(file.length()))
+                return@launch
+            }
+            ModelDownloadWorker.enqueue(appContext, model)
         }
     }
 
-    fun cancelDownload(model: OnDeviceAiModel) {
+    fun cancelDownload(model: OnDeviceAiModel, context: Context? = null) {
+        val ctx = context?.applicationContext ?: appContextRef
+        explicitlyCancelled.add(model)
         activeJobs.remove(model)?.cancel()
+        if (ctx != null) {
+            ModelDownloadWorker.cancel(ctx, model)
+        }
         if (model == OnDeviceAiModel.MIGAN_EXTENDER) {
             MiganModelManager.cancelDownload()
+        }
+        if (ctx != null) {
+            managerScope.launch {
+                val tempFile = getTempFile(ctx, model)
+                if (tempFile.exists()) tempFile.delete()
+                scanModelFileOnIo(ctx, model)
+            }
+        } else {
+            emitState(model, OnDeviceModelState.NotDownloaded)
         }
     }
 
@@ -267,32 +411,40 @@ object OnDeviceAiModelManager {
         forceRedownload: Boolean = false
     ): Result<File> = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
-        val flow = getMutableState(model)
+        appContextRef = appContext
+        explicitlyCancelled.remove(model)
 
         getDownloadMutex(model).withLock {
             val targetFile = getModelFile(appContext, model)
-            if (!forceRedownload && targetFile.exists() && targetFile.length() >= model.minValidBytes) {
-                val readyState = OnDeviceModelState.Ready(targetFile.length())
-                flow.value = readyState
-                if (model == OnDeviceAiModel.MIGAN_EXTENDER) {
-                    MiganModelManager.syncStateFromExternal(readyState)
-                }
+            val minValid = effectiveMinValidBytes(model)
+            if (!forceRedownload && targetFile.exists() && targetFile.isFile && targetFile.length() >= minValid) {
+                emitState(model, OnDeviceModelState.Ready(targetFile.length()))
                 return@withLock Result.success(targetFile)
             }
 
             if (forceRedownload) {
                 closeSessionInternal(model)
+                val temp = getTempFile(appContext, model)
+                if (temp.exists()) temp.delete()
             }
 
-            val urls = listOfNotNull(model.primaryUrl, model.fallbackUrl)
+            val overrideUrl = testUrlOverride?.invoke(model)
+            val urls = if (overrideUrl != null) {
+                listOf(overrideUrl)
+            } else {
+                listOfNotNull(model.primaryUrl, model.fallbackUrl)
+            }
             var lastFailure: Throwable? = null
 
             for (url in urls) {
-                val result = downloadFromUrl(appContext, model, url, targetFile, flow)
+                val result = downloadFromUrl(
+                    appContext = appContext,
+                    model = model,
+                    url = url,
+                    targetFile = targetFile,
+                    allowResume = !forceRedownload
+                )
                 if (result.isSuccess) {
-                    if (model == OnDeviceAiModel.MIGAN_EXTENDER) {
-                        MiganModelManager.syncStateFromExternal(flow.value)
-                    }
                     return@withLock result
                 }
                 val ex = result.exceptionOrNull()
@@ -302,11 +454,7 @@ object OnDeviceAiModelManager {
 
             val msg = lastFailure?.localizedMessage?.takeIf { it.isNotBlank() }
                 ?: "Failed to download ${model.displayName}."
-            val errState = OnDeviceModelState.Error(msg)
-            flow.value = errState
-            if (model == OnDeviceAiModel.MIGAN_EXTENDER) {
-                MiganModelManager.syncStateFromExternal(errState)
-            }
+            emitState(model, OnDeviceModelState.Error(msg))
             Result.failure(lastFailure ?: IllegalStateException(msg))
         }
     }
@@ -316,25 +464,51 @@ object OnDeviceAiModelManager {
         model: OnDeviceAiModel,
         url: String,
         targetFile: File,
-        flow: MutableStateFlow<OnDeviceModelState>
+        allowResume: Boolean
     ): Result<File> {
         val tempFile = getTempFile(appContext, model)
-        if (tempFile.exists()) tempFile.delete()
-
-        currentCoroutineContext()[Job]?.let { activeJobs[model] = it }
-        val initialDl = OnDeviceModelState.Downloading(0f, 0L, model.expectedApproxBytes)
-        flow.value = initialDl
-        if (model == OnDeviceAiModel.MIGAN_EXTENDER) {
-            MiganModelManager.syncStateFromExternal(initialDl)
+        val minValid = effectiveMinValidBytes(model)
+        if (!allowResume && tempFile.exists()) {
+            tempFile.delete()
         }
 
+        val existingBytes = if (allowResume && tempFile.exists() && tempFile.isFile) {
+            tempFile.length().coerceAtLeast(0L)
+        } else {
+            0L
+        }
+
+        currentCoroutineContext()[Job]?.let { activeJobs[model] = it }
+        val approxTotal = model.expectedApproxBytes.coerceAtLeast(1L)
+        emitState(
+            model,
+            OnDeviceModelState.Downloading(
+                progress = (existingBytes.toFloat() / approxTotal.toFloat()).coerceIn(0f, 0.99f),
+                downloadedBytes = existingBytes,
+                totalBytes = approxTotal
+            )
+        )
+
         return try {
-            val request = Request.Builder()
+            val requestBuilder = Request.Builder()
                 .url(url)
                 .header("User-Agent", "GlassFinder/${BuildConfig.VERSION_NAME} (Android)")
-                .build()
+            if (existingBytes > 0L) {
+                requestBuilder.header("Range", "bytes=$existingBytes-")
+            }
 
-            httpClient.newCall(request).execute().use { response ->
+            httpClient.newCall(requestBuilder.build()).execute().use { response ->
+                // Handle HTTP 416 Range Not Satisfiable (partial file already at or past server size)
+                if (response.code == 416 && existingBytes > 0L) {
+                    val serverTotal = parseTotalFromContentRange(response.header("Content-Range"))
+                    if (serverTotal != null && existingBytes == serverTotal && existingBytes >= minValid) {
+                        return commitVerifiedFile(tempFile, targetFile, model)
+                    }
+                    // Corrupt partial file: delete and retry cleanly from byte 0
+                    tempFile.delete()
+                    return downloadFromUrl(appContext, model, url, targetFile, allowResume = false)
+                }
+
                 if (!response.isSuccessful) {
                     return Result.failure(
                         IllegalStateException("Download failed (HTTP ${response.code}). Check internet connection.")
@@ -344,13 +518,20 @@ object OnDeviceAiModelManager {
                 val body = response.body
                     ?: return Result.failure(IllegalStateException("Empty response from model host."))
 
-                val headerLength = body.contentLength()
-                val displayTotal = if (headerLength > 0L) headerLength else model.expectedApproxBytes
-                var downloadedBytes = 0L
+                val isResuming = response.code == 206 && existingBytes > 0L
+                val bodyLength = body.contentLength()
+                val expectedTotalBytes = if (isResuming) {
+                    parseTotalFromContentRange(response.header("Content-Range"))
+                        ?: if (bodyLength > 0L) existingBytes + bodyLength else -1L
+                } else {
+                    if (bodyLength > 0L) bodyLength else -1L
+                }
+                val displayTotal = if (expectedTotalBytes > 0L) expectedTotalBytes else model.expectedApproxBytes
+                var downloadedBytes = if (isResuming) existingBytes else 0L
                 var lastEmit = 0L
 
                 body.byteStream().use { input ->
-                    FileOutputStream(tempFile).use { output ->
+                    FileOutputStream(tempFile, isResuming).use { output ->
                         val buffer = ByteArray(32 * 1024)
                         while (true) {
                             currentCoroutineContext().ensureActive()
@@ -360,19 +541,18 @@ object OnDeviceAiModelManager {
                             downloadedBytes += read
 
                             val now = System.currentTimeMillis()
-                            if (now - lastEmit >= 75L || (headerLength > 0L && downloadedBytes == headerLength)) {
+                            if (now - lastEmit >= 75L || (expectedTotalBytes > 0L && downloadedBytes >= expectedTotalBytes)) {
                                 lastEmit = now
                                 val progress = (downloadedBytes.toFloat() / displayTotal.toFloat().coerceAtLeast(1f))
                                     .coerceIn(0f, 1f)
-                                val dlState = OnDeviceModelState.Downloading(
-                                    progress = progress,
-                                    downloadedBytes = downloadedBytes,
-                                    totalBytes = displayTotal
+                                emitState(
+                                    model,
+                                    OnDeviceModelState.Downloading(
+                                        progress = progress,
+                                        downloadedBytes = downloadedBytes,
+                                        totalBytes = displayTotal
+                                    )
                                 )
-                                flow.value = dlState
-                                if (model == OnDeviceAiModel.MIGAN_EXTENDER) {
-                                    MiganModelManager.syncStateFromExternal(dlState)
-                                }
                             }
                         }
                         output.flush()
@@ -380,47 +560,61 @@ object OnDeviceAiModelManager {
                 }
 
                 val actualSize = tempFile.length()
-                if (headerLength > 0L && actualSize != headerLength) {
-                    tempFile.delete()
+                if (expectedTotalBytes > 0L && actualSize != expectedTotalBytes) {
+                    // Keep partial tempFile on disk so Retry resumes cleanly from actualSize
                     return Result.failure(
-                        IllegalStateException("Incomplete download ($actualSize / $headerLength bytes).")
+                        IllegalStateException("Incomplete download ($actualSize / $expectedTotalBytes bytes).")
                     )
                 }
-                if (actualSize < model.minValidBytes) {
+                if (actualSize < minValid) {
                     tempFile.delete()
                     return Result.failure(
                         IllegalStateException("Model file size check failed (${formatMegabytes(actualSize)}).")
                     )
                 }
 
-                if (targetFile.exists()) targetFile.delete()
-                if (!tempFile.renameTo(targetFile)) {
-                    tempFile.copyTo(targetFile, overwrite = true)
-                    tempFile.delete()
-                }
-
-                val readyState = OnDeviceModelState.Ready(targetFile.length())
-                flow.value = readyState
-                if (model == OnDeviceAiModel.MIGAN_EXTENDER) {
-                    MiganModelManager.syncStateFromExternal(readyState)
-                }
-                Result.success(targetFile)
+                commitVerifiedFile(tempFile, targetFile, model)
             }
         } catch (ce: CancellationException) {
-            tempFile.delete()
-            scanModelFileOnIo(appContext, model)
+            if (explicitlyCancelled.contains(model)) {
+                tempFile.delete()
+                scanModelFileOnIo(appContext, model)
+            }
             throw ce
         } catch (e: Exception) {
-            tempFile.delete()
+            // Preserve partial tempFile on disk so Retry / WorkManager resumes via Range header
             Result.failure(e)
         } finally {
             activeJobs.remove(model)
         }
     }
 
+    private fun commitVerifiedFile(
+        tempFile: File,
+        targetFile: File,
+        model: OnDeviceAiModel
+    ): Result<File> {
+        if (targetFile.exists()) targetFile.delete()
+        if (!tempFile.renameTo(targetFile)) {
+            tempFile.copyTo(targetFile, overwrite = true)
+            tempFile.delete()
+        }
+        emitState(model, OnDeviceModelState.Ready(targetFile.length()))
+        return Result.success(targetFile)
+    }
+
+    private fun parseTotalFromContentRange(header: String?): Long? {
+        if (header.isNullOrBlank()) return null
+        val slash = header.lastIndexOf('/')
+        if (slash < 0 || slash >= header.lastIndex) return null
+        val totalStr = header.substring(slash + 1).trim()
+        if (totalStr == "*") return null
+        return totalStr.toLongOrNull()?.takeIf { it > 0L }
+    }
+
     suspend fun deleteModel(context: Context, model: OnDeviceAiModel): Boolean = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
-        cancelDownload(model)
+        cancelDownload(model, appContext)
         if (model == OnDeviceAiModel.MIGAN_EXTENDER) {
             MiganModelManager.deleteModel(appContext)
         }
@@ -430,12 +624,22 @@ object OnDeviceAiModelManager {
             val temp = getTempFile(appContext, model)
             if (temp.exists()) temp.delete()
             val deleted = if (file.exists()) file.delete() else true
-            getMutableState(model).value = OnDeviceModelState.NotDownloaded
-            if (model == OnDeviceAiModel.MIGAN_EXTENDER) {
-                MiganModelManager.syncStateFromExternal(OnDeviceModelState.NotDownloaded)
-            }
+            emitState(model, OnDeviceModelState.NotDownloaded)
             deleted
         }
+    }
+
+    /**
+     * Clears in-memory caches/states to simulate a cold app process restart in unit tests
+     * while leaving saved files on disk intact.
+     */
+    internal fun resetInMemoryStateForTesting() {
+        activeJobs.values.forEach { it.cancel() }
+        activeJobs.clear()
+        explicitlyCancelled.clear()
+        hasScannedFilesOnce.set(false)
+        stateFlows.values.forEach { it.value = OnDeviceModelState.NotDownloaded }
+        MiganModelManager.syncStateFromExternal(OnDeviceModelState.NotDownloaded)
     }
 
     /**

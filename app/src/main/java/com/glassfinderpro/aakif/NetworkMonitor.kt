@@ -61,6 +61,30 @@ object NetworkMonitor {
         }
     }
 
+    @Volatile
+    internal var testIsOnMobileDataOverride: Boolean? = null
+
+    /**
+     * Returns true when the active default network is metered cellular mobile data
+     * (and not Wi-Fi or Ethernet). Returns false when offline or on unmetered Wi-Fi.
+     */
+    fun isOnMobileData(context: Context): Boolean {
+        testIsOnMobileDataOverride?.let { return it }
+        val cm = context.applicationContext
+            .getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        return try {
+            val activeNetwork = cm.activeNetwork ?: return false
+            val capabilities = cm.getNetworkCapabilities(activeNetwork) ?: return false
+            val hasCellular = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+            val hasUnmeteredTransport = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            hasCellular && !hasUnmeteredTransport
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     internal fun isValidatedCapabilities(capabilities: NetworkCapabilities): Boolean {
         return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
             capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)

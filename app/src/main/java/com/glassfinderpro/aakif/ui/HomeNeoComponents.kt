@@ -45,6 +45,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.glassfinderpro.aakif.LatestLaunchGridCard
 import com.glassfinderpro.aakif.PinnedGlassItem
 import com.glassfinderpro.aakif.ui.theme.CatalogLayoutMode
 import com.glassfinderpro.aakif.ui.theme.NeoDimens
@@ -354,7 +355,8 @@ fun NeoHomeReadyCard(
     modifier: Modifier = Modifier
 ) {
     val colors = NeoTheme.colors
-    val visibleLaunches = remember(latestLaunches) { latestLaunches.take(5) }
+    val visibleLaunches = remember(latestLaunches) { latestLaunches.take(10) }
+    val launchRows = remember(visibleLaunches) { visibleLaunches.chunked(2) }
 
     Column(
         modifier = modifier
@@ -440,17 +442,28 @@ fun NeoHomeReadyCard(
 
                         Spacer(modifier = Modifier.height(10.dp))
 
-                        FlowRow(
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            visibleLaunches.forEachIndexed { index, phone ->
-                                NeoDashedChip(
-                                    label = phone.modelName,
-                                    onClick = { onQuickTryClick(phone.modelName) },
-                                    modifier = Modifier.testTag("latest_launch_chip_$index")
-                                )
+                            launchRows.forEachIndexed { rowIndex, rowPhones ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    rowPhones.forEachIndexed { colIndex, phone ->
+                                        val globalIndex = rowIndex * 2 + colIndex
+                                        LatestLaunchGridCard(
+                                            index = globalIndex,
+                                            phone = phone,
+                                            onClick = { onQuickTryClick(phone.modelName) },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    if (rowPhones.size == 1) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                }
                             }
                         }
                     }

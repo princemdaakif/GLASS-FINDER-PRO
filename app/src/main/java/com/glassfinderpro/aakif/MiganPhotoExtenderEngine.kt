@@ -264,128 +264,21 @@ object MiganModelManager {
     }
 
     /**
-     * Downloads migan_pipeline_v2.onnx into app internal storage, streaming progress and
-     * verifying exact Content-Length + minimum file size before committing atomically.
+     * Downloads migan_pipeline_v2.onnx via the shared [OnDeviceAiModelManager] engine
+     * with HTTP Range resume and verification, keeping both Photo Extender and Magic Eraser in sync.
      */
     suspend fun ensureModelDownloaded(
         context: Context,
         forceRedownload: Boolean = false
     ): Result<File> = withContext(Dispatchers.IO) {
-        val appContext = context.applicationContext
-        downloadMutex.withLock {
-            val targetFile = getModelFile(appContext)
-            if (!forceRedownload && targetFile.exists() && targetFile.length() >= MIN_VALID_SIZE_BYTES) {
-                emitState(MiganModelState.Ready(targetFile.length()))
-                return@withLock Result.success(targetFile)
-            }
-
-            if (forceRedownload) {
-                closeSessionInternal()
-            }
-
-            val tempFile = getTempFile(appContext)
-            if (tempFile.exists()) tempFile.delete()
-
-            activeDownloadJob = currentCoroutineContext()[Job]
-            emitState(MiganModelState.Downloading(0f, 0L, 28_079_181L))
-
-            try {
-                val request = Request.Builder()
-                    .url(MODEL_URL)
-                    .header("User-Agent", "GlassFinder/${BuildConfig.VERSION_NAME} (Android)")
-                    .build()
-
-                val call = httpClient.newCall(request)
-                call.execute().use { response ->
-                    if (!response.isSuccessful) {
-                        val msg = "Download failed (HTTP ${response.code}). Check internet connection."
-                        emitState(MiganModelState.Error(msg))
-                        return@withLock Result.failure(IllegalStateException(msg))
-                    }
-
-                    val body = response.body
-                        ?: run {
-                            val msg = "Empty response from model server."
-                            emitState(MiganModelState.Error(msg))
-                            return@withLock Result.failure(IllegalStateException(msg))
-                        }
-
-                    val totalBytes = body.contentLength()
-                    var downloadedBytes = 0L
-                    var lastEmitTime = 0L
-
-                    body.byteStream().use { input ->
-                        FileOutputStream(tempFile).use { output ->
-                            val buffer = ByteArray(32 * 1024)
-                            while (true) {
-                                currentCoroutineContext().ensureActive()
-                                val read = input.read(buffer)
-                                if (read == -1) break
-                                output.write(buffer, 0, read)
-                                downloadedBytes += read
-
-                                val now = System.currentTimeMillis()
-                                if (now - lastEmitTime >= 80L || (totalBytes > 0 && downloadedBytes == totalBytes)) {
-                                    lastEmitTime = now
-                                    val progress = if (totalBytes > 0) {
-                                        (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
-                                    } else {
-                                        (downloadedBytes.toFloat() / 28_079_181f).coerceIn(0f, 0.99f)
-                                    }
-                                    emitState(
-                                        MiganModelState.Downloading(
-                                            progress = progress,
-                                            downloadedBytes = downloadedBytes,
-                                            totalBytes = if (totalBytes > 0) totalBytes else 28_079_181L
-                                        )
-                                    )
-                                }
-                            }
-                            output.flush()
-                        }
-                    }
-
-                    // Validate integrity by exact Content-Length (when provided) and minimum size
-                    val actualSize = tempFile.length()
-                    if (totalBytes > 0L && actualSize != totalBytes) {
-                        tempFile.delete()
-                        val msg = "Incomplete model download ($actualSize / $totalBytes bytes)."
-                        emitState(MiganModelState.Error(msg))
-                        return@withLock Result.failure(IllegalStateException(msg))
-                    }
-                    if (actualSize < MIN_VALID_SIZE_BYTES) {
-                        tempFile.delete()
-                        val msg = "Model file size verification failed (${formatMegabytes(actualSize)})."
-                        emitState(MiganModelState.Error(msg))
-                        return@withLock Result.failure(IllegalStateException(msg))
-                    }
-
-                    if (targetFile.exists()) {
-                        targetFile.delete()
-                    }
-                    val renamed = tempFile.renameTo(targetFile)
-                    if (!renamed) {
-                        tempFile.copyTo(targetFile, overwrite = true)
-                        tempFile.delete()
-                    }
-
-                    emitState(MiganModelState.Ready(targetFile.length()))
-                    Result.success(targetFile)
-                }
-            } catch (ce: CancellationException) {
-                tempFile.delete()
-                refreshStatusOnIo(appContext)
-                throw ce
-            } catch (e: Exception) {
-                tempFile.delete()
-                val msg = e.localizedMessage?.takeIf { it.isNotBlank() }
-                    ?: "Network error while downloading AI model."
-                emitState(MiganModelState.Error(msg))
-                Result.failure(e)
-            } finally {
-                activeDownloadJob = null
-            }
+        if (forceRedownload) {
+            closeSessionInternal()
         }
+        OnDeviceAiModelManager.ensureModelDownloaded(
+            context = context.applicationContext,
+            model = OnDeviceAiModel.MIGAN_EXTENDER,
+            forceRedownload = forceRedownload
+        )
     }
 
     /**

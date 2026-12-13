@@ -526,4 +526,73 @@ class GsmArenaScraperAndVariantGateTest {
             GsmArenaRepository.refererForImageUrl("https://fdn2.gsmarena.com/vv/bigpic/vivo-t5.jpg")
         )
     }
+
+    @Test
+    fun `Smartprix detail parser extracts extended More details fields, avoids shared Size-Type leak, and hides missing curvature`() {
+        val card = GsmArenaRepository.Companion.SmartprixProductCard(
+            title = "Vivo X500 Pro",
+            url = "https://www.smartprix.com/mobiles/vivo-x500-pro-ppd999999",
+            thumbnailUrl = "https://cdn1.smartprix.com/rx-ix500pro-w280-h280/vivo-x500-pro.webp",
+            summaryText = "6.36 inches, 1216 x 2660 px, 144 Hz Display with Punch Hole",
+            price = "₹1,49,999"
+        )
+        val detailHtml = """
+            <html>
+              <head>
+                <meta property="og:image" content="https://cdn1.smartprix.com/rx-ix500pro-w420-h420/vivo-x500-pro.webp" />
+                <script type="application/ld+json">
+                  {"@type":"Product","offers":{"price":"149999","priceCurrency":"INR"}}
+                </script>
+              </head>
+              <body>
+                <h1>Vivo X500 Pro Price in India, Full Specs</h1>
+                <table class="sm-specs">
+                  <tr><td>Dimensions</td><td>151.8 x 71.9 x 8.1 mm</td></tr>
+                  <tr><td>Weight</td><td>192 g</td></tr>
+                  <tr><td>Colors</td><td>Eternal Black, Apex Orange</td></tr>
+                  <tr><td>Type</td><td>LTPO AMOLED Screen</td></tr>
+                  <tr><td>Size</td><td>6.36 inches, 1216 x 2660 pixels (~460 PPI)</td></tr>
+                  <tr><td>Refresh Rate</td><td>144 Hz</td></tr>
+                  <tr><td>Notch</td><td>Yes, Punch Hole</td></tr>
+                  <tr><td>Glass Type</td><td>Scratch/drop-resistant glass</td></tr>
+                  <tr><td>Chipset</td><td>Mediatek Dimensity 9600 Pro</td></tr>
+                  <tr><td>RAM</td><td>12 GB</td></tr>
+                  <tr><td>Storage</td><td>256 GB</td></tr>
+                  <tr><td>Rear Camera</td><td>50 MP (Wide) + 64 MP (Telephoto) + 50 MP (Ultra Wide)</td></tr>
+                  <tr><td>Front Camera</td><td>50 MP (Wide)</td></tr>
+                  <tr><td>5G</td><td>Yes</td></tr>
+                  <tr><td>4G</td><td>Yes</td></tr>
+                  <tr><td>Type</td><td>Non-Removable Battery</td></tr>
+                  <tr><td>Size</td><td>6510 mAh</td></tr>
+                  <tr><td>Fast Charging</td><td>Yes, 90W Wired</td></tr>
+                  <tr><td>Wireless Charging</td><td>Yes, 40W Wireless FlashCharge</td></tr>
+                  <tr><td>Launch Date</td><td>November 26, 2026</td></tr>
+                </table>
+              </body>
+            </html>
+        """.trimIndent()
+
+        val spec = GsmArenaRepository.parseSmartprixDetailHtml(detailHtml, card)
+        assertNotNull(spec)
+        val basic = spec!!.toBasicDeviceSpec()
+        assertEquals("Vivo X500 Pro", basic.model)
+        assertEquals("Vivo", basic.brand)
+        assertEquals("6.36\" LTPO AMOLED", basic.formattedScreenSizeAndType())
+        assertEquals("151.8 × 71.9 mm", basic.formattedDimensionsPill())
+        assertEquals("Punch-Hole", basic.formattedCutoutLabel())
+        assertNull(basic.formattedEdgeLabel()) // Must NOT guess Flat or Curved!
+        assertEquals("1216 × 2660 px", basic.resolution)
+        assertEquals("144 Hz", basic.refreshRate)
+        assertEquals("Scratch/drop-resistant glass", basic.protectionGlass)
+        assertEquals("Mediatek Dimensity 9600 Pro", basic.processor)
+        assertTrue(basic.ramStorage?.contains("12 GB") == true && basic.ramStorage?.contains("256 GB") == true)
+        assertEquals("50 MP (Wide) + 64 MP (Telephoto) + 50 MP (Ultra Wide)", basic.rearCamera)
+        assertEquals("50 MP (Wide)", basic.frontCamera)
+        assertTrue(basic.batteryCharging?.contains("6510 mAh") == true && basic.batteryCharging?.contains("90W") == true)
+        assertEquals("4G, 5G", basic.networkSupport)
+        assertEquals("192 g", basic.weight)
+        assertEquals("Eternal Black, Apex Orange", basic.colours)
+        assertEquals("November 26, 2026", basic.launchDate)
+        assertEquals("₹1,49,999", basic.indiaPrice)
+    }
 }

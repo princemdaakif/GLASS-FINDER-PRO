@@ -17,7 +17,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         NeMinuteCatalogEntity::class,
         CatalogSyncMetaEntity::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -239,6 +239,24 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                addColumnIfMissing(db, "device_specs", "resolution", "TEXT")
+                addColumnIfMissing(db, "device_specs", "refreshRate", "TEXT")
+                addColumnIfMissing(db, "device_specs", "protectionGlass", "TEXT")
+                addColumnIfMissing(db, "device_specs", "processor", "TEXT")
+                addColumnIfMissing(db, "device_specs", "ramStorage", "TEXT")
+                addColumnIfMissing(db, "device_specs", "rearCamera", "TEXT")
+                addColumnIfMissing(db, "device_specs", "frontCamera", "TEXT")
+                addColumnIfMissing(db, "device_specs", "batteryCharging", "TEXT")
+                addColumnIfMissing(db, "device_specs", "networkSupport", "TEXT")
+                addColumnIfMissing(db, "device_specs", "weight", "TEXT")
+                addColumnIfMissing(db, "device_specs", "colours", "TEXT")
+                addColumnIfMissing(db, "device_specs", "launchDate", "TEXT")
+                addColumnIfMissing(db, "device_specs", "indiaPrice", "TEXT")
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -254,7 +272,8 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_5_6,
                         MIGRATION_6_7,
                         MIGRATION_7_8,
-                        MIGRATION_8_9
+                        MIGRATION_8_9,
+                        MIGRATION_9_10
                     )
                     // Note: in Room 2.7.0, fallbackToDestructiveMigration(dropAllTables = true)
                     // covers BOTH upgrades and downgrades; calling fallbackToDestructiveMigrationOnDowngrade

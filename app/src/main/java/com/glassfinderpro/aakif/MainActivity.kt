@@ -351,12 +351,28 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Clean up any legacy pre-bundled offline rows once off Frame 1
+                // Clean up any legacy pre-bundled offline rows & refresh Latest Launches if >6h old (off Frame 1)
                 LaunchedEffect(Unit) {
                     delay(450L)
                     withContext(Dispatchers.IO) {
                         gsmArenaRepository.purgeLegacyOfflineSeedsOnce()
+                        if (NetworkMonitor.isValidatedInternetAvailable(applicationContext)) {
+                            LatestLaunchesRepository.getInstance(applicationContext).refreshIfStale(
+                                force = false,
+                                maxAgeMs = LatestLaunchesRepository.SIX_HOURS_MS
+                            )
+                        }
                     }
+                }
+
+                val latestLaunchesWarning by LatestLaunchesRepository
+                    .getInstance(applicationContext)
+                    .statusWarning
+                    .collectAsStateWithLifecycle()
+                LaunchedEffect(latestLaunchesWarning) {
+                    val warning = latestLaunchesWarning ?: return@LaunchedEffect
+                    snackbarHostState.showSnackbar(warning)
+                    LatestLaunchesRepository.getInstance(applicationContext).clearStatusWarning()
                 }
 
                 // Google Lens Scanner States

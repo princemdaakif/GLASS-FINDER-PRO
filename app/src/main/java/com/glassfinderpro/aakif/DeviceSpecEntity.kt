@@ -26,7 +26,21 @@ data class DeviceSpec(
     val widthMm: Float? = null,
     val imageUrl: String? = null,
     val gsmArenaUrl: String? = null,
-    val knownAs: List<String> = emptyList()
+    val knownAs: List<String> = emptyList(),
+    // Extended "More details" fields — strictly nullable; hide missing fields, never guess
+    val resolution: String? = null,
+    val refreshRate: String? = null,
+    val protectionGlass: String? = null,
+    val processor: String? = null,
+    val ramStorage: String? = null,
+    val rearCamera: String? = null,
+    val frontCamera: String? = null,
+    val batteryCharging: String? = null,
+    val networkSupport: String? = null,
+    val weight: String? = null,
+    val colours: String? = null,
+    val launchDate: String? = null,
+    val indiaPrice: String? = null
 ) {
     fun isTablet(): Boolean =
         deviceType.equals(DeviceSpecEntity.DEVICE_TYPE_TABLET, ignoreCase = true) ||
@@ -64,6 +78,24 @@ data class DeviceSpec(
         }
     }
 
+    fun formattedScreenSizeAndType(): String? {
+        val inches = displayInches?.takeIf { it > 4.0f }
+        val inchStr = inches?.let { String.format(Locale.US, "%.2f\"", it).replace(".00\"", "\"") }
+        val panel = displayPanel?.trim()?.takeIf { it.isNotBlank() }
+        return when {
+            inchStr != null && panel != null -> "$inchStr $panel"
+            inchStr != null -> inchStr
+            panel != null -> panel
+            else -> null
+        }
+    }
+
+    fun formattedEdgeLabel(): String? = when (isCurved) {
+        true -> "Curved"
+        false -> "Flat"
+        null -> null
+    }
+
     fun formattedDimensionsPill(): String? {
         val h = heightMm
         val w = widthMm
@@ -82,12 +114,29 @@ data class DeviceSpec(
         "bezel", "none" -> "Bezel"
         else -> null
     }
+
+    fun hasMoreDetails(): Boolean {
+        return isCurved != null ||
+            !resolution.isNullOrBlank() ||
+            !refreshRate.isNullOrBlank() ||
+            !protectionGlass.isNullOrBlank() ||
+            !processor.isNullOrBlank() ||
+            !ramStorage.isNullOrBlank() ||
+            !rearCamera.isNullOrBlank() ||
+            !frontCamera.isNullOrBlank() ||
+            !batteryCharging.isNullOrBlank() ||
+            !networkSupport.isNullOrBlank() ||
+            !weight.isNullOrBlank() ||
+            !colours.isNullOrBlank() ||
+            !launchDate.isNullOrBlank() ||
+            !indiaPrice.isNullOrBlank()
+    }
 }
 
 /**
  * Room-cached Device Specification entity supporting BOTH Phones and Tablets.
  * Keeps Room/AI compatibility columns (`heightMm`, `widthMm`, `displayInches`, `isCurved`, `cutoutType`)
- * alongside strictly nullable verified fields (`verified*`, `displayPanel`) so unverified
+ * alongside strictly nullable verified fields (`verified*`, `displayPanel`, extended specs) so unverified
  * attributes are never assumed or shown inaccurately on the Top Device Card.
  */
 @Immutable
@@ -126,7 +175,20 @@ data class DeviceSpecEntity(
     val displayPanel: String? = null,
     val verifiedCutoutType: String? = null,
     val verifiedHeightMm: Float? = null,
-    val verifiedWidthMm: Float? = null
+    val verifiedWidthMm: Float? = null,
+    val resolution: String? = null,
+    val refreshRate: String? = null,
+    val protectionGlass: String? = null,
+    val processor: String? = null,
+    val ramStorage: String? = null,
+    val rearCamera: String? = null,
+    val frontCamera: String? = null,
+    val batteryCharging: String? = null,
+    val networkSupport: String? = null,
+    val weight: String? = null,
+    val colours: String? = null,
+    val launchDate: String? = null,
+    val indiaPrice: String? = null
 ) {
     fun isTablet(): Boolean =
         deviceType.equals(DEVICE_TYPE_TABLET, ignoreCase = true) ||
@@ -196,7 +258,20 @@ data class DeviceSpecEntity(
             widthMm = safeWidth,
             imageUrl = safeImage,
             gsmArenaUrl = gsmArenaUrl.takeIf { it.isNotBlank() },
-            knownAs = knownAsList()
+            knownAs = knownAsList(),
+            resolution = resolution?.takeIf { it.isNotBlank() },
+            refreshRate = refreshRate?.takeIf { it.isNotBlank() },
+            protectionGlass = protectionGlass?.takeIf { it.isNotBlank() },
+            processor = processor?.takeIf { it.isNotBlank() },
+            ramStorage = ramStorage?.takeIf { it.isNotBlank() },
+            rearCamera = rearCamera?.takeIf { it.isNotBlank() },
+            frontCamera = frontCamera?.takeIf { it.isNotBlank() },
+            batteryCharging = batteryCharging?.takeIf { it.isNotBlank() },
+            networkSupport = networkSupport?.takeIf { it.isNotBlank() },
+            weight = weight?.takeIf { it.isNotBlank() },
+            colours = colours?.takeIf { it.isNotBlank() },
+            launchDate = launchDate?.takeIf { it.isNotBlank() },
+            indiaPrice = indiaPrice?.takeIf { it.isNotBlank() }
         )
     }
 

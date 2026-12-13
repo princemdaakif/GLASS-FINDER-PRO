@@ -17,8 +17,8 @@ import java.util.concurrent.TimeUnit
 private const val LATEST_LAUNCHES_WORKER_TAG = "LatestLaunchesWorker"
 
 /**
- * Schedules a once-per-day WorkManager background refresh for "Latest launches" (top 5 newest
- * phones launched in India from MySmartPrice), plus a one-time initial fetch if no list is saved yet.
+ * Schedules a once-per-day WorkManager background refresh for "Latest launches" (top 10 newest
+ * launched phones from Beebom), plus a one-time initial fetch if no list is saved yet.
  */
 object LatestLaunchesScheduler {
     const val UNIQUE_DAILY_WORK_NAME = "glass_finder_latest_launches_daily"
@@ -96,7 +96,8 @@ class LatestLaunchesWorker(
         return when (repo.refreshIfStale(force = false, maxAgeMs = LatestLaunchesRepository.ONE_DAY_MS)) {
             is LatestLaunchesFetchResult.Success,
             is LatestLaunchesFetchResult.Blocked,
-            is LatestLaunchesFetchResult.MissingDates -> Result.success()
+            is LatestLaunchesFetchResult.MissingDates,
+            is LatestLaunchesFetchResult.StructureChanged -> Result.success()
             is LatestLaunchesFetchResult.Failed -> {
                 if (runAttemptCount < 3) Result.retry() else Result.success()
             }

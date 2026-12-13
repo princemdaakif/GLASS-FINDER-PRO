@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -60,7 +59,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -72,6 +74,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.SubcomposeAsyncImage
+import coil.request.CachePolicy
+import coil.request.ImageRequest
 import com.glassfinderpro.aakif.ui.NeoCard
 import com.glassfinderpro.aakif.ui.NeoChip
 import com.glassfinderpro.aakif.ui.NeoDashedChip
@@ -88,7 +93,7 @@ import com.glassfinderpro.aakif.ui.theme.performConfiguredHaptic
  * - Large 56dp input card with Clear + Voice Mic buttons (no inline Go button)
  * - Autocomplete suggestions list (unchanged)
  * - Full-width 52dp "Search" CTA button
- * - "Latest launches" (top 5 compact chips, hidden when empty)
+ * - "Latest launches" (top 10 phones in a compact 2-column grid with photo, name & date, hidden when empty)
  * - "Recent searches" (last 6 searches vertical list with Clear option, hidden when empty)
  *
  * Scrolls smoothly on small screens and respects system navigation bar + IME insets.
@@ -142,7 +147,8 @@ fun HomeLookupSearchScreen(
 
     val navBarBottomPadding = bottomSafePaddingOverride
         ?: WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val visibleLaunches = remember(latestLaunches) { latestLaunches.take(5) }
+    val visibleLaunches = remember(latestLaunches) { latestLaunches.take(10) }
+    val launchRows = remember(visibleLaunches) { visibleLaunches.chunked(2) }
     val visibleRecents = remember(recentSearches) { recentSearches.take(6) }
 
     val isActive = isFocused || query.isNotEmpty()
@@ -466,7 +472,7 @@ fun HomeLookupSearchScreen(
                 }
             }
 
-            // 2. Latest launches (top 5 models as compact chips; hidden if none saved)
+            // 2. Latest launches (top 10 models in a compact 2-column grid; hidden if none saved)
             if (visibleLaunches.isNotEmpty()) {
                 item(key = "home_latest_launches", contentType = "latest_launches") {
                     Column(
@@ -487,39 +493,36 @@ fun HomeLookupSearchScreen(
 
                         Spacer(modifier = Modifier.height(10.dp))
 
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("latest_launches_grid"),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            visibleLaunches.forEachIndexed { index, phone ->
-                                Surface(
-                                    onClick = {
-                                        focusManager.clearFocus()
-                                        performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
-                                        onLatestLaunchClick(phone.modelName)
-                                    },
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = colors.card,
-                                    border = BorderStroke(1.dp, colors.border),
-                                    modifier = Modifier
-                                        .heightIn(min = 36.dp)
-                                        .testTag("latest_launch_chip_$index")
+                            launchRows.forEachIndexed { rowIndex, rowPhones ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Box(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = phone.modelName,
-                                            style = NeoTextStyles.Body.copy(
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.Medium
-                                            ),
-                                            color = colors.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                    rowPhones.forEachIndexed { colIndex, phone ->
+                                        val globalIndex = rowIndex * 2 + colIndex
+                                        LatestLaunchGridCard(
+                                            index = globalIndex,
+                                            phone = phone,
+                                            onClick = {
+                                                focusManager.clearFocus()
+                                                performConfiguredHaptic(
+                                                    view,
+                                                    uiConfig.hapticStrength,
+                                                    isPrimaryAction = true
+                                                )
+                                                onLatestLaunchClick(phone.modelName)
+                                            },
+                                            modifier = Modifier.weight(1f)
                                         )
+                                    }
+                                    if (rowPhones.size == 1) {
+                                        Spacer(modifier = Modifier.weight(1f))
                                     }
                                 }
                             }
@@ -654,6 +657,134 @@ fun HomeLookupSearchScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun LatestLaunchGridCard(
+    index: Int,
+    phone: LatestLaunchPhone,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = NeoTheme.colors
+    val context = LocalContext.current
+    val imageUrl = phone.imageUrl.trim()
+    val imageRequest = remember(imageUrl, context) {
+        if (imageUrl.isNotBlank()) {
+            ImageRequest.Builder(context)
+                .data(imageUrl)
+                .addHeader("User-Agent", LatestLaunchesRepository.MOBILE_USER_AGENT)
+                .crossfade(200)
+                .memoryCachePolicy(CachePolicy.ENABLED)
+                .diskCachePolicy(CachePolicy.ENABLED)
+                .build()
+        } else {
+            null
+        }
+    }
+
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = colors.card,
+        border = BorderStroke(1.dp, colors.border),
+        modifier = modifier
+            .heightIn(min = 60.dp)
+            .testTag("latest_launch_chip_$index")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = if (imageRequest != null) Color.White else colors.secondaryCard,
+                border = BorderStroke(0.6.dp, colors.border.copy(alpha = 0.7f)),
+                modifier = Modifier
+                    .size(40.dp)
+                    .testTag("latest_launch_photo_$index")
+            ) {
+                if (imageRequest != null) {
+                    SubcomposeAsyncImage(
+                        model = imageRequest,
+                        contentDescription = phone.modelName,
+                        contentScale = ContentScale.Fit,
+                        loading = {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Smartphone,
+                                    contentDescription = null,
+                                    tint = colors.textSecondary.copy(alpha = 0.55f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        },
+                        error = {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Smartphone,
+                                    contentDescription = null,
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(2.dp)
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Smartphone,
+                            contentDescription = null,
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = phone.modelName,
+                    style = NeoTextStyles.Body.copy(
+                        fontSize = 12.sp,
+                        lineHeight = 15.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = colors.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = phone.launchDateDisplay,
+                    style = NeoTextStyles.MonoSmall.copy(
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

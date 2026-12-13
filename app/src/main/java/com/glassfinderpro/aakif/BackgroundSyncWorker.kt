@@ -102,11 +102,11 @@ class BackgroundSyncWorker(
             return Result.success()
         }
 
-        // 1b. Refresh Latest Launches if empty or older than 24 hours
+        // 1b. Refresh Latest Launches if empty or older than 6 hours
         try {
             LatestLaunchesRepository.getInstance(appCtx).refreshIfStale(
                 force = false,
-                maxAgeMs = LatestLaunchesRepository.ONE_DAY_MS
+                maxAgeMs = LatestLaunchesRepository.SIX_HOURS_MS
             )
         } catch (ce: CancellationException) {
             throw ce

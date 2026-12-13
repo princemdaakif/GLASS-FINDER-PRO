@@ -12,8 +12,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -46,12 +46,17 @@ class HomeLookupLayoutTest {
     val composeRule = createComposeRule()
 
     private val sampleLaunches = listOf(
-        LatestLaunchPhone("Tecno Spark 50s 5G", "7 Dec, 2026", 20794L),
-        LatestLaunchPhone("Lava Shark 5G", "7 Dec, 2026", 20794L),
-        LatestLaunchPhone("vivo X500 Pro", "3 Dec, 2026", 20790L),
-        LatestLaunchPhone("HMD Rise 4G", "2 Dec, 2026", 20789L),
-        LatestLaunchPhone("Motorola Edge 70 Neo", "1 Dec, 2026", 20788L),
-        LatestLaunchPhone("Extra 6th Should Hide", "30 Nov, 2026", 20787L)
+        LatestLaunchPhone("Lava Bold N4 Pro", "9 Dec, 2026", 20796L),
+        LatestLaunchPhone("Motorola Signature 27", "9 Dec, 2026", 20796L),
+        LatestLaunchPhone("Lava Bold N4 5G", "9 Dec, 2026", 20796L),
+        LatestLaunchPhone("HMD Rise", "3 Dec, 2026", 20790L),
+        LatestLaunchPhone("Vivo X500", "26 Nov, 2026", 20783L),
+        LatestLaunchPhone("Vivo X500 Pro", "26 Nov, 2026", 20783L),
+        LatestLaunchPhone("Vivo X500 Pro Max", "26 Nov, 2026", 20783L),
+        LatestLaunchPhone("Motorola Edge 70 Neo", "20 Nov, 2026", 20777L),
+        LatestLaunchPhone("Samsung Galaxy A08", "18 Nov, 2026", 20775L),
+        LatestLaunchPhone("Infinix GT 50 Pro 5G", "15 Nov, 2026", 20772L),
+        LatestLaunchPhone("Extra 11th Should Hide", "10 Nov, 2026", 20767L)
     )
 
     private val sampleRecents = listOf(
@@ -152,19 +157,33 @@ class HomeLookupLayoutTest {
         assertTrue("$label label should be above input", labelBounds.bottom <= inputBounds.top + eps)
         assertTrue("$label input should be above Search button", inputBounds.bottom <= searchBtnBounds.top + eps)
 
-        // 3. Latest launches: exactly 5 chips (6th excluded)
+        // 3. Latest launches: 2-column grid with top 10 phones (11th excluded)
         composeRule.onNodeWithTag("home_lookup_list")
             .performScrollToNode(hasTestTag("latest_launches_section"))
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Latest launches").assertIsDisplayed()
-        composeRule.onNodeWithTag("latest_launch_chip_0").assertIsDisplayed()
-        composeRule.onNodeWithTag("latest_launch_chip_4").assertIsDisplayed()
-        composeRule.onNodeWithTag("latest_launch_chip_5").assertDoesNotExist()
+        composeRule.onNodeWithTag("latest_launches_grid").assertIsDisplayed()
+        composeRule.onNodeWithTag("latest_launch_chip_0")
+            .assertIsDisplayed()
+            .assertTextContains("Lava Bold N4 Pro")
+            .assertTextContains("9 Dec, 2026")
+        composeRule.onNodeWithTag("latest_launch_photo_0", useUnmergedTree = true).assertIsDisplayed()
+        val card0 = composeRule.onNodeWithTag("latest_launch_chip_0").getUnclippedBoundsInRoot()
+        val card1 = composeRule.onNodeWithTag("latest_launch_chip_1").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue("$label card 0 and 1 should sit side-by-side in 2 columns", card0.right <= card1.left + eps)
+
+        composeRule.onNodeWithTag("home_lookup_list")
+            .performScrollToNode(hasTestTag("latest_launch_chip_9"))
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("latest_launch_chip_9").assertIsDisplayed()
+        composeRule.onNodeWithTag("latest_launch_chip_10").assertDoesNotExist()
 
         // 4. Recent searches: last 6 rows (7th/8th excluded), scrollable fully above nav bar
         composeRule.onNodeWithTag("home_lookup_list")
             .performScrollToNode(hasTestTag("recent_searches_section"))
         composeRule.onNodeWithTag("home_lookup_list").performTouchInput { swipeUp() }
+        composeRule.onNodeWithTag("home_lookup_list")
+            .performScrollToNode(hasTestTag("recent_search_row_5"))
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Recent searches").assertIsDisplayed()
         composeRule.onNodeWithTag("clear_recent_searches_button").assertIsDisplayed()
@@ -193,10 +212,10 @@ class HomeLookupLayoutTest {
         assertEquals("Samsung A54", searchedQuery)
 
         composeRule.onNodeWithTag("home_lookup_list")
-            .performScrollToNode(hasTestTag("latest_launches_section"))
+            .performScrollToNode(hasTestTag("latest_launch_chip_0"))
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("latest_launch_chip_0").performClick()
-        assertEquals("Tecno Spark 50s 5G", tappedLatest)
+        assertEquals("Lava Bold N4 Pro", tappedLatest)
     }
 
     @Test
