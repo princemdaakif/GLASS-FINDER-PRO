@@ -40,7 +40,7 @@ enum class SettingsPage {
     HOME,
     APPEARANCE,
     COPY_AND_SHARE,
-    SCANNER_AND_VOICE,
+    VOICE_SEARCH,
     PERFORMANCE_AND_DATA,
     PRIVACY_AND_SECURITY,
     BACKUP,
@@ -163,8 +163,8 @@ fun SettingsScreen(
                     )
                 }
 
-                SettingsPage.SCANNER_AND_VOICE -> {
-                    ScannerAndVoiceSettingsPage(
+                SettingsPage.VOICE_SEARCH -> {
+                    VoiceSearchSettingsPage(
                         themePreferences = themePreferences,
                         showSnackbar = showSnackbar,
                         onBackClick = { currentPage = SettingsPage.HOME }
@@ -267,13 +267,13 @@ private fun SettingsHomePage(
         )
 
         SettingsHomeCard(
-            title = "Scanner and Voice",
-            subtitle = if (voiceSearchEnabled) "IMEI camera, torch, history & voice on" else "IMEI camera, torch & scan history",
-            icon = Icons.Default.CameraAlt,
+            title = "Voice Search",
+            subtitle = if (voiceSearchEnabled) "Microphone voice input in search bar is on" else "Microphone voice input in search bar is off",
+            icon = Icons.Default.Mic,
             iconBgColor = AccentTeal,
             iconTintColor = contrastOnAccent(AccentTeal),
-            testTag = "settings_card_scanner_voice",
-            onClick = { onOpenPage(SettingsPage.SCANNER_AND_VOICE) }
+            testTag = "settings_card_voice_search",
+            onClick = { onOpenPage(SettingsPage.VOICE_SEARCH) }
         )
 
         SettingsHomeCard(

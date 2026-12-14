@@ -120,7 +120,15 @@ fun HomeLookupSearchScreen(
     onDismissDidYouMean: () -> Unit = {},
     onPasteClipboardClick: (() -> Unit)? = null,
     latestLaunches: List<LatestLaunchPhone> = emptyList(),
+    isLatestLaunchesLoading: Boolean = false,
     onLatestLaunchClick: (String) -> Unit = {},
+    onViewAllLatestLaunches: () -> Unit = {},
+    bestDeals: List<BestDealPhone> = emptyList(),
+    bestDealsFetchedAtMs: Long = 0L,
+    isBestDealsLoading: Boolean = false,
+    onBestDealSearchClick: (String) -> Unit = {},
+    onBestDealOpenLink: (BestDealPhone) -> Unit = {},
+    onViewAllBestDeals: () -> Unit = {},
     recentSearches: List<RecentSearch> = emptyList(),
     onRecentSearchClick: (String) -> Unit = {},
     onDeleteRecentSearch: (String) -> Unit = {},
@@ -147,8 +155,10 @@ fun HomeLookupSearchScreen(
 
     val navBarBottomPadding = bottomSafePaddingOverride
         ?: WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val visibleLaunches = remember(latestLaunches) { latestLaunches.take(10) }
-    val launchRows = remember(visibleLaunches) { visibleLaunches.chunked(2) }
+    val visibleLaunches = remember(latestLaunches) { latestLaunches.take(LatestLaunchesRepository.MAX_LATEST_LAUNCHES) }
+    val visibleDeals = remember(bestDeals) { bestDeals.take(BestDealsRepository.MAX_BEST_DEALS) }
+    val showLatestBox = visibleLaunches.isNotEmpty() || isLatestLaunchesLoading
+    val showDealsBox = visibleDeals.isNotEmpty() || isBestDealsLoading
     val visibleRecents = remember(recentSearches) { recentSearches.take(6) }
 
     val isActive = isFocused || query.isNotEmpty()
@@ -472,62 +482,46 @@ fun HomeLookupSearchScreen(
                 }
             }
 
-            // 2. Latest launches (top 10 models in a compact 2-column grid; hidden if none saved)
-            if (visibleLaunches.isNotEmpty()) {
+            // 2. Latest launches box (4 items in 2-col grid + "View all" + fixed skeleton)
+            if (showLatestBox) {
                 item(key = "home_latest_launches", contentType = "latest_launches") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 22.dp)
-                            .testTag("latest_launches_section")
-                    ) {
-                        Text(
-                            text = "Latest launches",
-                            style = NeoTextStyles.MonoSmall.copy(
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 0.4.sp
-                            ),
-                            color = colors.textSecondary
-                        )
+                    LatestLaunchesHomeBox(
+                        launches = visibleLaunches,
+                        isLoading = isLatestLaunchesLoading,
+                        onPhoneClick = { modelName ->
+                            focusManager.clearFocus()
+                            onLatestLaunchClick(modelName)
+                        },
+                        onViewAllClick = {
+                            focusManager.clearFocus()
+                            onViewAllLatestLaunches()
+                        },
+                        modifier = Modifier.padding(top = 20.dp)
+                    )
+                }
+            }
 
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("latest_launches_grid"),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            launchRows.forEachIndexed { rowIndex, rowPhones ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    rowPhones.forEachIndexed { colIndex, phone ->
-                                        val globalIndex = rowIndex * 2 + colIndex
-                                        LatestLaunchGridCard(
-                                            index = globalIndex,
-                                            phone = phone,
-                                            onClick = {
-                                                focusManager.clearFocus()
-                                                performConfiguredHaptic(
-                                                    view,
-                                                    uiConfig.hapticStrength,
-                                                    isPrimaryAction = true
-                                                )
-                                                onLatestLaunchClick(phone.modelName)
-                                            },
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    }
-                                    if (rowPhones.size == 1) {
-                                        Spacer(modifier = Modifier.weight(1f))
-                                    }
-                                }
-                            }
-                        }
-                    }
+            // 3. Best deals box (4 items sorted by discount + "View all" + "Prices as of" + 16dp gap)
+            if (showDealsBox) {
+                item(key = "home_best_deals", contentType = "best_deals") {
+                    BestDealsHomeBox(
+                        deals = visibleDeals,
+                        fetchedAtMs = bestDealsFetchedAtMs,
+                        isLoading = isBestDealsLoading,
+                        onDealSearchClick = { modelName ->
+                            focusManager.clearFocus()
+                            onBestDealSearchClick(modelName)
+                        },
+                        onDealViewLinkClick = { deal ->
+                            focusManager.clearFocus()
+                            onBestDealOpenLink(deal)
+                        },
+                        onViewAllClick = {
+                            focusManager.clearFocus()
+                            onViewAllBestDeals()
+                        },
+                        modifier = Modifier.padding(top = if (showLatestBox) 16.dp else 20.dp)
+                    )
                 }
             }
 
@@ -657,134 +651,6 @@ fun HomeLookupSearchScreen(
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun LatestLaunchGridCard(
-    index: Int,
-    phone: LatestLaunchPhone,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val colors = NeoTheme.colors
-    val context = LocalContext.current
-    val imageUrl = phone.imageUrl.trim()
-    val imageRequest = remember(imageUrl, context) {
-        if (imageUrl.isNotBlank()) {
-            ImageRequest.Builder(context)
-                .data(imageUrl)
-                .addHeader("User-Agent", LatestLaunchesRepository.MOBILE_USER_AGENT)
-                .crossfade(200)
-                .memoryCachePolicy(CachePolicy.ENABLED)
-                .diskCachePolicy(CachePolicy.ENABLED)
-                .build()
-        } else {
-            null
-        }
-    }
-
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = colors.card,
-        border = BorderStroke(1.dp, colors.border),
-        modifier = modifier
-            .heightIn(min = 60.dp)
-            .testTag("latest_launch_chip_$index")
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = if (imageRequest != null) Color.White else colors.secondaryCard,
-                border = BorderStroke(0.6.dp, colors.border.copy(alpha = 0.7f)),
-                modifier = Modifier
-                    .size(40.dp)
-                    .testTag("latest_launch_photo_$index")
-            ) {
-                if (imageRequest != null) {
-                    SubcomposeAsyncImage(
-                        model = imageRequest,
-                        contentDescription = phone.modelName,
-                        contentScale = ContentScale.Fit,
-                        loading = {
-                            Box(
-                                modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Smartphone,
-                                    contentDescription = null,
-                                    tint = colors.textSecondary.copy(alpha = 0.55f),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        },
-                        error = {
-                            Box(
-                                modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Smartphone,
-                                    contentDescription = null,
-                                    tint = colors.textSecondary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(2.dp)
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Smartphone,
-                            contentDescription = null,
-                            tint = colors.textSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = phone.modelName,
-                    style = NeoTextStyles.Body.copy(
-                        fontSize = 12.sp,
-                        lineHeight = 15.sp,
-                        fontWeight = FontWeight.SemiBold
-                    ),
-                    color = colors.textPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = phone.launchDateDisplay,
-                    style = NeoTextStyles.MonoSmall.copy(
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Medium
-                    ),
-                    color = colors.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
         }
     }

@@ -117,11 +117,22 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
     private val gsmArenaRepository by lazy { GsmArenaRepository.getInstance(appContext) }
     private val gsmArenaModelCardRepository by lazy { GsmArenaModelCardRepository.getInstance(appContext) }
     private val latestLaunchesRepository by lazy { LatestLaunchesRepository.getInstance(appContext) }
+    private val bestDealsRepository by lazy { BestDealsRepository.getInstance(appContext) }
     private val searchDao by lazy { AppDatabase.getDatabase(appContext).searchDao() }
 
-    /** Saved top 5 newest phones launched in India (loaded instantaneously from device storage). */
+    /** Saved newest phones launched in India (loaded instantaneously from device storage). */
     val latestLaunchesSnapshot: StateFlow<LatestLaunchesSnapshot>
         get() = latestLaunchesRepository.snapshot
+
+    val isLatestLaunchesRefreshing: StateFlow<Boolean>
+        get() = latestLaunchesRepository.isRefreshing
+
+    /** Saved best mobile deals sorted by discount % (loaded instantaneously from device storage). */
+    val bestDealsSnapshot: StateFlow<BestDealsSnapshot>
+        get() = bestDealsRepository.snapshot
+
+    val isBestDealsRefreshing: StateFlow<Boolean>
+        get() = bestDealsRepository.isRefreshing
 
     /** Combined in-memory model catalog for Voice Search hypothesis resolution. */
     val indexedModels = CopyOnWriteArraySet<String>()
@@ -241,6 +252,18 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         viewModelScope.launch(Dispatchers.IO + safeHandler) {
             if (catalogIndexRepository.getCurrentIndex().isEmpty) {
                 catalogIndexRepository.downloadInitialCatalogsIfEmpty()
+            }
+            launch(safeHandler) {
+                latestLaunchesRepository.refreshIfStale(
+                    force = false,
+                    maxAgeMs = LatestLaunchesRepository.SIX_HOURS_MS
+                )
+            }
+            launch(safeHandler) {
+                bestDealsRepository.refreshIfStale(
+                    force = false,
+                    maxAgeMs = BestDealsRepository.SIX_HOURS_MS
+                )
             }
         }
         val state = _uiState.value

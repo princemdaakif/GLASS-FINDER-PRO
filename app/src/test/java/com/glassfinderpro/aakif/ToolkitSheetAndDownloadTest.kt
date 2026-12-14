@@ -121,10 +121,14 @@ class ToolkitSheetAndDownloadTest {
         composeRule.onNodeWithText("READY").assertDoesNotExist()
         composeRule.onNodeWithTag("tools_sheet_footer").assertDoesNotExist()
 
-        // Clean categories: Scan, Photo, App
-        composeRule.onNodeWithText("Scan").assertIsDisplayed()
+        // Duplicate Scan category & scanner tools removed from Toolkit; Photo and App remain
+        composeRule.onNodeWithText("Scan").assertDoesNotExist()
+        composeRule.onNodeWithText("Smart Scanner").assertDoesNotExist()
+        composeRule.onNodeWithText("Model Code OCR").assertDoesNotExist()
+        composeRule.onNodeWithTag("tool_item_scan_model_name").assertDoesNotExist()
+        composeRule.onNodeWithTag("tool_item_model_code_ocr").assertDoesNotExist()
+
         composeRule.onNodeWithText("Photo").assertIsDisplayed()
-        composeRule.onNodeWithTag("tool_item_scan_model_name").assertIsDisplayed()
         composeRule.onNodeWithTag("tool_item_ai_photo_extender").assertIsDisplayed()
         composeRule.onNodeWithTag("tool_download_button_ai_photo_extender").assertIsDisplayed()
         composeRule.onNodeWithTag("tool_download_button_ai_magic_eraser").assertIsDisplayed()
@@ -155,7 +159,7 @@ class ToolkitSheetAndDownloadTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithText("Toolkit").assertIsDisplayed()
-        composeRule.onNodeWithText("Scan").assertIsDisplayed()
+        composeRule.onNodeWithText("Scan").assertDoesNotExist()
         composeRule.onNodeWithText("Photo").assertIsDisplayed()
         composeRule.onNodeWithText("App").assertIsDisplayed()
         composeRule.onNodeWithTag("tool_item_settings").assertIsDisplayed()

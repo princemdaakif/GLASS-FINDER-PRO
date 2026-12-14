@@ -304,8 +304,9 @@ class LatestLaunchesTest {
     }
 
     @Test
-    fun homeUi_hidesSectionWhenEmpty_andDisplaysTop10In2ColumnGridWithPhotosAndDates() {
+    fun homeUi_showsSkeletonWhileLoading_4ItemsOnHome_and10ItemsInViewAll() {
         var clicked: String? = null
+        var showViewAll by mutableStateOf(false)
         val saved11 = (1..11).map { idx ->
             LatestLaunchPhone(
                 modelName = "Test Phone $idx",
@@ -315,17 +316,28 @@ class LatestLaunchesTest {
             )
         }
 
-        var launchesState by androidx.compose.runtime.mutableStateOf<List<LatestLaunchPhone>>(emptyList())
+        var launchesState by mutableStateOf<List<LatestLaunchPhone>>(emptyList())
+        var isLoadingState by mutableStateOf(false)
         composeRule.setContent {
             MyApplicationTheme {
                 Box(modifier = Modifier.size(360.dp, 800.dp)) {
-                    HomeLookupSearchScreen(
-                        query = "",
-                        onQueryChange = {},
-                        onSearch = {},
-                        latestLaunches = launchesState,
-                        onLatestLaunchClick = { clicked = it }
-                    )
+                    if (showViewAll) {
+                        LatestLaunchesViewAllScreen(
+                            launches = launchesState,
+                            onPhoneClick = { clicked = it },
+                            onBackClick = { showViewAll = false }
+                        )
+                    } else {
+                        HomeLookupSearchScreen(
+                            query = "",
+                            onQueryChange = {},
+                            onSearch = {},
+                            latestLaunches = launchesState,
+                            isLatestLaunchesLoading = isLoadingState,
+                            onLatestLaunchClick = { clicked = it },
+                            onViewAllLatestLaunches = { showViewAll = true }
+                        )
+                    }
                 }
             }
         }
@@ -333,26 +345,46 @@ class LatestLaunchesTest {
         composeRule.onNodeWithText("Popular searches").assertDoesNotExist()
         composeRule.onNodeWithTag("latest_launches_section").assertDoesNotExist()
 
+        // While loading and empty -> fixed-size skeleton grid is shown
+        isLoadingState = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("latest_launches_skeleton_grid").assertIsDisplayed()
+        composeRule.onNodeWithTag("latest_launches_skeleton_0").assertIsDisplayed()
+        composeRule.onNodeWithTag("latest_launches_skeleton_3").assertIsDisplayed()
+
+        // Loaded -> 200ms crossfade into 4 items on Home
         launchesState = saved11
+        isLoadingState = false
         composeRule.waitForIdle()
 
         composeRule.onNodeWithText("Latest launches").assertIsDisplayed()
+        composeRule.onNodeWithTag("latest_launches_view_all").assertIsDisplayed()
         composeRule.onNodeWithTag("latest_launches_grid").assertIsDisplayed()
         composeRule.onNodeWithTag("latest_launch_chip_0")
             .assertIsDisplayed()
             .assertTextContains("Test Phone 1")
             .assertTextContains("11 Dec, 2026")
         composeRule.onNodeWithTag("latest_launch_photo_0", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("latest_launch_chip_3").assertIsDisplayed()
+        composeRule.onNodeWithTag("latest_launch_chip_4").assertDoesNotExist()
 
-        composeRule.onNodeWithTag("home_lookup_list")
-            .performScrollToNode(hasTestTag("latest_launch_chip_9"))
-        composeRule.onNodeWithTag("latest_launch_chip_9").assertIsDisplayed()
-        composeRule.onNodeWithTag("latest_launch_chip_10").assertDoesNotExist()
+        // Open View all -> full screen shows top 10 (11th hidden)
+        composeRule.onNodeWithTag("latest_launches_view_all").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("latest_launches_view_all_screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("latest_launches_view_all_list")
+            .performScrollToNode(hasTestTag("view_all_latest_launch_chip_9"))
+        composeRule.onNodeWithTag("view_all_latest_launch_chip_9").assertIsDisplayed()
+        composeRule.onNodeWithTag("view_all_latest_launch_chip_10").assertDoesNotExist()
 
-        composeRule.onNodeWithTag("home_lookup_list")
-            .performScrollToNode(hasTestTag("latest_launch_chip_0"))
-        composeRule.onNodeWithTag("latest_launch_chip_0").performClick()
+        composeRule.onNodeWithTag("latest_launches_view_all_list")
+            .performScrollToNode(hasTestTag("view_all_latest_launch_chip_0"))
+        composeRule.onNodeWithTag("view_all_latest_launch_chip_0").performClick()
         assertEquals("Test Phone 1", clicked)
+
+        composeRule.onNodeWithTag("latest_launches_view_all_back").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("home_lookup_screen").assertIsDisplayed()
     }
 
     @Test

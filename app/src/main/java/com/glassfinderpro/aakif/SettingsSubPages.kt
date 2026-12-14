@@ -426,31 +426,22 @@ fun CopyAndShareSettingsPage(
 }
 
 // =========================================================================
-// 3. SCANNER AND VOICE PAGE
+// 3. VOICE SEARCH PAGE (Duplicate scanner/IMEI settings removed)
 // =========================================================================
 @Composable
-fun ScannerAndVoiceSettingsPage(
+fun VoiceSearchSettingsPage(
     themePreferences: ThemePreferences,
     showSnackbar: (String) -> Unit,
     onBackClick: () -> Unit
 ) {
     val coroutineScope = rememberCoroutineScope()
-    val colors = NeoTheme.colors
-
     val voiceSearchEnabled by themePreferences.voiceSearchEnabled.collectAsState(initial = true)
-    val autoSearchAfterScan by themePreferences.autoSearchAfterScan.collectAsState(initial = false)
-    val scannerFlashlight by themePreferences.scannerFlashlight.collectAsState(initial = false)
-    val scannerFeedback by themePreferences.scannerFeedback.collectAsState(initial = true)
-    val saveScanHistory by themePreferences.saveScanHistory.collectAsState(initial = true)
-    val scanHistoryList by themePreferences.scanHistory.collectAsState(initial = emptyList())
-
-    var showClearScanHistoryDialog by remember { mutableStateOf(false) }
 
     SettingsPageScaffold(
-        title = "Scanner and Voice",
-        subtitle = "IMEI Camera & Voice Input",
+        title = "Voice Search",
+        subtitle = "Microphone Voice Input",
         onBackClick = onBackClick,
-        backButtonTestTag = "scanner_voice_back_button"
+        backButtonTestTag = "voice_search_back_button"
     ) {
         SettingsSectionCard(
             title = "VOICE SEARCH",
@@ -468,118 +459,6 @@ fun ScannerAndVoiceSettingsPage(
                     }
                 }
             )
-        }
-
-        SettingsSectionCard(
-            title = "IMEI SCANNER",
-            icon = Icons.Default.CameraAlt
-        ) {
-            ModernSwitchRow(
-                title = "Auto-Search After Scan",
-                subtitle = "Immediately search compatibility without popup",
-                icon = Icons.Default.Bolt,
-                checked = autoSearchAfterScan,
-                onCheckedChange = { enabled ->
-                    coroutineScope.launch {
-                        themePreferences.setAutoSearchAfterScan(enabled)
-                        showSnackbar(if (enabled) "Auto-search enabled" else "Confirmation popup will appear after scan")
-                    }
-                }
-            )
-
-            NeoDivider()
-
-            ModernSwitchRow(
-                title = "Flashlight On By Default",
-                subtitle = "Turn on torch automatically when camera opens",
-                icon = Icons.Default.FlashOn,
-                checked = scannerFlashlight,
-                onCheckedChange = { enabled ->
-                    coroutineScope.launch {
-                        themePreferences.setScannerFlashlight(enabled)
-                    }
-                }
-            )
-
-            NeoDivider()
-
-            ModernSwitchRow(
-                title = "Beep / Vibrate on Scan",
-                subtitle = "Give tactile vibration on valid 15-digit IMEI scan",
-                icon = Icons.Default.NotificationsActive,
-                checked = scannerFeedback,
-                onCheckedChange = { enabled ->
-                    coroutineScope.launch {
-                        themePreferences.setScannerFeedback(enabled)
-                    }
-                }
-            )
-
-            NeoDivider()
-
-            ModernSwitchRow(
-                title = "Save Scan History",
-                subtitle = "Keep a local log of scanned IMEIs (${scanHistoryList.size} saved)",
-                icon = Icons.Default.History,
-                checked = saveScanHistory,
-                onCheckedChange = { enabled ->
-                    coroutineScope.launch {
-                        themePreferences.setSaveScanHistory(enabled)
-                    }
-                }
-            )
-
-            if (scanHistoryList.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(10.dp))
-                NeoSecondaryButton(
-                    text = "Clear Scan History (${scanHistoryList.size})",
-                    leadingIcon = Icons.Default.DeleteOutline,
-                    onClick = { showClearScanHistoryDialog = true },
-                    backgroundColor = colors.error,
-                    textColor = NeoInkDark,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        }
-    }
-
-    if (showClearScanHistoryDialog) {
-        NeoDialogContainer(
-            onDismissRequest = { showClearScanHistoryDialog = false },
-            title = "Clear Scan History?",
-            badgeText = "DELETE LOGS",
-            icon = Icons.Default.DeleteOutline
-        ) {
-            Text(
-                text = "This will permanently delete all saved IMEI scan records from local storage.",
-                style = NeoTextStyles.Body,
-                color = colors.textSecondary
-            )
-            Spacer(modifier = Modifier.height(18.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                NeoSecondaryButton(
-                    text = "Cancel",
-                    onClick = { showClearScanHistoryDialog = false },
-                    backgroundColor = colors.secondaryCard,
-                    modifier = Modifier.weight(1f)
-                )
-                NeoPrimaryButton(
-                    text = "Clear",
-                    backgroundColor = colors.error,
-                    textColor = NeoInkDark,
-                    onClick = {
-                        coroutineScope.launch {
-                            themePreferences.clearScanHistory()
-                            showSnackbar("Scan history cleared ✓")
-                        }
-                        showClearScanHistoryDialog = false
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-            }
         }
     }
 }

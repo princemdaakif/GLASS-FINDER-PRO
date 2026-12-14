@@ -266,6 +266,7 @@ class MainActivity : ComponentActivity() {
                 val snackbarHostState = remember { SnackbarHostState() }
                 var showSettings by remember { mutableStateOf(false) }
                 var settingsInitialPage by remember { mutableStateOf(SettingsPage.HOME) }
+                var activeFeedViewAll by remember { mutableStateOf<HomeFeedViewAll?>(null) }
                 var showToolsMenu by remember { mutableStateOf(false) }
                 var activeTool by remember { mutableStateOf<AppToolId?>(null) }
                 var searchInputText by remember { mutableStateOf("") }
@@ -351,16 +352,24 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Clean up any legacy pre-bundled offline rows & refresh Latest Launches if >6h old (off Frame 1)
+                // Clean up any legacy pre-bundled offline rows & refresh Latest Launches + Best Deals if >6h old (off Frame 1)
                 LaunchedEffect(Unit) {
                     delay(450L)
                     withContext(Dispatchers.IO) {
                         gsmArenaRepository.purgeLegacyOfflineSeedsOnce()
                         if (NetworkMonitor.isValidatedInternetAvailable(applicationContext)) {
-                            LatestLaunchesRepository.getInstance(applicationContext).refreshIfStale(
-                                force = false,
-                                maxAgeMs = LatestLaunchesRepository.SIX_HOURS_MS
-                            )
+                            launch {
+                                LatestLaunchesRepository.getInstance(applicationContext).refreshIfStale(
+                                    force = false,
+                                    maxAgeMs = LatestLaunchesRepository.SIX_HOURS_MS
+                                )
+                            }
+                            launch {
+                                BestDealsRepository.getInstance(applicationContext).refreshIfStale(
+                                    force = false,
+                                    maxAgeMs = BestDealsRepository.SIX_HOURS_MS
+                                )
+                            }
                         }
                     }
                 }
@@ -373,6 +382,16 @@ class MainActivity : ComponentActivity() {
                     val warning = latestLaunchesWarning ?: return@LaunchedEffect
                     snackbarHostState.showSnackbar(warning)
                     LatestLaunchesRepository.getInstance(applicationContext).clearStatusWarning()
+                }
+
+                val bestDealsWarning by BestDealsRepository
+                    .getInstance(applicationContext)
+                    .statusWarning
+                    .collectAsStateWithLifecycle()
+                LaunchedEffect(bestDealsWarning) {
+                    val warning = bestDealsWarning ?: return@LaunchedEffect
+                    snackbarHostState.showSnackbar(warning)
+                    BestDealsRepository.getInstance(applicationContext).clearStatusWarning()
                 }
 
                 // Google Lens Scanner States
@@ -389,6 +408,9 @@ class MainActivity : ComponentActivity() {
                 var phonecheckResult by remember { mutableStateOf<PhonecheckResult?>(null) }
 
                 val latestLaunchesSnapshot by unifiedSearchViewModel.latestLaunchesSnapshot.collectAsStateWithLifecycle()
+                val isLatestLaunchesRefreshing by unifiedSearchViewModel.isLatestLaunchesRefreshing.collectAsStateWithLifecycle()
+                val bestDealsSnapshot by unifiedSearchViewModel.bestDealsSnapshot.collectAsStateWithLifecycle()
+                val isBestDealsRefreshing by unifiedSearchViewModel.isBestDealsRefreshing.collectAsStateWithLifecycle()
 
                 fun executeUnifiedSearch(
                     query: String,
@@ -396,6 +418,7 @@ class MainActivity : ComponentActivity() {
                     fromLatestLaunches: Boolean = false
                 ) {
                     val q = query.trim()
+                    activeFeedViewAll = null
                     unifiedSearchViewModel.dismissAutocomplete()
                     focusManager.clearFocus()
                     keyboardController?.hide()
@@ -670,7 +693,7 @@ class MainActivity : ComponentActivity() {
                                         OfflineBanner(visible = !isOnline)
                                     }
 
-                                    if (!showSettings && activeTool == null) {
+                                    if (!showSettings && activeTool == null && activeFeedViewAll == null) {
                                         OptInTopBar(
                                             applyStatusBarPadding = !showOfflineBanner,
                                             onToolsClick = {
@@ -678,6 +701,7 @@ class MainActivity : ComponentActivity() {
                                                 showToolsMenu = true
                                             },
                                             onTitleClick = {
+                                                activeFeedViewAll = null
                                                 searchInputText = ""
                                                 didYouMeanSuggestions = emptyList()
                                                 unifiedSearchViewModel.resetAll()
@@ -749,7 +773,7 @@ class MainActivity : ComponentActivity() {
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .then(
-                                            if (activeTool == null && !showSettings) {
+                                            if (activeTool == null && !showSettings && activeFeedViewAll == null) {
                                                 Modifier
                                                     .padding(top = innerPadding.calculateTopPadding())
                                                     .imePadding()
@@ -763,36 +787,6 @@ class MainActivity : ComponentActivity() {
                                 val currentTool = activeTool
                                 if (currentTool != null) {
                                     when (currentTool) {
-                                        AppToolId.MODEL_CODE_OCR -> {
-                                            ModelCodeScannerScreen(
-                                                defaultFlashlight = scannerFlashlight,
-                                                hapticFeedbackEnabled = scannerFeedback,
-                                                recentScans = recentScans,
-                                                onSaveScanRecord = { rec ->
-                                                    scope.launch { themePreferences.addScanHistoryRecord(rec) }
-                                                },
-                                                onLaunchGoogleLens = {
-                                                    activeTool = null
-                                                    val hasCam = ContextCompat.checkSelfPermission(
-                                                        context,
-                                                        Manifest.permission.CAMERA
-                                                    ) == PackageManager.PERMISSION_GRANTED
-                                                    if (hasCam) {
-                                                        launchCameraForLens()
-                                                    } else {
-                                                        lensCameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                                                    }
-                                                },
-                                                onSearchModel = { resolvedModel ->
-                                                    activeTool = null
-                                                    executeUnifiedSearch(resolvedModel)
-                                                },
-                                                showSnackbar = { msg ->
-                                                    scope.launch { snackbarHostState.showSnackbar(msg) }
-                                                },
-                                                onBackClick = { activeTool = null }
-                                            )
-                                        }
                                         AppToolId.AI_PHOTO_EXTENDER -> {
                                             AiPhotoExtenderScreen(
                                                 showSnackbar = { msg ->
@@ -846,6 +840,30 @@ class MainActivity : ComponentActivity() {
                                             showSettings = false
                                             settingsInitialPage = SettingsPage.HOME
                                         }
+                                    )
+                                } else if (!unifiedUiState.showResultsLayout && activeFeedViewAll == HomeFeedViewAll.LATEST_LAUNCHES) {
+                                    LatestLaunchesViewAllScreen(
+                                        launches = latestLaunchesSnapshot.phones,
+                                        onPhoneClick = { modelName ->
+                                            activeFeedViewAll = null
+                                            executeUnifiedSearch(modelName, fromLatestLaunches = true)
+                                        },
+                                        onBackClick = { activeFeedViewAll = null }
+                                    )
+                                } else if (!unifiedUiState.showResultsLayout && activeFeedViewAll == HomeFeedViewAll.BEST_DEALS) {
+                                    BestDealsViewAllScreen(
+                                        deals = bestDealsSnapshot.deals,
+                                        fetchedAtMs = bestDealsSnapshot.fetchedAtMs,
+                                        onDealSearchClick = { modelName ->
+                                            activeFeedViewAll = null
+                                            executeUnifiedSearch(modelName)
+                                        },
+                                        onDealViewLinkClick = { deal ->
+                                            if (!openBeebomDealPage(context, deal.beebomDealUrl)) {
+                                                scope.launch { snackbarHostState.showSnackbar("Could not open browser") }
+                                            }
+                                        },
+                                        onBackClick = { activeFeedViewAll = null }
                                     )
                                 } else if (!unifiedUiState.showResultsLayout) {
                                     HomeLookupSearchScreen(
@@ -913,8 +931,26 @@ class MainActivity : ComponentActivity() {
                                             }
                                         },
                                         latestLaunches = latestLaunchesSnapshot.phones,
+                                        isLatestLaunchesLoading = isLatestLaunchesRefreshing,
                                         onLatestLaunchClick = { modelName ->
                                             executeUnifiedSearch(modelName, fromLatestLaunches = true)
+                                        },
+                                        onViewAllLatestLaunches = {
+                                            activeFeedViewAll = HomeFeedViewAll.LATEST_LAUNCHES
+                                        },
+                                        bestDeals = bestDealsSnapshot.deals,
+                                        bestDealsFetchedAtMs = bestDealsSnapshot.fetchedAtMs,
+                                        isBestDealsLoading = isBestDealsRefreshing,
+                                        onBestDealSearchClick = { modelName ->
+                                            executeUnifiedSearch(modelName)
+                                        },
+                                        onBestDealOpenLink = { deal ->
+                                            if (!openBeebomDealPage(context, deal.beebomDealUrl)) {
+                                                scope.launch { snackbarHostState.showSnackbar("Could not open browser") }
+                                            }
+                                        },
+                                        onViewAllBestDeals = {
+                                            activeFeedViewAll = HomeFeedViewAll.BEST_DEALS
                                         },
                                         recentSearches = recentSearches,
                                         onRecentSearchClick = { query ->
@@ -1154,21 +1190,12 @@ class MainActivity : ComponentActivity() {
                                     showToolsMenu = false
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     when (action) {
-                                        ToolAction.OpenScanner -> {
-                                            smartScannerInitialMode = SmartScannerMode.AUTO
-                                            showSmartScanner = true
-                                        }
                                         ToolAction.OpenSettings -> {
                                             settingsInitialPage = SettingsPage.HOME
                                             showSettings = true
                                         }
                                         is ToolAction.OpenToolScreen -> {
-                                            if (action.toolId == AppToolId.MODEL_CODE_OCR) {
-                                                smartScannerInitialMode = SmartScannerMode.MODEL_CODE
-                                                showSmartScanner = true
-                                            } else {
-                                                activeTool = action.toolId
-                                            }
+                                            activeTool = action.toolId
                                         }
                                     }
                                 },

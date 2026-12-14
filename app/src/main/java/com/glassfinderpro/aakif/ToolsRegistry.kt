@@ -23,9 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.AutoFixNormal
 import androidx.compose.material.icons.filled.BlurOn
-import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Refresh
@@ -74,7 +72,6 @@ import kotlin.math.roundToInt
  * Full-screen tool identifiers hosted by MainActivity.
  */
 enum class AppToolId {
-    MODEL_CODE_OCR,
     AI_PHOTO_EXTENDER,
     MAGIC_ERASER,
     BLUR_BACKGROUND,
@@ -85,7 +82,6 @@ enum class AppToolId {
  * Clean categories displayed in the Toolkit sheet.
  */
 enum class ToolCategory(val label: String) {
-    SCAN("Scan"),
     PHOTO("Photo"),
     APP("App")
 }
@@ -94,7 +90,6 @@ enum class ToolCategory(val label: String) {
  * Navigation or screen action triggered when tapping a ready tool row.
  */
 sealed class ToolAction {
-    data object OpenScanner : ToolAction()
     data object OpenSettings : ToolAction()
     data class OpenToolScreen(val toolId: AppToolId) : ToolAction()
 }
@@ -111,25 +106,6 @@ data class ToolMenuItem(
 
 object AppToolsRegistry {
     val items: List<ToolMenuItem> = listOf(
-        // Scan
-        ToolMenuItem(
-            id = "scan_model_name",
-            title = "Smart Scanner",
-            subtitle = "Scan IMEI, model code or photo",
-            icon = Icons.Default.CameraAlt,
-            category = ToolCategory.SCAN,
-            action = ToolAction.OpenScanner,
-            model = null
-        ),
-        ToolMenuItem(
-            id = "model_code_ocr",
-            title = "Model Code OCR",
-            subtitle = "Read printed model codes fast",
-            icon = Icons.Default.DocumentScanner,
-            category = ToolCategory.SCAN,
-            action = ToolAction.OpenToolScreen(AppToolId.MODEL_CODE_OCR),
-            model = null
-        ),
         // Photo
         ToolMenuItem(
             id = "ai_photo_extender",

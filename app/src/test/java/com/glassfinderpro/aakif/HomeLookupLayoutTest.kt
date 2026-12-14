@@ -59,6 +59,48 @@ class HomeLookupLayoutTest {
         LatestLaunchPhone("Extra 11th Should Hide", "10 Nov, 2026", 20767L)
     )
 
+    private val sampleDeals = listOf(
+        BestDealPhone(
+            modelName = "Samsung Galaxy S23 FE",
+            priceDisplay = "₹34,999",
+            discountPercent = 42,
+            storeName = "Flipkart",
+            imageUrl = "https://images.beebom.com/s23fe.png",
+            beebomDealUrl = "https://gadgets.beebom.com/mobile/samsung-galaxy-s23-fe"
+        ),
+        BestDealPhone(
+            modelName = "Moto G45 5G",
+            priceDisplay = "₹9,999",
+            discountPercent = 33,
+            storeName = "Flipkart",
+            imageUrl = "https://images.beebom.com/g45.png",
+            beebomDealUrl = "https://gadgets.beebom.com/mobile/moto-g45-5g"
+        ),
+        BestDealPhone(
+            modelName = "Realme C75 5G",
+            priceDisplay = "₹10,999",
+            discountPercent = 33,
+            storeName = "Amazon",
+            imageUrl = "https://images.beebom.com/c75.png",
+            beebomDealUrl = "https://gadgets.beebom.com/mobile/realme-c75-5g"
+        ),
+        BestDealPhone(
+            modelName = "Oppo Reno12 5G",
+            priceDisplay = "₹27,999",
+            discountPercent = 30,
+            storeName = "Amazon",
+            imageUrl = "https://images.beebom.com/reno12.png",
+            beebomDealUrl = "https://gadgets.beebom.com/mobile/oppo-reno12-5g"
+        ),
+        BestDealPhone(
+            modelName = "Fifth Hidden Deal",
+            priceDisplay = "₹14,999",
+            discountPercent = 25,
+            storeName = "Amazon",
+            beebomDealUrl = "https://gadgets.beebom.com/mobile/fifth"
+        )
+    )
+
     private val sampleRecents = listOf(
         RecentSearch("Samsung Galaxy A54", 8000L),
         RecentSearch("Vivo T5", 7000L),
@@ -81,6 +123,10 @@ class HomeLookupLayoutTest {
         var clearedAll = false
         var tappedRecent: String? = null
         var tappedLatest: String? = null
+        var tappedDealSearch: String? = null
+        var tappedDealLink: BestDealPhone? = null
+        var viewAllLatestClicked = false
+        var viewAllDealsClicked = false
 
         composeRule.setContent {
             MyApplicationTheme(themeMode = AppThemeMode.PRO_DARK.key) {
@@ -108,6 +154,12 @@ class HomeLookupLayoutTest {
                             onSearch = { searchedQuery = query },
                             latestLaunches = sampleLaunches,
                             onLatestLaunchClick = { tappedLatest = it },
+                            onViewAllLatestLaunches = { viewAllLatestClicked = true },
+                            bestDeals = sampleDeals,
+                            bestDealsFetchedAtMs = 1_797_150_000_000L,
+                            onBestDealSearchClick = { tappedDealSearch = it },
+                            onBestDealOpenLink = { tappedDealLink = it },
+                            onViewAllBestDeals = { viewAllDealsClicked = true },
                             recentSearches = sampleRecents,
                             onRecentSearchClick = { tappedRecent = it },
                             onDeleteRecentSearch = {},
@@ -133,7 +185,7 @@ class HomeLookupLayoutTest {
         val menu = composeRule.onNodeWithTag("tools_menu_button").assertIsDisplayed().getUnclippedBoundsInRoot()
 
         assertTrue("$label header too tall: ${topBar.height}", topBar.height <= 64.dp)
-        assertTrue("$label logo right (${logo.right}) should be inside title", logo.left >= 0.dp - eps)
+        assertTrue("$label logo left out of bounds", logo.left >= 0.dp - eps)
         assertTrue("$label title overlaps scan", title.right <= scan.left + eps)
         assertTrue("$label scan overlaps menu", scan.right <= menu.left + eps)
         assertTrue("$label menu exceeds screen width", menu.right <= widthDp.dp + eps)
@@ -157,11 +209,12 @@ class HomeLookupLayoutTest {
         assertTrue("$label label should be above input", labelBounds.bottom <= inputBounds.top + eps)
         assertTrue("$label input should be above Search button", inputBounds.bottom <= searchBtnBounds.top + eps)
 
-        // 3. Latest launches: 2-column grid with top 10 phones (11th excluded)
+        // 3. Latest launches box: rounded card, "View all", 4 items in 2-col grid (5th+ only on View all)
         composeRule.onNodeWithTag("home_lookup_list")
             .performScrollToNode(hasTestTag("latest_launches_section"))
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Latest launches").assertIsDisplayed()
+        composeRule.onNodeWithTag("latest_launches_view_all").assertIsDisplayed()
         composeRule.onNodeWithTag("latest_launches_grid").assertIsDisplayed()
         composeRule.onNodeWithTag("latest_launch_chip_0")
             .assertIsDisplayed()
@@ -173,12 +226,40 @@ class HomeLookupLayoutTest {
         assertTrue("$label card 0 and 1 should sit side-by-side in 2 columns", card0.right <= card1.left + eps)
 
         composeRule.onNodeWithTag("home_lookup_list")
-            .performScrollToNode(hasTestTag("latest_launch_chip_9"))
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("latest_launch_chip_9").assertIsDisplayed()
-        composeRule.onNodeWithTag("latest_launch_chip_10").assertDoesNotExist()
+            .performScrollToNode(hasTestTag("latest_launch_chip_3"))
+        composeRule.onNodeWithTag("latest_launch_chip_3").assertIsDisplayed()
+        composeRule.onNodeWithTag("latest_launch_chip_4").assertDoesNotExist()
 
-        // 4. Recent searches: last 6 rows (7th/8th excluded), scrollable fully above nav bar
+        // 4. Best deals box: 16dp gap below Latest launches, "View all", 4 items, "Prices as of"
+        composeRule.onNodeWithTag("home_lookup_list")
+            .performScrollToNode(hasTestTag("best_deals_section"))
+        composeRule.waitForIdle()
+        val latestBoxBounds = composeRule.onNodeWithTag("latest_launches_section").getUnclippedBoundsInRoot()
+        val dealsBoxBounds = composeRule.onNodeWithTag("best_deals_section").getUnclippedBoundsInRoot()
+        val gapBetweenCards = (dealsBoxBounds.top - latestBoxBounds.bottom).value
+        assertTrue(
+            "$label expected 16dp gap between Latest launches and Best deals, got ${gapBetweenCards}dp",
+            abs(gapBetweenCards - 16f) <= 1.5f
+        )
+
+        composeRule.onNodeWithText("Best deals").assertIsDisplayed()
+        composeRule.onNodeWithTag("best_deals_view_all").assertIsDisplayed()
+        composeRule.onNodeWithTag("best_deals_grid").assertIsDisplayed()
+        composeRule.onNodeWithTag("best_deal_card_0")
+            .assertIsDisplayed()
+            .assertTextContains("Samsung Galaxy S23 FE")
+            .assertTextContains("42% off")
+            .assertTextContains("Flipkart")
+            .assertTextContains("₹34,999")
+        composeRule.onNodeWithTag("best_deal_photo_0", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("best_deal_view_link_0", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("home_lookup_list")
+            .performScrollToNode(hasTestTag("best_deals_updated_at"))
+        composeRule.onNodeWithTag("best_deals_updated_at").assertIsDisplayed()
+        composeRule.onNodeWithTag("best_deal_card_3").assertIsDisplayed()
+        composeRule.onNodeWithTag("best_deal_card_4").assertDoesNotExist()
+
+        // 5. Recent searches: last 6 rows (7th/8th excluded), scrollable fully above nav bar
         composeRule.onNodeWithTag("home_lookup_list")
             .performScrollToNode(hasTestTag("recent_searches_section"))
         composeRule.onNodeWithTag("home_lookup_list").performTouchInput { swipeUp() }
@@ -198,13 +279,12 @@ class HomeLookupLayoutTest {
             lastRowBounds.bottom <= safeBottom + 1.dp
         )
 
-        // 5. Actions work
+        // 6. Actions work across Search, Latest launches, Best deals & View all
         composeRule.onNodeWithTag("recent_search_row_0").performClick()
         assertEquals("Samsung Galaxy A54", tappedRecent)
         composeRule.onNodeWithTag("clear_recent_searches_button").performClick()
         assertTrue("$label Clear action not triggered", clearedAll)
 
-        // Scroll back to top and tap Search & Latest Launch
         composeRule.onNodeWithTag("home_lookup_list")
             .performScrollToNode(hasTestTag("home_search_label_row"))
         composeRule.waitForIdle()
@@ -216,6 +296,21 @@ class HomeLookupLayoutTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("latest_launch_chip_0").performClick()
         assertEquals("Lava Bold N4 Pro", tappedLatest)
+
+        composeRule.onNodeWithTag("latest_launches_view_all").performClick()
+        assertTrue("$label Latest launches View all not triggered", viewAllLatestClicked)
+
+        composeRule.onNodeWithTag("home_lookup_list")
+            .performScrollToNode(hasTestTag("best_deal_card_0"))
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("best_deal_card_0").performClick()
+        assertEquals("Samsung Galaxy S23 FE", tappedDealSearch)
+
+        composeRule.onNodeWithTag("best_deal_view_link_0", useUnmergedTree = true).performClick()
+        assertEquals("https://gadgets.beebom.com/mobile/samsung-galaxy-s23-fe", tappedDealLink?.beebomDealUrl)
+
+        composeRule.onNodeWithTag("best_deals_view_all").performClick()
+        assertTrue("$label Best deals View all not triggered", viewAllDealsClicked)
     }
 
     @Test
@@ -234,7 +329,7 @@ class HomeLookupLayoutTest {
     }
 
     @Test
-    fun emptyRecentSearches_andEmptyLatestLaunches_areHidden() {
+    fun emptyRecentSearches_emptyLaunches_andEmptyDeals_areHidden() {
         composeRule.setContent {
             MyApplicationTheme(themeMode = AppThemeMode.PRO_DARK.key) {
                 HomeLookupSearchScreen(
@@ -242,6 +337,7 @@ class HomeLookupLayoutTest {
                     onQueryChange = {},
                     onSearch = {},
                     latestLaunches = emptyList(),
+                    bestDeals = emptyList(),
                     recentSearches = emptyList()
                 )
             }
@@ -253,6 +349,7 @@ class HomeLookupLayoutTest {
         composeRule.onNodeWithTag("voice_search_button").assertIsDisplayed()
         composeRule.onNodeWithTag("clear_search_query").assertDoesNotExist()
         composeRule.onNodeWithTag("latest_launches_section").assertDoesNotExist()
+        composeRule.onNodeWithTag("best_deals_section").assertDoesNotExist()
         composeRule.onNodeWithTag("recent_searches_section").assertDoesNotExist()
     }
 

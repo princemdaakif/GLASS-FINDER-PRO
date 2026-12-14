@@ -102,7 +102,7 @@ class BackgroundSyncWorker(
             return Result.success()
         }
 
-        // 1b. Refresh Latest Launches if empty or older than 6 hours
+        // 1b. Refresh Latest Launches & Best Deals if empty or older than 6 hours
         try {
             LatestLaunchesRepository.getInstance(appCtx).refreshIfStale(
                 force = false,
@@ -112,6 +112,21 @@ class BackgroundSyncWorker(
             throw ce
         } catch (t: Throwable) {
             Log.w(BG_SYNC_TAG, "Background latest launches sync error: ${t.message}")
+        }
+
+        if (AppUpdateManager.isAppInForeground()) {
+            return Result.success()
+        }
+
+        try {
+            BestDealsRepository.getInstance(appCtx).refreshIfStale(
+                force = false,
+                maxAgeMs = BestDealsRepository.SIX_HOURS_MS
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Log.w(BG_SYNC_TAG, "Background best deals sync error: ${t.message}")
         }
 
         if (AppUpdateManager.isAppInForeground()) {

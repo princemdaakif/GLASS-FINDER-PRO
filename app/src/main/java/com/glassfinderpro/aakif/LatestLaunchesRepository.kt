@@ -84,6 +84,9 @@ class LatestLaunchesRepository internal constructor(
     private val _snapshot = MutableStateFlow(loadSavedSnapshot())
     val snapshot: StateFlow<LatestLaunchesSnapshot> = _snapshot.asStateFlow()
 
+    private val _isRefreshing = MutableStateFlow(false)
+    val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
+
     private val _statusWarning = MutableStateFlow<String?>(null)
     val statusWarning: StateFlow<String?> = _statusWarning.asStateFlow()
 
@@ -110,60 +113,65 @@ class LatestLaunchesRepository internal constructor(
                 return@withLock LatestLaunchesFetchResult.Success(current)
             }
 
-            val fetchOutcome = try {
-                if (htmlFetcher != null) {
-                    htmlFetcher.invoke()
-                } else {
-                    fetchLiveHtml(appContext)
+            _isRefreshing.value = true
+            try {
+                val fetchOutcome = try {
+                    if (htmlFetcher != null) {
+                        htmlFetcher.invoke()
+                    } else {
+                        fetchLiveHtml(appContext)
+                    }
+                } catch (t: Throwable) {
+                    HtmlFetchOutcome.Error(t.message ?: "Network error")
                 }
-            } catch (t: Throwable) {
-                HtmlFetchOutcome.Error(t.message ?: "Network error")
-            }
 
-            when (fetchOutcome) {
-                is HtmlFetchOutcome.Blocked -> {
-                    val warningMsg = "Beebom blocked Latest Launches (HTTP ${fetchOutcome.httpStatus}). Keeping saved list."
-                    safeLogW("Beebom blocked request (NOT bypassed): HTTP ${fetchOutcome.httpStatus} - ${fetchOutcome.reason}")
-                    _statusWarning.value = warningMsg
-                    LatestLaunchesFetchResult.Blocked(fetchOutcome.httpStatus, fetchOutcome.reason)
-                }
-                is HtmlFetchOutcome.Error -> {
-                    safeLogW("Latest launches fetch failed (keeping saved list): ${fetchOutcome.reason}")
-                    LatestLaunchesFetchResult.Failed(fetchOutcome.reason)
-                }
-                is HtmlFetchOutcome.Ok -> {
-                    val todayIndiaEpochDay = currentIndiaEpochDay(now)
-                    when (val parsed = parseLatestLaunchesFromHtml(fetchOutcome.html, todayIndiaEpochDay)) {
-                        is ParseOutcome.Success -> {
-                            val updated = LatestLaunchesSnapshot(
-                                phones = parsed.phones.take(MAX_LATEST_LAUNCHES),
-                                fetchedAtMs = now
-                            )
-                            saveSnapshot(updated)
-                            _snapshot.value = updated
-                            _statusWarning.value = null
-                            precacheLaunchImages(updated.phones)
-                            safeLogI("Saved ${updated.phones.size} Beebom latest launches: ${updated.phones.joinToString { "${it.modelName} (${it.launchDateDisplay})" }}")
-                            LatestLaunchesFetchResult.Success(updated)
-                        }
-                        is ParseOutcome.MissingDates -> {
-                            val warningMsg = "Beebom Latest Launches page has no readable dates. Keeping saved list."
-                            safeLogW("Beebom latest launches missing dates: ${parsed.reason}")
-                            _statusWarning.value = warningMsg
-                            LatestLaunchesFetchResult.MissingDates(parsed.reason)
-                        }
-                        is ParseOutcome.StructureChanged -> {
-                            val warningMsg = "Beebom Latest Launches page layout changed. Keeping saved list."
-                            safeLogW("Beebom page structure changed: ${parsed.reason}")
-                            _statusWarning.value = warningMsg
-                            LatestLaunchesFetchResult.StructureChanged(parsed.reason)
-                        }
-                        is ParseOutcome.Empty -> {
-                            safeLogW("Latest launches parse returned empty list (keeping saved list): ${parsed.reason}")
-                            LatestLaunchesFetchResult.Failed(parsed.reason)
+                when (fetchOutcome) {
+                    is HtmlFetchOutcome.Blocked -> {
+                        val warningMsg = "Beebom blocked Latest Launches (HTTP ${fetchOutcome.httpStatus}). Keeping saved list."
+                        safeLogW("Beebom blocked request (NOT bypassed): HTTP ${fetchOutcome.httpStatus} - ${fetchOutcome.reason}")
+                        _statusWarning.value = warningMsg
+                        LatestLaunchesFetchResult.Blocked(fetchOutcome.httpStatus, fetchOutcome.reason)
+                    }
+                    is HtmlFetchOutcome.Error -> {
+                        safeLogW("Latest launches fetch failed (keeping saved list): ${fetchOutcome.reason}")
+                        LatestLaunchesFetchResult.Failed(fetchOutcome.reason)
+                    }
+                    is HtmlFetchOutcome.Ok -> {
+                        val todayIndiaEpochDay = currentIndiaEpochDay(now)
+                        when (val parsed = parseLatestLaunchesFromHtml(fetchOutcome.html, todayIndiaEpochDay)) {
+                            is ParseOutcome.Success -> {
+                                val updated = LatestLaunchesSnapshot(
+                                    phones = parsed.phones.take(MAX_LATEST_LAUNCHES),
+                                    fetchedAtMs = now
+                                )
+                                saveSnapshot(updated)
+                                _snapshot.value = updated
+                                _statusWarning.value = null
+                                precacheLaunchImages(updated.phones)
+                                safeLogI("Saved ${updated.phones.size} Beebom latest launches: ${updated.phones.joinToString { "${it.modelName} (${it.launchDateDisplay})" }}")
+                                LatestLaunchesFetchResult.Success(updated)
+                            }
+                            is ParseOutcome.MissingDates -> {
+                                val warningMsg = "Beebom Latest Launches page has no readable dates. Keeping saved list."
+                                safeLogW("Beebom latest launches missing dates: ${parsed.reason}")
+                                _statusWarning.value = warningMsg
+                                LatestLaunchesFetchResult.MissingDates(parsed.reason)
+                            }
+                            is ParseOutcome.StructureChanged -> {
+                                val warningMsg = "Beebom Latest Launches page layout changed. Keeping saved list."
+                                safeLogW("Beebom page structure changed: ${parsed.reason}")
+                                _statusWarning.value = warningMsg
+                                LatestLaunchesFetchResult.StructureChanged(parsed.reason)
+                            }
+                            is ParseOutcome.Empty -> {
+                                safeLogW("Latest launches parse returned empty list (keeping saved list): ${parsed.reason}")
+                                LatestLaunchesFetchResult.Failed(parsed.reason)
+                            }
                         }
                     }
                 }
+            } finally {
+                _isRefreshing.value = false
             }
         }
     }
@@ -501,7 +509,7 @@ class LatestLaunchesRepository internal constructor(
         }
 
         private fun normalizeBeebomImageUrl(rawUrl: String): String {
-            val cleaned = rawUrl.trim()
+            val cleaned = rawUrl.trim().replace(" ", "%20")
             if (cleaned.isBlank() || cleaned.startsWith("data:", ignoreCase = true)) return ""
             if (cleaned.contains("/stores/", ignoreCase = true)) return ""
             return when {
