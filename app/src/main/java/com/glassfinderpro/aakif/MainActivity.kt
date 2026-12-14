@@ -58,7 +58,6 @@ import com.glassfinderpro.aakif.ui.*
 import com.glassfinderpro.aakif.ui.theme.*
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -370,6 +369,13 @@ class MainActivity : ComponentActivity() {
                                     maxAgeMs = BestDealsRepository.SIX_HOURS_MS
                                 )
                             }
+                            launch {
+                                BestPhonesByPriceRepository.getInstance(applicationContext).loadBracketIfStale(
+                                    bracket = unifiedSearchViewModel.selectedPriceBracket.value,
+                                    force = false,
+                                    maxAgeMs = BestPhonesByPriceRepository.TWELVE_HOURS_MS
+                                )
+                            }
                         }
                     }
                 }
@@ -394,6 +400,16 @@ class MainActivity : ComponentActivity() {
                     BestDealsRepository.getInstance(applicationContext).clearStatusWarning()
                 }
 
+                val bestPhonesByPriceWarning by BestPhonesByPriceRepository
+                    .getInstance(applicationContext)
+                    .statusWarning
+                    .collectAsStateWithLifecycle()
+                LaunchedEffect(bestPhonesByPriceWarning) {
+                    val warning = bestPhonesByPriceWarning ?: return@LaunchedEffect
+                    snackbarHostState.showSnackbar(warning)
+                    BestPhonesByPriceRepository.getInstance(applicationContext).clearStatusWarning()
+                }
+
                 // Google Lens Scanner States
                 var waitingForScan by remember { mutableStateOf(false) }
                 var currentLensPhotoUri by remember { mutableStateOf<Uri?>(null) }
@@ -412,13 +428,18 @@ class MainActivity : ComponentActivity() {
                 val isLatestLaunchesLoadingMore by unifiedSearchViewModel.isLatestLaunchesLoadingMore.collectAsStateWithLifecycle()
                 val bestDealsSnapshot by unifiedSearchViewModel.bestDealsSnapshot.collectAsStateWithLifecycle()
                 val isBestDealsRefreshing by unifiedSearchViewModel.isBestDealsRefreshing.collectAsStateWithLifecycle()
+                val selectedPriceBracket by unifiedSearchViewModel.selectedPriceBracket.collectAsStateWithLifecycle()
+                val priceBracketSnapshots by unifiedSearchViewModel.priceBracketSnapshots.collectAsStateWithLifecycle()
+                val loadingPriceBrackets by unifiedSearchViewModel.loadingPriceBrackets.collectAsStateWithLifecycle()
+                val activePriceSnapshot = priceBracketSnapshots[selectedPriceBracket]
+                    ?: BestPhonesByPriceSnapshot(bracket = selectedPriceBracket)
+                val isSelectedPriceBracketLoading = selectedPriceBracket in loadingPriceBrackets
 
                 var selectedDealForDetails by remember { mutableStateOf<BestDealPhone?>(null) }
                 var activeDealDetails by remember { mutableStateOf<BeebomDealDetails?>(null) }
                 var isDealDetailsLoading by remember { mutableStateOf(false) }
                 var dealDetailsError by remember { mutableStateOf<String?>(null) }
                 var dealDetailsReloadNonce by remember { mutableIntStateOf(0) }
-                var activeDirectBuyJob by remember { mutableStateOf<Job?>(null) }
                 val context = LocalContext.current
 
                 LaunchedEffect(selectedDealForDetails, dealDetailsReloadNonce) {
@@ -490,35 +511,6 @@ class MainActivity : ComponentActivity() {
                         saveHistory = !noSearchHistory,
                         fromLatestLaunches = fromLatestLaunches
                     )
-                }
-
-                fun triggerDirectBuy(deal: BestDealPhone) {
-                    val cached = unifiedSearchViewModel.getCachedDealDetails(deal)
-                    if (cached != null) {
-                        val target = DealDetailsRepository.resolveBuyTarget(deal, cached)
-                        val outcome = StoreAppOpener.openStoreBuyTarget(context, target)
-                        if (!outcome.opened) {
-                            scope.launch { snackbarHostState.showSnackbar("Could not open store or browser") }
-                        }
-                        return
-                    }
-                    activeDirectBuyJob?.cancel()
-                    activeDirectBuyJob = scope.launch {
-                        Toast.makeText(
-                            context,
-                            "Opening ${deal.storeName.ifBlank { "store" }} link…",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                        val fetched = when (val res = unifiedSearchViewModel.fetchDealDetails(deal, force = false)) {
-                            is DealDetailsFetchResult.Success -> res.details
-                            else -> null
-                        }
-                        val target = DealDetailsRepository.resolveBuyTarget(deal, fetched)
-                        val outcome = StoreAppOpener.openStoreBuyTarget(context, target)
-                        if (!outcome.opened) {
-                            snackbarHostState.showSnackbar("Could not open store or browser")
-                        }
-                    }
                 }
 
                 fun handleAutocompleteSelected(item: AutocompletePhoneItem) {
@@ -932,9 +924,14 @@ class MainActivity : ComponentActivity() {
                                     )
                                 } else if (!unifiedUiState.showResultsLayout && selectedDealForDetails != null) {
                                     val deal = selectedDealForDetails!!
+                                    val detailsFallbackTimestamp = if (deal.discountPercent > 0) {
+                                        bestDealsSnapshot.fetchedAtMs
+                                    } else {
+                                        activePriceSnapshot.fetchedAtMs
+                                    }
                                     DealDetailsScreen(
                                         deal = deal,
-                                        dealsFetchedAtMs = bestDealsSnapshot.fetchedAtMs,
+                                        dealsFetchedAtMs = detailsFallbackTimestamp,
                                         details = activeDealDetails,
                                         isLoading = isDealDetailsLoading,
                                         errorMessage = dealDetailsError,
@@ -977,8 +974,16 @@ class MainActivity : ComponentActivity() {
                                             dealDetailsReloadNonce = 0
                                             selectedDealForDetails = deal
                                         },
-                                        onDealBuyClick = { deal ->
-                                            triggerDirectBuy(deal)
+                                        onBackClick = { activeFeedViewAll = null }
+                                    )
+                                } else if (!unifiedUiState.showResultsLayout && activeFeedViewAll == HomeFeedViewAll.BEST_PHONES_BY_PRICE) {
+                                    BestPhonesByPriceViewAllScreen(
+                                        bracket = selectedPriceBracket,
+                                        phones = activePriceSnapshot.phones,
+                                        fetchedAtMs = activePriceSnapshot.fetchedAtMs,
+                                        onPhoneClick = { phone ->
+                                            dealDetailsReloadNonce = 0
+                                            selectedDealForDetails = phone.toDealPhone()
                                         },
                                         onBackClick = { activeFeedViewAll = null }
                                     )
@@ -1062,11 +1067,26 @@ class MainActivity : ComponentActivity() {
                                             dealDetailsReloadNonce = 0
                                             selectedDealForDetails = deal
                                         },
-                                        onBestDealBuyClick = { deal ->
-                                            triggerDirectBuy(deal)
-                                        },
                                         onViewAllBestDeals = {
                                             activeFeedViewAll = HomeFeedViewAll.BEST_DEALS
+                                        },
+                                        showBestPhonesByPriceSection = true,
+                                        selectedPriceBracket = selectedPriceBracket,
+                                        bestPhonesByPrice = activePriceSnapshot.phones,
+                                        bestPhonesByPriceFetchedAtMs = activePriceSnapshot.fetchedAtMs,
+                                        isBestPhonesByPriceLoading = isSelectedPriceBracketLoading,
+                                        onSelectPriceBracket = { bracket ->
+                                            unifiedSearchViewModel.selectPriceBracket(bracket)
+                                        },
+                                        onBestPricePhoneClick = { phone ->
+                                            dealDetailsReloadNonce = 0
+                                            selectedDealForDetails = phone.toDealPhone()
+                                        },
+                                        onRetryBestPhonesByPrice = {
+                                            unifiedSearchViewModel.refreshSelectedPriceBracketIfStale(force = true)
+                                        },
+                                        onViewAllBestPhonesByPrice = {
+                                            activeFeedViewAll = HomeFeedViewAll.BEST_PHONES_BY_PRICE
                                         },
                                         recentSearches = recentSearches,
                                         onRecentSearchClick = { query ->

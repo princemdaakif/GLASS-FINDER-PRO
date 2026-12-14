@@ -118,6 +118,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
     private val gsmArenaModelCardRepository by lazy { GsmArenaModelCardRepository.getInstance(appContext) }
     private val latestLaunchesRepository by lazy { LatestLaunchesRepository.getInstance(appContext) }
     private val bestDealsRepository by lazy { BestDealsRepository.getInstance(appContext) }
+    private val bestPhonesByPriceRepository by lazy { BestPhonesByPriceRepository.getInstance(appContext) }
     private val dealDetailsRepository by lazy { DealDetailsRepository.getInstance(appContext) }
     private val searchDao by lazy { AppDatabase.getDatabase(appContext).searchDao() }
 
@@ -154,6 +155,38 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
 
     val isBestDealsRefreshing: StateFlow<Boolean>
         get() = bestDealsRepository.isRefreshing
+
+    /** Lazy per-chip Best Phones by Price state (default 15K, 12-hour per-bracket cache). */
+    val selectedPriceBracket: StateFlow<PriceBracketOption>
+        get() = bestPhonesByPriceRepository.selectedBracket
+
+    val priceBracketSnapshots: StateFlow<Map<PriceBracketOption, BestPhonesByPriceSnapshot>>
+        get() = bestPhonesByPriceRepository.snapshots
+
+    val loadingPriceBrackets: StateFlow<Set<PriceBracketOption>>
+        get() = bestPhonesByPriceRepository.loadingBrackets
+
+    fun selectPriceBracket(bracket: PriceBracketOption, forceRefresh: Boolean = false) {
+        bestPhonesByPriceRepository.selectBracket(bracket)
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
+            bestPhonesByPriceRepository.loadBracketIfStale(
+                bracket = bracket,
+                force = forceRefresh,
+                maxAgeMs = BestPhonesByPriceRepository.TWELVE_HOURS_MS
+            )
+        }
+    }
+
+    fun refreshSelectedPriceBracketIfStale(force: Boolean = false) {
+        val currentBracket = bestPhonesByPriceRepository.selectedBracket.value
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
+            bestPhonesByPriceRepository.loadBracketIfStale(
+                bracket = currentBracket,
+                force = force,
+                maxAgeMs = BestPhonesByPriceRepository.TWELVE_HOURS_MS
+            )
+        }
+    }
 
     /** Combined in-memory model catalog for Voice Search hypothesis resolution. */
     val indexedModels = CopyOnWriteArraySet<String>()
@@ -284,6 +317,13 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                 bestDealsRepository.refreshIfStale(
                     force = false,
                     maxAgeMs = BestDealsRepository.SIX_HOURS_MS
+                )
+            }
+            launch(safeHandler) {
+                bestPhonesByPriceRepository.loadBracketIfStale(
+                    bracket = bestPhonesByPriceRepository.selectedBracket.value,
+                    force = false,
+                    maxAgeMs = BestPhonesByPriceRepository.TWELVE_HOURS_MS
                 )
             }
         }

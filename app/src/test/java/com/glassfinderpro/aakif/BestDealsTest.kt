@@ -304,9 +304,8 @@ class BestDealsTest {
     }
 
     @Test
-    fun homeUi_andViewAll_bestDeals_showFixedSkeletons_4CardsOnHome_10InViewAll_andSeparateBuyAction() {
+    fun homeUi_andViewAll_bestDeals_showFixedSkeletons_4CardsOnHome_10InViewAll_andCompact70dpCards() {
         var openedDealDetails: BestDealPhone? = null
-        var boughtDeal: BestDealPhone? = null
         var showViewAll by mutableStateOf(false)
         var dealsState by mutableStateOf<List<BestDealPhone>>(emptyList())
         var isLoadingState by mutableStateOf(true)
@@ -318,7 +317,7 @@ class BestDealsTest {
                 priceDisplay = "₹${20 - idx},999",
                 discountPercent = 50 - idx,
                 storeName = if (idx % 2 == 1) "Amazon" else "Flipkart",
-                imageUrl = "https://images.beebom.com/deal-$idx.png",
+                imageUrl = "",
                 beebomDealUrl = "https://gadgets.beebom.com/mobile/deal-phone-$idx"
             )
         }
@@ -331,7 +330,6 @@ class BestDealsTest {
                             deals = dealsState,
                             fetchedAtMs = fetchedAtState,
                             onDealClick = { openedDealDetails = it },
-                            onDealBuyClick = { boughtDeal = it },
                             onBackClick = { showViewAll = false }
                         )
                     } else {
@@ -343,7 +341,6 @@ class BestDealsTest {
                             bestDealsFetchedAtMs = fetchedAtState,
                             isBestDealsLoading = isLoadingState,
                             onBestDealClick = { openedDealDetails = it },
-                            onBestDealBuyClick = { boughtDeal = it },
                             onViewAllBestDeals = { showViewAll = true }
                         )
                     }
@@ -352,18 +349,18 @@ class BestDealsTest {
         }
 
         composeRule.waitForIdle()
-        // Loading state shows fixed-size 138dp skeleton cards
+        // Loading state shows fixed-size 70dp skeleton cards (same size as Latest launches)
         composeRule.onNodeWithTag("best_deals_skeleton_grid").assertIsDisplayed()
         val skeletonHeight = composeRule.onNodeWithTag("best_deals_skeleton_0")
             .assertIsDisplayed()
             .getUnclippedBoundsInRoot()
             .height
         assertTrue(
-            "Expected skeleton height ~${BEST_DEAL_CARD_HEIGHT}, got $skeletonHeight",
-            abs(skeletonHeight.value - BEST_DEAL_CARD_HEIGHT.value) <= 1.5f
+            "Expected skeleton height ~${LATEST_LAUNCH_CARD_HEIGHT}, got $skeletonHeight",
+            abs(skeletonHeight.value - LATEST_LAUNCH_CARD_HEIGHT.value) <= 1.5f
         )
 
-        // Transition to loaded state -> 4 deals on Home + "Prices as of"
+        // Transition to loaded state -> 4 compact deals on Home + "Prices as of" + NO Buy link
         dealsState = deals11
         fetchedAtState = 1_797_150_000_000L
         isLoadingState = false
@@ -371,15 +368,17 @@ class BestDealsTest {
 
         composeRule.onNodeWithText("Best deals").assertIsDisplayed()
         composeRule.onNodeWithTag("best_deals_view_all").assertIsDisplayed()
-        composeRule.onNodeWithTag("best_deal_card_0")
+        val card0Bounds = composeRule.onNodeWithTag("best_deal_card_0")
             .assertIsDisplayed()
             .assertTextContains("Deal Phone 1")
             .assertTextContains("49% off")
-            .assertTextContains("Amazon")
             .assertTextContains("₹19,999")
-        composeRule.onNodeWithTag("best_deal_buy_link_0")
-            .assertIsDisplayed()
-            .assertTextContains("Buy")
+            .getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected compact deal card height ~${LATEST_LAUNCH_CARD_HEIGHT}, got ${card0Bounds.height}",
+            abs(card0Bounds.height.value - LATEST_LAUNCH_CARD_HEIGHT.value) <= 1.5f
+        )
+        composeRule.onNodeWithTag("best_deal_buy_link_0").assertDoesNotExist()
         composeRule.onNodeWithTag("best_deal_card_3").assertIsDisplayed()
         composeRule.onNodeWithTag("best_deal_card_4").assertDoesNotExist()
         composeRule.onNodeWithTag("home_lookup_list")
@@ -390,22 +389,24 @@ class BestDealsTest {
             .performScrollToNode(hasTestTag("best_deal_card_0"))
         composeRule.waitForIdle()
 
-        // Tapping "Buy" triggers direct buy action without opening deal details
-        composeRule.onNodeWithTag("best_deal_buy_link_0", useUnmergedTree = true).performClick()
-        assertEquals("https://gadgets.beebom.com/mobile/deal-phone-1", boughtDeal?.beebomDealUrl)
-        assertNull("Tapping Buy must not open details page", openedDealDetails)
-
-        // Tapping deal card itself opens Deal Details page
-        boughtDeal = null
+        // Tapping deal card opens Deal Details page (with its Buy button)
         composeRule.onNodeWithTag("best_deal_card_0").performClick()
         assertEquals("Deal Phone 1", openedDealDetails?.modelName)
-        assertNull("Tapping card body must not trigger direct Buy", boughtDeal)
 
-        // Tapping "View all" opens full screen with 10 deals (11th excluded)
+        // Tapping "View all" opens full screen with 10 compact 70dp deals (11th excluded)
         composeRule.onNodeWithTag("best_deals_view_all").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("best_deals_view_all_screen").assertIsDisplayed()
         composeRule.onNodeWithTag("view_all_best_deals_updated_at").assertIsDisplayed()
+        val viewAllCard0Height = composeRule.onNodeWithTag("view_all_best_deal_card_0")
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+            .height
+        assertTrue(
+            "Expected view-all deal card height ~${LATEST_LAUNCH_CARD_HEIGHT}, got $viewAllCard0Height",
+            abs(viewAllCard0Height.value - LATEST_LAUNCH_CARD_HEIGHT.value) <= 1.5f
+        )
+        composeRule.onNodeWithTag("view_all_best_deal_buy_link_0").assertDoesNotExist()
         composeRule.onNodeWithTag("best_deals_view_all_list")
             .performScrollToNode(hasTestTag("view_all_best_deal_card_9"))
         composeRule.onNodeWithTag("view_all_best_deal_card_9").assertIsDisplayed()

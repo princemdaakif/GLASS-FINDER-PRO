@@ -127,8 +127,16 @@ fun HomeLookupSearchScreen(
     bestDealsFetchedAtMs: Long = 0L,
     isBestDealsLoading: Boolean = false,
     onBestDealClick: (BestDealPhone) -> Unit = {},
-    onBestDealBuyClick: (BestDealPhone) -> Unit = {},
     onViewAllBestDeals: () -> Unit = {},
+    showBestPhonesByPriceSection: Boolean = false,
+    selectedPriceBracket: PriceBracketOption = PriceBracketOption.DEFAULT,
+    bestPhonesByPrice: List<BestPricePhone> = emptyList(),
+    bestPhonesByPriceFetchedAtMs: Long = 0L,
+    isBestPhonesByPriceLoading: Boolean = false,
+    onSelectPriceBracket: (PriceBracketOption) -> Unit = {},
+    onBestPricePhoneClick: (BestPricePhone) -> Unit = {},
+    onRetryBestPhonesByPrice: () -> Unit = {},
+    onViewAllBestPhonesByPrice: () -> Unit = {},
     recentSearches: List<RecentSearch> = emptyList(),
     onRecentSearchClick: (String) -> Unit = {},
     onDeleteRecentSearch: (String) -> Unit = {},
@@ -161,6 +169,7 @@ fun HomeLookupSearchScreen(
     val visibleDeals = remember(bestDeals) { bestDeals.take(BestDealsRepository.MAX_BEST_DEALS) }
     val showLatestBox = visibleLaunches.isNotEmpty() || isLatestLaunchesLoading
     val showDealsBox = visibleDeals.isNotEmpty() || isBestDealsLoading
+    val showPriceBox = showBestPhonesByPriceSection || bestPhonesByPrice.isNotEmpty() || isBestPhonesByPriceLoading
     val visibleRecents = remember(recentSearches) { recentSearches.take(6) }
 
     val isActive = isFocused || query.isNotEmpty()
@@ -503,7 +512,7 @@ fun HomeLookupSearchScreen(
                 }
             }
 
-            // 3. Best deals box (4 items sorted by discount + "View all" + "Prices as of" + 16dp gap)
+            // 3. Best deals box (4 compact items sorted by discount + "View all" + "Prices as of" + 16dp gap)
             if (showDealsBox) {
                 item(key = "home_best_deals", contentType = "best_deals") {
                     BestDealsHomeBox(
@@ -514,15 +523,40 @@ fun HomeLookupSearchScreen(
                             focusManager.clearFocus()
                             onBestDealClick(deal)
                         },
-                        onDealBuyClick = { deal ->
-                            focusManager.clearFocus()
-                            onBestDealBuyClick(deal)
-                        },
                         onViewAllClick = {
                             focusManager.clearFocus()
                             onViewAllBestDeals()
                         },
                         modifier = Modifier.padding(top = if (showLatestBox) 16.dp else 20.dp)
+                    )
+                }
+            }
+
+            // 4. Best phones by price box (chips Under ₹10K..60K, default 15K, 4 items + "View all")
+            if (showPriceBox) {
+                item(key = "home_best_phones_by_price", contentType = "best_phones_by_price") {
+                    BestPhonesByPriceHomeBox(
+                        selectedBracket = selectedPriceBracket,
+                        phones = bestPhonesByPrice,
+                        fetchedAtMs = bestPhonesByPriceFetchedAtMs,
+                        isLoading = isBestPhonesByPriceLoading,
+                        onSelectBracket = { bracket ->
+                            focusManager.clearFocus()
+                            onSelectPriceBracket(bracket)
+                        },
+                        onPhoneClick = { phone ->
+                            focusManager.clearFocus()
+                            onBestPricePhoneClick(phone)
+                        },
+                        onRetryClick = {
+                            focusManager.clearFocus()
+                            onRetryBestPhonesByPrice()
+                        },
+                        onViewAllClick = {
+                            focusManager.clearFocus()
+                            onViewAllBestPhonesByPrice()
+                        },
+                        modifier = Modifier.padding(top = if (showDealsBox || showLatestBox) 16.dp else 20.dp)
                     )
                 }
             }

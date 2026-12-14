@@ -131,7 +131,7 @@ fun DealDetailsScreen(
             .testTag("deal_details_screen")
     ) {
         NeoTopHeader(
-            title = "Deal details",
+            title = if (deal.discountPercent > 0) "Deal details" else "Phone details",
             subtitle = effectiveStore.ifBlank { null },
             onBackClick = onBackClick,
             backButtonTestTag = "deal_details_back"
@@ -258,21 +258,23 @@ fun DealDetailsScreen(
                                         .testTag("deal_details_price")
                                 )
 
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = AccentEmerald.copy(alpha = 0.18f),
-                                    border = BorderStroke(0.8.dp, AccentEmerald.copy(alpha = 0.45f)),
-                                    modifier = Modifier.testTag("deal_details_discount")
-                                ) {
-                                    Text(
-                                        text = "${deal.discountPercent}% off",
-                                        style = NeoTextStyles.MonoSmall.copy(
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.Bold
-                                        ),
-                                        color = AccentEmerald,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
+                                if (deal.discountPercent > 0) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = AccentEmerald.copy(alpha = 0.18f),
+                                        border = BorderStroke(0.8.dp, AccentEmerald.copy(alpha = 0.45f)),
+                                        modifier = Modifier.testTag("deal_details_discount")
+                                    ) {
+                                        Text(
+                                            text = "${deal.discountPercent}% off",
+                                            style = NeoTextStyles.MonoSmall.copy(
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = AccentEmerald,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
                                 }
 
                                 if (effectiveStore.isNotBlank()) {
