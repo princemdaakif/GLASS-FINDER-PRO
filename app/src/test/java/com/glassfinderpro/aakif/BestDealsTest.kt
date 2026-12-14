@@ -304,9 +304,9 @@ class BestDealsTest {
     }
 
     @Test
-    fun homeUi_andViewAll_bestDeals_showFixedSkeletons_4CardsOnHome_10InViewAll_andSeparateViewDealLink() {
-        var searchedDeal: String? = null
-        var openedDealLink: BestDealPhone? = null
+    fun homeUi_andViewAll_bestDeals_showFixedSkeletons_4CardsOnHome_10InViewAll_andSeparateBuyAction() {
+        var openedDealDetails: BestDealPhone? = null
+        var boughtDeal: BestDealPhone? = null
         var showViewAll by mutableStateOf(false)
         var dealsState by mutableStateOf<List<BestDealPhone>>(emptyList())
         var isLoadingState by mutableStateOf(true)
@@ -330,8 +330,8 @@ class BestDealsTest {
                         BestDealsViewAllScreen(
                             deals = dealsState,
                             fetchedAtMs = fetchedAtState,
-                            onDealSearchClick = { searchedDeal = it },
-                            onDealViewLinkClick = { openedDealLink = it },
+                            onDealClick = { openedDealDetails = it },
+                            onDealBuyClick = { boughtDeal = it },
                             onBackClick = { showViewAll = false }
                         )
                     } else {
@@ -342,8 +342,8 @@ class BestDealsTest {
                             bestDeals = dealsState,
                             bestDealsFetchedAtMs = fetchedAtState,
                             isBestDealsLoading = isLoadingState,
-                            onBestDealSearchClick = { searchedDeal = it },
-                            onBestDealOpenLink = { openedDealLink = it },
+                            onBestDealClick = { openedDealDetails = it },
+                            onBestDealBuyClick = { boughtDeal = it },
                             onViewAllBestDeals = { showViewAll = true }
                         )
                     }
@@ -377,6 +377,9 @@ class BestDealsTest {
             .assertTextContains("49% off")
             .assertTextContains("Amazon")
             .assertTextContains("₹19,999")
+        composeRule.onNodeWithTag("best_deal_buy_link_0")
+            .assertIsDisplayed()
+            .assertTextContains("Buy")
         composeRule.onNodeWithTag("best_deal_card_3").assertIsDisplayed()
         composeRule.onNodeWithTag("best_deal_card_4").assertDoesNotExist()
         composeRule.onNodeWithTag("home_lookup_list")
@@ -387,16 +390,16 @@ class BestDealsTest {
             .performScrollToNode(hasTestTag("best_deal_card_0"))
         composeRule.waitForIdle()
 
-        // Tapping "View deal" link opens Beebom URL without triggering glass search
-        composeRule.onNodeWithTag("best_deal_view_link_0", useUnmergedTree = true).performClick()
-        assertEquals("https://gadgets.beebom.com/mobile/deal-phone-1", openedDealLink?.beebomDealUrl)
-        assertNull("Tapping View deal link must not search glass", searchedDeal)
+        // Tapping "Buy" triggers direct buy action without opening deal details
+        composeRule.onNodeWithTag("best_deal_buy_link_0", useUnmergedTree = true).performClick()
+        assertEquals("https://gadgets.beebom.com/mobile/deal-phone-1", boughtDeal?.beebomDealUrl)
+        assertNull("Tapping Buy must not open details page", openedDealDetails)
 
-        // Tapping deal card itself triggers glass search
-        openedDealLink = null
+        // Tapping deal card itself opens Deal Details page
+        boughtDeal = null
         composeRule.onNodeWithTag("best_deal_card_0").performClick()
-        assertEquals("Deal Phone 1", searchedDeal)
-        assertNull("Tapping card body must not open Beebom link", openedDealLink)
+        assertEquals("Deal Phone 1", openedDealDetails?.modelName)
+        assertNull("Tapping card body must not trigger direct Buy", boughtDeal)
 
         // Tapping "View all" opens full screen with 10 deals (11th excluded)
         composeRule.onNodeWithTag("best_deals_view_all").performClick()

@@ -409,8 +409,65 @@ class MainActivity : ComponentActivity() {
 
                 val latestLaunchesSnapshot by unifiedSearchViewModel.latestLaunchesSnapshot.collectAsStateWithLifecycle()
                 val isLatestLaunchesRefreshing by unifiedSearchViewModel.isLatestLaunchesRefreshing.collectAsStateWithLifecycle()
+                val isLatestLaunchesLoadingMore by unifiedSearchViewModel.isLatestLaunchesLoadingMore.collectAsStateWithLifecycle()
                 val bestDealsSnapshot by unifiedSearchViewModel.bestDealsSnapshot.collectAsStateWithLifecycle()
                 val isBestDealsRefreshing by unifiedSearchViewModel.isBestDealsRefreshing.collectAsStateWithLifecycle()
+
+                var selectedDealForDetails by remember { mutableStateOf<BestDealPhone?>(null) }
+                var activeDealDetails by remember { mutableStateOf<BeebomDealDetails?>(null) }
+                var isDealDetailsLoading by remember { mutableStateOf(false) }
+                var dealDetailsError by remember { mutableStateOf<String?>(null) }
+                var dealDetailsReloadNonce by remember { mutableIntStateOf(0) }
+                var activeDirectBuyJob by remember { mutableStateOf<Job?>(null) }
+                val context = LocalContext.current
+
+                LaunchedEffect(selectedDealForDetails, dealDetailsReloadNonce) {
+                    val deal = selectedDealForDetails
+                    if (deal == null) {
+                        activeDealDetails = null
+                        isDealDetailsLoading = false
+                        dealDetailsError = null
+                        return@LaunchedEffect
+                    }
+                    val cached = unifiedSearchViewModel.getCachedDealDetails(deal)
+                    activeDealDetails = cached
+                    dealDetailsError = null
+                    val forceFetch = dealDetailsReloadNonce > 0
+                    val now = System.currentTimeMillis()
+                    val isCacheFresh = !forceFetch &&
+                        cached != null &&
+                        cached.fetchedAtMs > 0L &&
+                        (now - cached.fetchedAtMs) < BestDealsRepository.SIX_HOURS_MS
+                    if (isCacheFresh) {
+                        isDealDetailsLoading = false
+                        return@LaunchedEffect
+                    }
+                    isDealDetailsLoading = true
+                    val result = unifiedSearchViewModel.fetchDealDetails(deal, force = forceFetch)
+                    if (selectedDealForDetails?.beebomDealUrl != deal.beebomDealUrl) {
+                        return@LaunchedEffect
+                    }
+                    isDealDetailsLoading = false
+                    when (result) {
+                        is DealDetailsFetchResult.Success -> {
+                            activeDealDetails = result.details
+                            dealDetailsError = null
+                        }
+                        is DealDetailsFetchResult.Blocked -> {
+                            val msg = "Beebom blocked deal details (HTTP ${result.httpStatus})."
+                            if (activeDealDetails == null) {
+                                dealDetailsError = msg
+                            } else {
+                                snackbarHostState.showSnackbar("$msg Showing saved specs.")
+                            }
+                        }
+                        is DealDetailsFetchResult.Failed -> {
+                            if (activeDealDetails == null) {
+                                dealDetailsError = result.reason.ifBlank { "Unable to load deal details." }
+                            }
+                        }
+                    }
+                }
 
                 fun executeUnifiedSearch(
                     query: String,
@@ -418,6 +475,7 @@ class MainActivity : ComponentActivity() {
                     fromLatestLaunches: Boolean = false
                 ) {
                     val q = query.trim()
+                    selectedDealForDetails = null
                     activeFeedViewAll = null
                     unifiedSearchViewModel.dismissAutocomplete()
                     focusManager.clearFocus()
@@ -432,6 +490,35 @@ class MainActivity : ComponentActivity() {
                         saveHistory = !noSearchHistory,
                         fromLatestLaunches = fromLatestLaunches
                     )
+                }
+
+                fun triggerDirectBuy(deal: BestDealPhone) {
+                    val cached = unifiedSearchViewModel.getCachedDealDetails(deal)
+                    if (cached != null) {
+                        val target = DealDetailsRepository.resolveBuyTarget(deal, cached)
+                        val outcome = StoreAppOpener.openStoreBuyTarget(context, target)
+                        if (!outcome.opened) {
+                            scope.launch { snackbarHostState.showSnackbar("Could not open store or browser") }
+                        }
+                        return
+                    }
+                    activeDirectBuyJob?.cancel()
+                    activeDirectBuyJob = scope.launch {
+                        Toast.makeText(
+                            context,
+                            "Opening ${deal.storeName.ifBlank { "store" }} link…",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        val fetched = when (val res = unifiedSearchViewModel.fetchDealDetails(deal, force = false)) {
+                            is DealDetailsFetchResult.Success -> res.details
+                            else -> null
+                        }
+                        val target = DealDetailsRepository.resolveBuyTarget(deal, fetched)
+                        val outcome = StoreAppOpener.openStoreBuyTarget(context, target)
+                        if (!outcome.opened) {
+                            snackbarHostState.showSnackbar("Could not open store or browser")
+                        }
+                    }
                 }
 
                 fun handleAutocompleteSelected(item: AutocompletePhoneItem) {
@@ -475,7 +562,6 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                val context = LocalContext.current
                 var didYouMeanSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
 
                 val voiceSearchState = remember {
@@ -693,7 +779,7 @@ class MainActivity : ComponentActivity() {
                                         OfflineBanner(visible = !isOnline)
                                     }
 
-                                    if (!showSettings && activeTool == null && activeFeedViewAll == null) {
+                                    if (!showSettings && activeTool == null && activeFeedViewAll == null && selectedDealForDetails == null) {
                                         OptInTopBar(
                                             applyStatusBarPadding = !showOfflineBanner,
                                             onToolsClick = {
@@ -701,6 +787,7 @@ class MainActivity : ComponentActivity() {
                                                 showToolsMenu = true
                                             },
                                             onTitleClick = {
+                                                selectedDealForDetails = null
                                                 activeFeedViewAll = null
                                                 searchInputText = ""
                                                 didYouMeanSuggestions = emptyList()
@@ -773,10 +860,12 @@ class MainActivity : ComponentActivity() {
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .then(
-                                            if (activeTool == null && !showSettings && activeFeedViewAll == null) {
+                                            if (activeTool == null && !showSettings && activeFeedViewAll == null && selectedDealForDetails == null) {
                                                 Modifier
                                                     .padding(top = innerPadding.calculateTopPadding())
                                                     .imePadding()
+                                            } else if (activeTool == null && !showSettings && selectedDealForDetails != null) {
+                                                Modifier.padding(top = innerPadding.calculateTopPadding())
                                             } else if (activeTool == null) {
                                                 Modifier.padding(innerPadding)
                                             } else {
@@ -841,9 +930,39 @@ class MainActivity : ComponentActivity() {
                                             settingsInitialPage = SettingsPage.HOME
                                         }
                                     )
+                                } else if (!unifiedUiState.showResultsLayout && selectedDealForDetails != null) {
+                                    val deal = selectedDealForDetails!!
+                                    DealDetailsScreen(
+                                        deal = deal,
+                                        dealsFetchedAtMs = bestDealsSnapshot.fetchedAtMs,
+                                        details = activeDealDetails,
+                                        isLoading = isDealDetailsLoading,
+                                        errorMessage = dealDetailsError,
+                                        onRetryClick = { dealDetailsReloadNonce++ },
+                                        onBuyClick = { target ->
+                                            val outcome = StoreAppOpener.openStoreBuyTarget(context, target)
+                                            if (!outcome.opened) {
+                                                scope.launch { snackbarHostState.showSnackbar("Could not open store or browser") }
+                                            }
+                                        },
+                                        onFindTemperedGlassClick = { modelName ->
+                                            selectedDealForDetails = null
+                                            activeFeedViewAll = null
+                                            executeUnifiedSearch(modelName)
+                                        },
+                                        onBackClick = {
+                                            selectedDealForDetails = null
+                                            dealDetailsReloadNonce = 0
+                                        }
+                                    )
                                 } else if (!unifiedUiState.showResultsLayout && activeFeedViewAll == HomeFeedViewAll.LATEST_LAUNCHES) {
                                     LatestLaunchesViewAllScreen(
                                         launches = latestLaunchesSnapshot.phones,
+                                        hasMore = latestLaunchesSnapshot.hasMorePages,
+                                        isLoadingMore = isLatestLaunchesLoadingMore,
+                                        onLoadMoreClick = {
+                                            unifiedSearchViewModel.loadMoreLatestLaunches()
+                                        },
                                         onPhoneClick = { modelName ->
                                             activeFeedViewAll = null
                                             executeUnifiedSearch(modelName, fromLatestLaunches = true)
@@ -854,14 +973,12 @@ class MainActivity : ComponentActivity() {
                                     BestDealsViewAllScreen(
                                         deals = bestDealsSnapshot.deals,
                                         fetchedAtMs = bestDealsSnapshot.fetchedAtMs,
-                                        onDealSearchClick = { modelName ->
-                                            activeFeedViewAll = null
-                                            executeUnifiedSearch(modelName)
+                                        onDealClick = { deal ->
+                                            dealDetailsReloadNonce = 0
+                                            selectedDealForDetails = deal
                                         },
-                                        onDealViewLinkClick = { deal ->
-                                            if (!openBeebomDealPage(context, deal.beebomDealUrl)) {
-                                                scope.launch { snackbarHostState.showSnackbar("Could not open browser") }
-                                            }
+                                        onDealBuyClick = { deal ->
+                                            triggerDirectBuy(deal)
                                         },
                                         onBackClick = { activeFeedViewAll = null }
                                     )
@@ -941,13 +1058,12 @@ class MainActivity : ComponentActivity() {
                                         bestDeals = bestDealsSnapshot.deals,
                                         bestDealsFetchedAtMs = bestDealsSnapshot.fetchedAtMs,
                                         isBestDealsLoading = isBestDealsRefreshing,
-                                        onBestDealSearchClick = { modelName ->
-                                            executeUnifiedSearch(modelName)
+                                        onBestDealClick = { deal ->
+                                            dealDetailsReloadNonce = 0
+                                            selectedDealForDetails = deal
                                         },
-                                        onBestDealOpenLink = { deal ->
-                                            if (!openBeebomDealPage(context, deal.beebomDealUrl)) {
-                                                scope.launch { snackbarHostState.showSnackbar("Could not open browser") }
-                                            }
+                                        onBestDealBuyClick = { deal ->
+                                            triggerDirectBuy(deal)
                                         },
                                         onViewAllBestDeals = {
                                             activeFeedViewAll = HomeFeedViewAll.BEST_DEALS

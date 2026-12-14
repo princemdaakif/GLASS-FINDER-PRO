@@ -36,9 +36,21 @@ data class LatestLaunchPhone(
 )
 
 @Immutable
+data class LatestLaunchMonthGroup(
+    val monthKey: String,
+    val monthLabel: String,
+    val phones: List<LatestLaunchPhone>
+)
+
+internal const val LATEST_LAUNCHES_SCHEMA_VERSION = 2
+
+@Immutable
 data class LatestLaunchesSnapshot(
     val phones: List<LatestLaunchPhone> = emptyList(),
-    val fetchedAtMs: Long = 0L
+    val fetchedAtMs: Long = 0L,
+    val nextPageToLoad: Int = 2,
+    val hasMorePages: Boolean = false,
+    val schemaVersion: Int = LATEST_LAUNCHES_SCHEMA_VERSION
 )
 
 sealed class LatestLaunchesFetchResult {
@@ -50,14 +62,16 @@ sealed class LatestLaunchesFetchResult {
 }
 
 /**
- * Fetches and caches the top 10 newest launched phones from Beebom
- * (`https://gadgets.beebom.com/latest-mobile-phones`) using OkHttp + Jsoup.
+ * Fetches and caches newest launched India phones from Beebom
+ * (`https://gadgets.beebom.com/latest-mobile-phones` and `?page=N`) using OkHttp + Jsoup.
  *
  * Rules enforced:
  * - Zero API keys, tokens, AI, or hardcoded/invented model names.
  * - Parses Beebom's verified live Astro island data (`astro-island[props*=initialMobiles]`)
  *   with DOM card fallback (`div.mobile-item`).
  * - Keeps only launched phones dated today or earlier, sorted newest-first, one entry per model.
+ * - Initial refresh loads up to 30 launched phones across the site's paginated pages (Home displays 4;
+ *   View All shows 30 grouped by month with "Load more" fetching subsequent pages).
  * - Never bypasses blocks/captchas; detects and reports blocked or changed pages honestly while
  *   preserving the previously saved list.
  * - Pre-caches phone photos via Coil disk cache for offline availability.
@@ -66,7 +80,7 @@ class LatestLaunchesRepository internal constructor(
     context: Context,
     private val prefsName: String = PREFS_NAME,
     private val clock: () -> Long = { System.currentTimeMillis() },
-    private val htmlFetcher: (() -> HtmlFetchOutcome)? = null
+    private val pagedHtmlFetcher: ((Int) -> HtmlFetchOutcome)? = null
 ) {
 
     internal sealed class HtmlFetchOutcome {
@@ -87,6 +101,9 @@ class LatestLaunchesRepository internal constructor(
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
 
+    private val _isLoadingMore = MutableStateFlow(false)
+    val isLoadingMore: StateFlow<Boolean> = _isLoadingMore.asStateFlow()
+
     private val _statusWarning = MutableStateFlow<String?>(null)
     val statusWarning: StateFlow<String?> = _statusWarning.asStateFlow()
 
@@ -94,6 +111,18 @@ class LatestLaunchesRepository internal constructor(
 
     fun clearStatusWarning() {
         _statusWarning.value = null
+    }
+
+    private fun fetchPageOutcome(page: Int): HtmlFetchOutcome {
+        return try {
+            if (pagedHtmlFetcher != null) {
+                pagedHtmlFetcher.invoke(page)
+            } else {
+                fetchLiveHtmlPage(appContext, page)
+            }
+        } catch (t: Throwable) {
+            HtmlFetchOutcome.Error(t.message ?: "Network error")
+        }
     }
 
     /**
@@ -108,70 +137,209 @@ class LatestLaunchesRepository internal constructor(
         refreshMutex.withLock {
             val current = _snapshot.value
             val now = clock()
-            if (!force && current.phones.isNotEmpty() && current.fetchedAtMs > 0L && (now - current.fetchedAtMs) < maxAgeMs) {
+            if (!force &&
+                current.schemaVersion >= SNAPSHOT_SCHEMA_VERSION &&
+                current.phones.isNotEmpty() &&
+                current.fetchedAtMs > 0L &&
+                (now - current.fetchedAtMs) < maxAgeMs
+            ) {
                 precacheLaunchImages(current.phones)
                 return@withLock LatestLaunchesFetchResult.Success(current)
             }
 
             _isRefreshing.value = true
             try {
-                val fetchOutcome = try {
-                    if (htmlFetcher != null) {
-                        htmlFetcher.invoke()
-                    } else {
-                        fetchLiveHtml(appContext)
-                    }
-                } catch (t: Throwable) {
-                    HtmlFetchOutcome.Error(t.message ?: "Network error")
-                }
+                val todayIndiaEpochDay = currentIndiaEpochDay(now)
+                val accumulated = LinkedHashMap<String, LaunchCandidate>()
+                var currentPage = 1
+                var lastPageHadNext = false
+                var pagesScanned = 0
+                var sawAnyDateAcrossPages = false
 
-                when (fetchOutcome) {
-                    is HtmlFetchOutcome.Blocked -> {
-                        val warningMsg = "Beebom blocked Latest Launches (HTTP ${fetchOutcome.httpStatus}). Keeping saved list."
-                        safeLogW("Beebom blocked request (NOT bypassed): HTTP ${fetchOutcome.httpStatus} - ${fetchOutcome.reason}")
-                        _statusWarning.value = warningMsg
-                        LatestLaunchesFetchResult.Blocked(fetchOutcome.httpStatus, fetchOutcome.reason)
-                    }
-                    is HtmlFetchOutcome.Error -> {
-                        safeLogW("Latest launches fetch failed (keeping saved list): ${fetchOutcome.reason}")
-                        LatestLaunchesFetchResult.Failed(fetchOutcome.reason)
-                    }
-                    is HtmlFetchOutcome.Ok -> {
-                        val todayIndiaEpochDay = currentIndiaEpochDay(now)
-                        when (val parsed = parseLatestLaunchesFromHtml(fetchOutcome.html, todayIndiaEpochDay)) {
-                            is ParseOutcome.Success -> {
-                                val updated = LatestLaunchesSnapshot(
-                                    phones = parsed.phones.take(MAX_LATEST_LAUNCHES),
-                                    fetchedAtMs = now
-                                )
-                                saveSnapshot(updated)
-                                _snapshot.value = updated
-                                _statusWarning.value = null
-                                precacheLaunchImages(updated.phones)
-                                safeLogI("Saved ${updated.phones.size} Beebom latest launches: ${updated.phones.joinToString { "${it.modelName} (${it.launchDateDisplay})" }}")
-                                LatestLaunchesFetchResult.Success(updated)
+                while (pagesScanned < MAX_INITIAL_FETCH_PAGES) {
+                    val fetchOutcome = fetchPageOutcome(currentPage)
+                    when (fetchOutcome) {
+                        is HtmlFetchOutcome.Blocked -> {
+                            val warningMsg = "Beebom blocked Latest Launches (HTTP ${fetchOutcome.httpStatus}). Keeping saved list."
+                            safeLogW("Beebom blocked request on page $currentPage (NOT bypassed): HTTP ${fetchOutcome.httpStatus} - ${fetchOutcome.reason}")
+                            _statusWarning.value = warningMsg
+                            return@withLock LatestLaunchesFetchResult.Blocked(fetchOutcome.httpStatus, fetchOutcome.reason)
+                        }
+                        is HtmlFetchOutcome.Error -> {
+                            if (currentPage == 1 || accumulated.isEmpty()) {
+                                safeLogW("Latest launches fetch failed (keeping saved list): ${fetchOutcome.reason}")
+                                return@withLock LatestLaunchesFetchResult.Failed(fetchOutcome.reason)
                             }
-                            is ParseOutcome.MissingDates -> {
-                                val warningMsg = "Beebom Latest Launches page has no readable dates. Keeping saved list."
-                                safeLogW("Beebom latest launches missing dates: ${parsed.reason}")
-                                _statusWarning.value = warningMsg
-                                LatestLaunchesFetchResult.MissingDates(parsed.reason)
-                            }
-                            is ParseOutcome.StructureChanged -> {
-                                val warningMsg = "Beebom Latest Launches page layout changed. Keeping saved list."
-                                safeLogW("Beebom page structure changed: ${parsed.reason}")
-                                _statusWarning.value = warningMsg
-                                LatestLaunchesFetchResult.StructureChanged(parsed.reason)
-                            }
-                            is ParseOutcome.Empty -> {
-                                safeLogW("Latest launches parse returned empty list (keeping saved list): ${parsed.reason}")
-                                LatestLaunchesFetchResult.Failed(parsed.reason)
+                            lastPageHadNext = true
+                            break
+                        }
+                        is HtmlFetchOutcome.Ok -> {
+                            when (val parsed = parsePageCandidatesFromHtml(fetchOutcome.html, todayIndiaEpochDay, pageNumber = currentPage)) {
+                                is PageParseOutcome.Success -> {
+                                    sawAnyDateAcrossPages = true
+                                    lastPageHadNext = parsed.hasNextPage
+                                    mergeCandidateMaps(accumulated, parsed.candidates)
+                                }
+                                is PageParseOutcome.MissingDates -> {
+                                    if (currentPage == 1 && accumulated.isEmpty()) {
+                                        val warningMsg = "Beebom Latest Launches page has no readable dates. Keeping saved list."
+                                        safeLogW("Beebom latest launches missing dates: ${parsed.reason}")
+                                        _statusWarning.value = warningMsg
+                                        return@withLock LatestLaunchesFetchResult.MissingDates(parsed.reason)
+                                    }
+                                    lastPageHadNext = false
+                                    break
+                                }
+                                is PageParseOutcome.StructureChanged -> {
+                                    if (currentPage == 1 && accumulated.isEmpty()) {
+                                        val warningMsg = "Beebom Latest Launches page layout changed. Keeping saved list."
+                                        safeLogW("Beebom page structure changed: ${parsed.reason}")
+                                        _statusWarning.value = warningMsg
+                                        return@withLock LatestLaunchesFetchResult.StructureChanged(parsed.reason)
+                                    }
+                                    lastPageHadNext = false
+                                    break
+                                }
+                                is PageParseOutcome.Empty -> {
+                                    sawAnyDateAcrossPages = true
+                                    lastPageHadNext = parsed.hasNextPage
+                                }
                             }
                         }
                     }
+
+                    pagesScanned++
+                    if (accumulated.size >= MAX_LATEST_LAUNCHES || !lastPageHadNext) {
+                        break
+                    }
+                    currentPage++
                 }
+
+                if (!sawAnyDateAcrossPages && accumulated.isEmpty()) {
+                    return@withLock LatestLaunchesFetchResult.Failed("Latest launches returned empty data")
+                }
+
+                val sortedAll = sortCandidatesNewestFirst(accumulated.values)
+                if (sortedAll.isEmpty()) {
+                    return@withLock LatestLaunchesFetchResult.Failed("No already-launched phones remained after filtering")
+                }
+
+                val hasOverflow = sortedAll.size > MAX_LATEST_LAUNCHES
+                val initialPhones = sortedAll.take(MAX_LATEST_LAUNCHES)
+                val nextPage = when {
+                    hasOverflow -> currentPage
+                    lastPageHadNext -> currentPage + 1
+                    else -> currentPage + 1
+                }
+                val hasMore = hasOverflow || lastPageHadNext
+
+                val updated = LatestLaunchesSnapshot(
+                    phones = initialPhones,
+                    fetchedAtMs = now,
+                    nextPageToLoad = nextPage,
+                    hasMorePages = hasMore
+                )
+                saveSnapshot(updated)
+                _snapshot.value = updated
+                _statusWarning.value = null
+                precacheLaunchImages(updated.phones)
+                safeLogI("Saved ${updated.phones.size} Beebom latest launches (pages=$pagesScanned, hasMore=$hasMore)")
+                LatestLaunchesFetchResult.Success(updated)
             } finally {
                 _isRefreshing.value = false
+            }
+        }
+    }
+
+    /**
+     * Loads additional older launched phones from Beebom's next `?page=N` pages and appends them
+     * deduplicated and sorted newest-first. Preserves already-loaded phones if blocked or failed.
+     */
+    suspend fun loadMore(): LatestLaunchesFetchResult = withContext(Dispatchers.IO) {
+        refreshMutex.withLock {
+            val current = _snapshot.value
+            if (!current.hasMorePages) {
+                return@withLock LatestLaunchesFetchResult.Success(current)
+            }
+
+            _isLoadingMore.value = true
+            try {
+                val now = clock()
+                val todayIndiaEpochDay = currentIndiaEpochDay(now)
+                val existingKeys = current.phones.mapTo(HashSet()) { canonicalModelKey(it.modelName) }
+                val mergedByKey = LinkedHashMap<String, LatestLaunchPhone>(current.phones.size + 30)
+                current.phones.forEach { phone ->
+                    mergedByKey[canonicalModelKey(phone.modelName)] = phone
+                }
+
+                var page = current.nextPageToLoad.coerceAtLeast(1)
+                var hasNextOnSite = current.hasMorePages
+                var addedCount = 0
+                var pagesAttempted = 0
+
+                while (pagesAttempted < MAX_LOAD_MORE_PAGES_PER_TAP) {
+                    val outcome = fetchPageOutcome(page)
+                    when (outcome) {
+                        is HtmlFetchOutcome.Blocked -> {
+                            val warningMsg = "Beebom blocked loading more launches (HTTP ${outcome.httpStatus}). Keeping current list."
+                            safeLogW("Beebom blocked loadMore page $page (NOT bypassed): HTTP ${outcome.httpStatus}")
+                            _statusWarning.value = warningMsg
+                            return@withLock LatestLaunchesFetchResult.Blocked(outcome.httpStatus, outcome.reason)
+                        }
+                        is HtmlFetchOutcome.Error -> {
+                            safeLogW("Load more failed on page $page: ${outcome.reason}")
+                            if (addedCount == 0) {
+                                return@withLock LatestLaunchesFetchResult.Failed(outcome.reason)
+                            }
+                            break
+                        }
+                        is HtmlFetchOutcome.Ok -> {
+                            when (val parsed = parsePageCandidatesFromHtml(outcome.html, todayIndiaEpochDay, pageNumber = page)) {
+                                is PageParseOutcome.Success -> {
+                                    hasNextOnSite = parsed.hasNextPage
+                                    val newPhones = sortCandidatesNewestFirst(parsed.candidates)
+                                    for (phone in newPhones) {
+                                        val key = canonicalModelKey(phone.modelName)
+                                        if (existingKeys.add(key)) {
+                                            mergedByKey[key] = phone
+                                            addedCount++
+                                        }
+                                    }
+                                }
+                                is PageParseOutcome.Empty -> {
+                                    hasNextOnSite = parsed.hasNextPage
+                                }
+                                is PageParseOutcome.MissingDates,
+                                is PageParseOutcome.StructureChanged -> {
+                                    hasNextOnSite = false
+                                    break
+                                }
+                            }
+                        }
+                    }
+
+                    pagesAttempted++
+                    page++
+                    if ((addedCount >= LOAD_MORE_BATCH_TARGET) || !hasNextOnSite) {
+                        break
+                    }
+                }
+
+                val sortedCombined = mergedByKey.values.sortedByDescending { it.launchDateEpochDay }
+                val updated = LatestLaunchesSnapshot(
+                    phones = sortedCombined,
+                    fetchedAtMs = if (current.fetchedAtMs > 0L) current.fetchedAtMs else now,
+                    nextPageToLoad = page,
+                    hasMorePages = hasNextOnSite
+                )
+                saveSnapshot(updated)
+                _snapshot.value = updated
+                _statusWarning.value = null
+                precacheLaunchImages(updated.phones)
+                safeLogI("Loaded +$addedCount more launches (total=${updated.phones.size}, nextPage=$page, hasMore=$hasNextOnSite)")
+                LatestLaunchesFetchResult.Success(updated)
+            } finally {
+                _isLoadingMore.value = false
             }
         }
     }
@@ -186,8 +354,9 @@ class LatestLaunchesRepository internal constructor(
                 val req = ImageRequest.Builder(appContext)
                     .data(url)
                     .addHeader("User-Agent", MOBILE_USER_AGENT)
+                    .size(160, 160)
                     .diskCachePolicy(CachePolicy.ENABLED)
-                    .memoryCachePolicy(CachePolicy.ENABLED)
+                    .memoryCachePolicy(CachePolicy.DISABLED)
                     .build()
                 loader.enqueue(req)
             }
@@ -199,7 +368,7 @@ class LatestLaunchesRepository internal constructor(
         if (snapshot.phones.isEmpty()) return
         try {
             val arr = JSONArray()
-            for (phone in snapshot.phones.take(MAX_LATEST_LAUNCHES)) {
+            for (phone in snapshot.phones) {
                 arr.put(
                     JSONObject().apply {
                         put("modelName", phone.modelName)
@@ -210,7 +379,10 @@ class LatestLaunchesRepository internal constructor(
                 )
             }
             val root = JSONObject().apply {
+                put("schemaVersion", snapshot.schemaVersion)
                 put("fetchedAtMs", snapshot.fetchedAtMs)
+                put("nextPageToLoad", snapshot.nextPageToLoad)
+                put("hasMorePages", snapshot.hasMorePages)
                 put("phones", arr)
             }
             prefs.edit().putString(KEY_SNAPSHOT_JSON, root.toString()).apply()
@@ -223,7 +395,10 @@ class LatestLaunchesRepository internal constructor(
         return try {
             val raw = prefs.getString(KEY_SNAPSHOT_JSON, null) ?: return LatestLaunchesSnapshot()
             val root = JSONObject(raw)
+            val schemaVersion = root.optInt("schemaVersion", 1)
             val fetchedAtMs = root.optLong("fetchedAtMs", 0L)
+            val nextPageToLoad = root.optInt("nextPageToLoad", 2).coerceAtLeast(1)
+            val hasMorePages = root.optBoolean("hasMorePages", false)
             val arr = root.optJSONArray("phones") ?: return LatestLaunchesSnapshot()
             val phones = ArrayList<LatestLaunchPhone>(arr.length())
             for (i in 0 until arr.length()) {
@@ -244,8 +419,11 @@ class LatestLaunchesRepository internal constructor(
                 }
             }
             LatestLaunchesSnapshot(
-                phones = phones.take(MAX_LATEST_LAUNCHES),
-                fetchedAtMs = fetchedAtMs
+                phones = phones.sortedByDescending { it.launchDateEpochDay },
+                fetchedAtMs = fetchedAtMs,
+                nextPageToLoad = nextPageToLoad,
+                hasMorePages = hasMorePages,
+                schemaVersion = schemaVersion
             )
         } catch (_: Throwable) {
             LatestLaunchesSnapshot()
@@ -273,9 +451,33 @@ class LatestLaunchesRepository internal constructor(
         data class Empty(val reason: String) : ParseOutcome()
     }
 
+    internal sealed class PageParseOutcome {
+        data class Success(
+            val candidates: List<LaunchCandidate>,
+            val hasNextPage: Boolean
+        ) : PageParseOutcome()
+        data class MissingDates(val reason: String) : PageParseOutcome()
+        data class StructureChanged(val reason: String) : PageParseOutcome()
+        data class Empty(val reason: String, val hasNextPage: Boolean) : PageParseOutcome()
+    }
+
+    internal data class LaunchCandidate(
+        val cleanName: String,
+        val hadVariantSuffix: Boolean,
+        val launchDateDisplay: String,
+        val launchDateEpochDay: Long,
+        val imageUrl: String,
+        val originalIndex: Int
+    )
+
     companion object {
         const val SOURCE_URL = "https://gadgets.beebom.com/latest-mobile-phones"
-        const val MAX_LATEST_LAUNCHES = 10
+        const val HOME_PREVIEW_LAUNCHES = 4
+        const val MAX_LATEST_LAUNCHES = 30
+        private const val SNAPSHOT_SCHEMA_VERSION = LATEST_LAUNCHES_SCHEMA_VERSION
+        private const val MAX_INITIAL_FETCH_PAGES = 6
+        private const val MAX_LOAD_MORE_PAGES_PER_TAP = 3
+        private const val LOAD_MORE_BATCH_TARGET = 12
         const val SIX_HOURS_MS = 6L * 60L * 60L * 1000L
         const val ONE_DAY_MS = 24L * 60L * 60L * 1000L
         private const val PREFS_NAME = "glass_finder_latest_launches_v2"
@@ -352,8 +554,64 @@ class LatestLaunchesRepository internal constructor(
                 context = context,
                 prefsName = prefsName,
                 clock = clock,
-                htmlFetcher = htmlFetcher
+                pagedHtmlFetcher = { page ->
+                    if (page == 1) {
+                        htmlFetcher.invoke()
+                    } else {
+                        HtmlFetchOutcome.Error("No additional pages")
+                    }
+                }
             )
+        }
+
+        internal fun createForTestingPaged(
+            context: Context,
+            prefsName: String,
+            clock: () -> Long,
+            pagedHtmlFetcher: (Int) -> HtmlFetchOutcome
+        ): LatestLaunchesRepository {
+            return LatestLaunchesRepository(
+                context = context,
+                prefsName = prefsName,
+                clock = clock,
+                pagedHtmlFetcher = pagedHtmlFetcher
+            )
+        }
+
+        internal fun buildPageUrl(page: Int): String {
+            return if (page <= 1) SOURCE_URL else "$SOURCE_URL?page=$page"
+        }
+
+        internal fun groupLaunchesByMonth(phones: List<LatestLaunchPhone>): List<LatestLaunchMonthGroup> {
+            if (phones.isEmpty()) return emptyList()
+            val utc = TimeZone.getTimeZone("UTC")
+            val labelFmt = SimpleDateFormat("MMMM yyyy", Locale.ENGLISH).apply {
+                timeZone = utc
+            }
+            val keyFmt = SimpleDateFormat("yyyy-MM", Locale.ENGLISH).apply {
+                timeZone = utc
+            }
+            val sorted = phones.sortedByDescending { it.launchDateEpochDay }
+            val buckets = LinkedHashMap<String, Pair<String, MutableList<LatestLaunchPhone>>>()
+            for (phone in sorted) {
+                val dateMs = phone.launchDateEpochDay * 86_400_000L
+                val dateObj = java.util.Date(dateMs)
+                val key = keyFmt.format(dateObj)
+                val label = labelFmt.format(dateObj)
+                val existing = buckets[key]
+                if (existing == null) {
+                    buckets[key] = label to mutableListOf(phone)
+                } else {
+                    existing.second.add(phone)
+                }
+            }
+            return buckets.entries.map { (key, pair) ->
+                LatestLaunchMonthGroup(
+                    monthKey = key,
+                    monthLabel = pair.first,
+                    phones = pair.second
+                )
+            }
         }
 
         internal fun currentIndiaEpochDay(nowMs: Long = System.currentTimeMillis()): Long {
@@ -368,7 +626,9 @@ class LatestLaunchesRepository internal constructor(
             )
         }
 
-        internal fun fetchLiveHtml(context: Context?): HtmlFetchOutcome {
+        internal fun fetchLiveHtml(context: Context?): HtmlFetchOutcome = fetchLiveHtmlPage(context, 1)
+
+        internal fun fetchLiveHtmlPage(context: Context?, page: Int): HtmlFetchOutcome {
             val client = if (context != null) {
                 NetworkHelper.sharedClient(context).newBuilder()
                     .followRedirects(true)
@@ -385,8 +645,9 @@ class LatestLaunchesRepository internal constructor(
                     .build()
             }
 
+            val targetUrl = buildPageUrl(page)
             val req = Request.Builder()
-                .url(SOURCE_URL)
+                .url(targetUrl)
                 .header("User-Agent", MOBILE_USER_AGENT)
                 .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                 .header("Accept-Language", "en-IN,en-US;q=0.9,en;q=0.8")
@@ -667,22 +928,90 @@ class LatestLaunchesRepository internal constructor(
             return out
         }
 
-        internal fun parseLatestLaunchesFromHtml(
+        private fun hasNextPageLink(doc: org.jsoup.nodes.Document, currentPage: Int): Boolean {
+            val nextPageRegex = Regex("""(?:[?&]page=${currentPage + 1}\b|/page/${currentPage + 1}\b)""")
+            for (link in doc.select("a[href]")) {
+                val href = link.attr("href").trim()
+                if (href.isBlank() || href == "#") continue
+                val disabled = link.hasAttr("disabled") ||
+                    link.attr("aria-disabled").equals("true", ignoreCase = true) ||
+                    link.className().contains("disabled", ignoreCase = true)
+                if (disabled) continue
+                if (nextPageRegex.containsMatchIn(href)) return true
+                val txt = link.text().trim()
+                if (txt.equals("Next", ignoreCase = true) || txt.equals("Next Page", ignoreCase = true)) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        private fun mergeCandidateMaps(
+            byModelKey: LinkedHashMap<String, LaunchCandidate>,
+            incoming: List<LaunchCandidate>
+        ) {
+            for (candidate in incoming) {
+                val modelKey = canonicalModelKey(candidate.cleanName)
+                if (modelKey.isEmpty()) continue
+                val existing = byModelKey[modelKey]
+                if (existing == null) {
+                    byModelKey[modelKey] = candidate
+                } else {
+                    val preferredName = when {
+                        existing.hadVariantSuffix && !candidate.hadVariantSuffix -> candidate.cleanName
+                        !existing.hadVariantSuffix && candidate.hadVariantSuffix -> existing.cleanName
+                        else -> existing.cleanName
+                    }
+                    val earliestEpoch = minOf(existing.launchDateEpochDay, candidate.launchDateEpochDay)
+                    val earliestDisplay = if (existing.launchDateEpochDay <= candidate.launchDateEpochDay) {
+                        existing.launchDateDisplay
+                    } else {
+                        candidate.launchDateDisplay
+                    }
+                    byModelKey[modelKey] = existing.copy(
+                        cleanName = preferredName,
+                        hadVariantSuffix = existing.hadVariantSuffix && candidate.hadVariantSuffix,
+                        launchDateEpochDay = earliestEpoch,
+                        launchDateDisplay = earliestDisplay,
+                        imageUrl = existing.imageUrl.ifBlank { candidate.imageUrl },
+                        originalIndex = minOf(existing.originalIndex, candidate.originalIndex)
+                    )
+                }
+            }
+        }
+
+        internal fun sortCandidatesNewestFirst(candidates: Collection<LaunchCandidate>): List<LatestLaunchPhone> {
+            return candidates
+                .sortedWith(
+                    compareByDescending<LaunchCandidate> { it.launchDateEpochDay }
+                        .thenBy { it.originalIndex }
+                )
+                .map {
+                    LatestLaunchPhone(
+                        modelName = it.cleanName,
+                        launchDateDisplay = it.launchDateDisplay,
+                        launchDateEpochDay = it.launchDateEpochDay,
+                        imageUrl = it.imageUrl
+                    )
+                }
+        }
+
+        internal fun parsePageCandidatesFromHtml(
             html: String,
-            todayIndiaEpochDay: Long = currentIndiaEpochDay()
-        ): ParseOutcome {
-            val doc = Jsoup.parse(html, SOURCE_URL)
+            todayIndiaEpochDay: Long = currentIndiaEpochDay(),
+            pageNumber: Int = 1
+        ): PageParseOutcome {
+            val doc = Jsoup.parse(html, buildPageUrl(pageNumber))
             val astroEntries = extractFromAstroIslands(doc)
             val domEntries = extractFromDomCards(doc)
             val rawEntries = astroEntries.ifEmpty { domEntries }
 
             if (rawEntries.isEmpty()) {
-                return ParseOutcome.StructureChanged(
+                return PageParseOutcome.StructureChanged(
                     "No mobile entries found on Beebom (checked astro-island[props*=initialMobiles] and div.mobile-item)"
                 )
             }
 
-            // Build quick image fallback map from DOM/Astro if either lacks image
             val imageByKey = HashMap<String, String>()
             for (e in domEntries + astroEntries) {
                 if (e.imageUrl.isNotBlank()) {
@@ -690,17 +1019,9 @@ class LatestLaunchesRepository internal constructor(
                 }
             }
 
-            data class Candidate(
-                val cleanName: String,
-                val hadVariantSuffix: Boolean,
-                val launchDateDisplay: String,
-                val launchDateEpochDay: Long,
-                val imageUrl: String,
-                val originalIndex: Int
-            )
-
             var itemsWithAnyDate = 0
-            val byModelKey = LinkedHashMap<String, Candidate>()
+            val byModelKey = LinkedHashMap<String, LaunchCandidate>()
+            val pageBaseOffset = (pageNumber - 1).coerceAtLeast(0) * 1000
 
             for (entry in rawEntries) {
                 val rawTitle = entry.name.trim()
@@ -716,7 +1037,6 @@ class LatestLaunchesRepository internal constructor(
                     continue
                 }
 
-                val statusAndTag = "${entry.marketStatus} ${entry.tag} ${entry.cardText}".trim()
                 if (UPCOMING_OR_RUMOURED_REGEX.containsMatchIn(entry.marketStatus) ||
                     UPCOMING_OR_RUMOURED_REGEX.containsMatchIn(entry.tag) ||
                     UPCOMING_OR_RUMOURED_REGEX.containsMatchIn(rawTitle)
@@ -746,64 +1066,47 @@ class LatestLaunchesRepository internal constructor(
 
                 val resolvedImg = entry.imageUrl.ifBlank { imageByKey[modelKey].orEmpty() }
 
-                val candidate = Candidate(
+                val candidate = LaunchCandidate(
                     cleanName = cleanName,
                     hadVariantSuffix = hadVariantSuffix,
                     launchDateDisplay = displayDate,
                     launchDateEpochDay = epochDay,
                     imageUrl = resolvedImg,
-                    originalIndex = entry.index
+                    originalIndex = pageBaseOffset + entry.index
                 )
 
-                val existing = byModelKey[modelKey]
-                if (existing == null) {
-                    byModelKey[modelKey] = candidate
-                } else {
-                    val preferredName = when {
-                        existing.hadVariantSuffix && !candidate.hadVariantSuffix -> candidate.cleanName
-                        !existing.hadVariantSuffix && candidate.hadVariantSuffix -> existing.cleanName
-                        else -> existing.cleanName
-                    }
-                    val earliestEpoch = minOf(existing.launchDateEpochDay, candidate.launchDateEpochDay)
-                    val earliestDisplay = if (existing.launchDateEpochDay <= candidate.launchDateEpochDay) {
-                        existing.launchDateDisplay
-                    } else {
-                        candidate.launchDateDisplay
-                    }
-                    byModelKey[modelKey] = existing.copy(
-                        cleanName = preferredName,
-                        hadVariantSuffix = existing.hadVariantSuffix && candidate.hadVariantSuffix,
-                        launchDateEpochDay = earliestEpoch,
-                        launchDateDisplay = earliestDisplay,
-                        imageUrl = existing.imageUrl.ifBlank { candidate.imageUrl },
-                        originalIndex = minOf(existing.originalIndex, candidate.originalIndex)
-                    )
-                }
+                mergeCandidateMaps(byModelKey, listOf(candidate))
             }
 
             if (itemsWithAnyDate == 0) {
-                return ParseOutcome.MissingDates("Found ${rawEntries.size} items on Beebom, but none had a readable launch date")
+                return PageParseOutcome.MissingDates("Found ${rawEntries.size} items on Beebom, but none had a readable launch date")
             }
 
-            val sortedTop10 = byModelKey.values
-                .sortedWith(
-                    compareByDescending<Candidate> { it.launchDateEpochDay }
-                        .thenBy { it.originalIndex }
+            val hasNext = hasNextPageLink(doc, pageNumber)
+            return if (byModelKey.isEmpty()) {
+                PageParseOutcome.Empty(
+                    reason = "No already-launched phones remained after filtering upcoming/rumoured/tablets",
+                    hasNextPage = hasNext
                 )
-                .take(MAX_LATEST_LAUNCHES)
-                .map {
-                    LatestLaunchPhone(
-                        modelName = it.cleanName,
-                        launchDateDisplay = it.launchDateDisplay,
-                        launchDateEpochDay = it.launchDateEpochDay,
-                        imageUrl = it.imageUrl
-                    )
-                }
-
-            return if (sortedTop10.isEmpty()) {
-                ParseOutcome.Empty("No already-launched phones remained after filtering upcoming/rumoured/tablets")
             } else {
-                ParseOutcome.Success(sortedTop10)
+                PageParseOutcome.Success(
+                    candidates = byModelKey.values.toList(),
+                    hasNextPage = hasNext
+                )
+            }
+        }
+
+        internal fun parseLatestLaunchesFromHtml(
+            html: String,
+            todayIndiaEpochDay: Long = currentIndiaEpochDay()
+        ): ParseOutcome {
+            return when (val pageOutcome = parsePageCandidatesFromHtml(html, todayIndiaEpochDay, pageNumber = 1)) {
+                is PageParseOutcome.Success -> ParseOutcome.Success(
+                    sortCandidatesNewestFirst(pageOutcome.candidates).take(MAX_LATEST_LAUNCHES)
+                )
+                is PageParseOutcome.MissingDates -> ParseOutcome.MissingDates(pageOutcome.reason)
+                is PageParseOutcome.StructureChanged -> ParseOutcome.StructureChanged(pageOutcome.reason)
+                is PageParseOutcome.Empty -> ParseOutcome.Empty(pageOutcome.reason)
             }
         }
 

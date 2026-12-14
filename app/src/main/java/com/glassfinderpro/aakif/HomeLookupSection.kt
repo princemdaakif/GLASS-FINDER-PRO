@@ -126,8 +126,8 @@ fun HomeLookupSearchScreen(
     bestDeals: List<BestDealPhone> = emptyList(),
     bestDealsFetchedAtMs: Long = 0L,
     isBestDealsLoading: Boolean = false,
-    onBestDealSearchClick: (String) -> Unit = {},
-    onBestDealOpenLink: (BestDealPhone) -> Unit = {},
+    onBestDealClick: (BestDealPhone) -> Unit = {},
+    onBestDealBuyClick: (BestDealPhone) -> Unit = {},
     onViewAllBestDeals: () -> Unit = {},
     recentSearches: List<RecentSearch> = emptyList(),
     onRecentSearchClick: (String) -> Unit = {},
@@ -155,7 +155,9 @@ fun HomeLookupSearchScreen(
 
     val navBarBottomPadding = bottomSafePaddingOverride
         ?: WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val visibleLaunches = remember(latestLaunches) { latestLaunches.take(LatestLaunchesRepository.MAX_LATEST_LAUNCHES) }
+    val visibleLaunches = remember(latestLaunches) {
+        latestLaunches.take(LatestLaunchesRepository.HOME_PREVIEW_LAUNCHES)
+    }
     val visibleDeals = remember(bestDeals) { bestDeals.take(BestDealsRepository.MAX_BEST_DEALS) }
     val showLatestBox = visibleLaunches.isNotEmpty() || isLatestLaunchesLoading
     val showDealsBox = visibleDeals.isNotEmpty() || isBestDealsLoading
@@ -508,13 +510,13 @@ fun HomeLookupSearchScreen(
                         deals = visibleDeals,
                         fetchedAtMs = bestDealsFetchedAtMs,
                         isLoading = isBestDealsLoading,
-                        onDealSearchClick = { modelName ->
+                        onDealClick = { deal ->
                             focusManager.clearFocus()
-                            onBestDealSearchClick(modelName)
+                            onBestDealClick(deal)
                         },
-                        onDealViewLinkClick = { deal ->
+                        onDealBuyClick = { deal ->
                             focusManager.clearFocus()
-                            onBestDealOpenLink(deal)
+                            onBestDealBuyClick(deal)
                         },
                         onViewAllClick = {
                             focusManager.clearFocus()

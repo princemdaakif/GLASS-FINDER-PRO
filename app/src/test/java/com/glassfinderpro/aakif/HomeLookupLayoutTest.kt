@@ -123,8 +123,8 @@ class HomeLookupLayoutTest {
         var clearedAll = false
         var tappedRecent: String? = null
         var tappedLatest: String? = null
-        var tappedDealSearch: String? = null
-        var tappedDealLink: BestDealPhone? = null
+        var tappedDealDetails: BestDealPhone? = null
+        var tappedDealBuy: BestDealPhone? = null
         var viewAllLatestClicked = false
         var viewAllDealsClicked = false
 
@@ -157,8 +157,8 @@ class HomeLookupLayoutTest {
                             onViewAllLatestLaunches = { viewAllLatestClicked = true },
                             bestDeals = sampleDeals,
                             bestDealsFetchedAtMs = 1_797_150_000_000L,
-                            onBestDealSearchClick = { tappedDealSearch = it },
-                            onBestDealOpenLink = { tappedDealLink = it },
+                            onBestDealClick = { tappedDealDetails = it },
+                            onBestDealBuyClick = { tappedDealBuy = it },
                             onViewAllBestDeals = { viewAllDealsClicked = true },
                             recentSearches = sampleRecents,
                             onRecentSearchClick = { tappedRecent = it },
@@ -252,7 +252,9 @@ class HomeLookupLayoutTest {
             .assertTextContains("Flipkart")
             .assertTextContains("₹34,999")
         composeRule.onNodeWithTag("best_deal_photo_0", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithTag("best_deal_view_link_0", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("best_deal_buy_link_0")
+            .assertIsDisplayed()
+            .assertTextContains("Buy")
         composeRule.onNodeWithTag("home_lookup_list")
             .performScrollToNode(hasTestTag("best_deals_updated_at"))
         composeRule.onNodeWithTag("best_deals_updated_at").assertIsDisplayed()
@@ -304,10 +306,10 @@ class HomeLookupLayoutTest {
             .performScrollToNode(hasTestTag("best_deal_card_0"))
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("best_deal_card_0").performClick()
-        assertEquals("Samsung Galaxy S23 FE", tappedDealSearch)
+        assertEquals("Samsung Galaxy S23 FE", tappedDealDetails?.modelName)
 
-        composeRule.onNodeWithTag("best_deal_view_link_0", useUnmergedTree = true).performClick()
-        assertEquals("https://gadgets.beebom.com/mobile/samsung-galaxy-s23-fe", tappedDealLink?.beebomDealUrl)
+        composeRule.onNodeWithTag("best_deal_buy_link_0", useUnmergedTree = true).performClick()
+        assertEquals("https://gadgets.beebom.com/mobile/samsung-galaxy-s23-fe", tappedDealBuy?.beebomDealUrl)
 
         composeRule.onNodeWithTag("best_deals_view_all").performClick()
         assertTrue("$label Best deals View all not triggered", viewAllDealsClicked)

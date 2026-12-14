@@ -179,8 +179,9 @@ class BestDealsRepository internal constructor(
                 val req = ImageRequest.Builder(appContext)
                     .data(url)
                     .addHeader("User-Agent", MOBILE_USER_AGENT)
+                    .size(160, 160)
                     .diskCachePolicy(CachePolicy.ENABLED)
-                    .memoryCachePolicy(CachePolicy.ENABLED)
+                    .memoryCachePolicy(CachePolicy.DISABLED)
                     .build()
                 loader.enqueue(req)
             }
@@ -321,6 +322,12 @@ class BestDealsRepository internal constructor(
             if (fetchedAtMs <= 0L) return ""
             val fmt = SimpleDateFormat("d MMM, h:mm a", Locale.ENGLISH)
             return "Prices as of ${fmt.format(Date(fetchedAtMs))}"
+        }
+
+        fun formatPriceAsOf(fetchedAtMs: Long): String {
+            if (fetchedAtMs <= 0L) return ""
+            val fmt = SimpleDateFormat("d MMM, h:mm a", Locale.ENGLISH)
+            return "Price as of ${fmt.format(Date(fetchedAtMs))}"
         }
 
         internal fun fetchLiveHtml(context: Context?): HtmlFetchOutcome {

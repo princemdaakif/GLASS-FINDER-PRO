@@ -1,10 +1,6 @@
 package com.glassfinderpro.aakif
 
-import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -21,6 +17,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -30,9 +27,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Smartphone
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -73,29 +72,6 @@ internal val BEST_DEAL_CARD_HEIGHT: Dp = 138.dp
 enum class HomeFeedViewAll {
     LATEST_LAUNCHES,
     BEST_DEALS
-}
-
-internal fun openBeebomDealPage(context: Context, url: String): Boolean {
-    val cleanUrl = url.trim().ifBlank { BestDealsRepository.SOURCE_URL }
-    val uri = Uri.parse(cleanUrl)
-    return try {
-        val customTabsIntent = CustomTabsIntent.Builder()
-            .setShowTitle(true)
-            .setUrlBarHidingEnabled(true)
-            .build()
-        customTabsIntent.launchUrl(context, uri)
-        true
-    } catch (_: Throwable) {
-        try {
-            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
-            true
-        } catch (_: Throwable) {
-            false
-        }
-    }
 }
 
 @Composable
@@ -196,7 +172,9 @@ internal fun LatestLaunchesHomeBox(
     val colors = NeoTheme.colors
     val uiConfig = NeoTheme.uiConfig
     val view = LocalView.current
-    val previewPhones = remember(launches) { launches.take(4) }
+    val previewPhones = remember(launches) {
+        launches.take(LatestLaunchesRepository.HOME_PREVIEW_LAUNCHES)
+    }
     val showSkeleton = previewPhones.isEmpty() && isLoading
     val fadeMs = if (uiConfig.animationsDisabled) 1 else 200
 
@@ -275,8 +253,8 @@ internal fun BestDealsHomeBox(
     deals: List<BestDealPhone>,
     fetchedAtMs: Long,
     isLoading: Boolean,
-    onDealSearchClick: (String) -> Unit,
-    onDealViewLinkClick: (BestDealPhone) -> Unit,
+    onDealClick: (BestDealPhone) -> Unit,
+    onDealBuyClick: (BestDealPhone) -> Unit,
     onViewAllClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -340,13 +318,13 @@ internal fun BestDealsHomeBox(
                                         index = globalIndex,
                                         deal = deal,
                                         cardTagPrefix = "best_deal",
-                                        onSearchClick = {
+                                        onCardClick = {
                                             performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
-                                            onDealSearchClick(deal.modelName)
+                                            onDealClick(deal)
                                         },
-                                        onViewDealLinkClick = {
+                                        onBuyClick = {
                                             performConfiguredHaptic(view, uiConfig.hapticStrength)
-                                            onDealViewLinkClick(deal)
+                                            onDealBuyClick(deal)
                                         },
                                         modifier = Modifier.weight(1f)
                                     )
@@ -711,8 +689,8 @@ internal fun LatestLaunchGridCard(
 internal fun BestDealGridCard(
     index: Int,
     deal: BestDealPhone,
-    onSearchClick: () -> Unit,
-    onViewDealLinkClick: () -> Unit,
+    onCardClick: () -> Unit,
+    onBuyClick: () -> Unit,
     cardTagPrefix: String = "best_deal",
     modifier: Modifier = Modifier
 ) {
@@ -734,7 +712,7 @@ internal fun BestDealGridCard(
     }
 
     Surface(
-        onClick = onSearchClick,
+        onClick = onCardClick,
         shape = RoundedCornerShape(12.dp),
         color = colors.secondaryCard.copy(alpha = 0.55f),
         border = BorderStroke(1.dp, colors.border.copy(alpha = 0.85f)),
@@ -877,17 +855,17 @@ internal fun BestDealGridCard(
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .clickable(onClick = onViewDealLinkClick)
-                        .padding(horizontal = 4.dp, vertical = 3.dp)
-                        .testTag("${cardTagPrefix}_view_link_$index"),
+                        .clickable(onClick = onBuyClick)
+                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                        .testTag("${cardTagPrefix}_buy_link_$index"),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Text(
-                        text = "View deal",
+                        text = "Buy",
                         style = NeoTextStyles.MonoSmall.copy(
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
                             textDecoration = TextDecoration.Underline
                         ),
                         color = colors.accent,
@@ -895,7 +873,7 @@ internal fun BestDealGridCard(
                     )
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                        contentDescription = "Open ${deal.modelName} deal on Beebom",
+                        contentDescription = "Buy ${deal.modelName}",
                         tint = colors.accent,
                         modifier = Modifier.size(10.dp)
                     )
@@ -908,14 +886,34 @@ internal fun BestDealGridCard(
 @Composable
 fun LatestLaunchesViewAllScreen(
     launches: List<LatestLaunchPhone>,
+    hasMore: Boolean = false,
+    isLoadingMore: Boolean = false,
+    onLoadMoreClick: () -> Unit = {},
     onPhoneClick: (String) -> Unit,
     onBackClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val colors = NeoTheme.colors
     val uiConfig = NeoTheme.uiConfig
     val view = LocalView.current
-    val visible = remember(launches) { launches.take(LatestLaunchesRepository.MAX_LATEST_LAUNCHES) }
-    val rows = remember(visible) { visible.chunked(2) }
+    val monthGroups = remember(launches) {
+        LatestLaunchesRepository.groupLaunchesByMonth(launches)
+    }
+    val groupOffsets = remember(monthGroups) {
+        var cursor = 0
+        monthGroups.map { group ->
+            val start = cursor
+            cursor += group.phones.size
+            start
+        }
+    }
+    val subtitleText = remember(launches.size) {
+        if (launches.isEmpty()) {
+            "Newest launched phones"
+        } else {
+            "${launches.size} launched phones · Newest first"
+        }
+    }
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     BackHandler(onBack = onBackClick)
@@ -927,7 +925,7 @@ fun LatestLaunchesViewAllScreen(
     ) {
         NeoTopHeader(
             title = "Latest launches",
-            subtitle = "Top ${visible.size} newest launched phones",
+            subtitle = subtitleText,
             onBackClick = onBackClick,
             backButtonTestTag = "latest_launches_view_all_back"
         )
@@ -951,27 +949,141 @@ fun LatestLaunchesViewAllScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(rows.size) { rowIndex ->
-                    val rowPhones = rows[rowIndex]
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                monthGroups.forEachIndexed { groupIdx, group ->
+                    val groupStartIndex = groupOffsets.getOrElse(groupIdx) { 0 }
+                    item(
+                        key = "month_header_${group.monthKey}",
+                        contentType = "month_header"
                     ) {
-                        rowPhones.forEachIndexed { colIndex, phone ->
-                            val globalIndex = rowIndex * 2 + colIndex
-                            LatestLaunchGridCard(
-                                index = globalIndex,
-                                phone = phone,
-                                cardTagPrefix = "view_all_latest_launch",
-                                onClick = {
-                                    performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
-                                    onPhoneClick(phone.modelName)
-                                },
-                                modifier = Modifier.weight(1f)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = if (groupIdx == 0) 0.dp else 6.dp)
+                                .testTag("latest_launch_month_${group.monthKey}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = group.monthLabel,
+                                style = NeoTextStyles.CardTitle.copy(
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = colors.secondaryCard,
+                                border = BorderStroke(0.8.dp, colors.border)
+                            ) {
+                                Text(
+                                    text = "${group.phones.size}",
+                                    style = NeoTextStyles.MonoSmall.copy(
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = colors.textSecondary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
                         }
-                        if (rowPhones.size == 1) {
-                            Spacer(modifier = Modifier.weight(1f))
+                    }
+
+                    val rows = group.phones.chunked(2)
+                    items(
+                        count = rows.size,
+                        key = { rowIdx -> "month_${group.monthKey}_row_$rowIdx" },
+                        contentType = { "latest_launch_row" }
+                    ) { rowIndex ->
+                        val rowPhones = rows[rowIndex]
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            rowPhones.forEachIndexed { colIndex, phone ->
+                                val globalIndex = groupStartIndex + rowIndex * 2 + colIndex
+                                LatestLaunchGridCard(
+                                    index = globalIndex,
+                                    phone = phone,
+                                    cardTagPrefix = "view_all_latest_launch",
+                                    onClick = {
+                                        performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
+                                        onPhoneClick(phone.modelName)
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            if (rowPhones.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+
+                if (hasMore || isLoadingMore) {
+                    item(
+                        key = "latest_launches_load_more_item",
+                        contentType = "load_more"
+                    ) {
+                        Surface(
+                            onClick = {
+                                if (!isLoadingMore) {
+                                    performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
+                                    onLoadMoreClick()
+                                }
+                            },
+                            enabled = !isLoadingMore,
+                            shape = RoundedCornerShape(14.dp),
+                            color = colors.secondaryCard,
+                            border = BorderStroke(1.dp, colors.border),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp)
+                                .heightIn(min = 48.dp)
+                                .testTag("latest_launches_load_more")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+                            ) {
+                                if (isLoadingMore) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = colors.accent
+                                    )
+                                    Text(
+                                        text = "Loading more…",
+                                        style = NeoTextStyles.Button.copy(
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        ),
+                                        color = colors.textPrimary,
+                                        maxLines = 1
+                                    )
+                                } else {
+                                    Text(
+                                        text = "Load more",
+                                        style = NeoTextStyles.Button.copy(
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        ),
+                                        color = colors.accent,
+                                        maxLines = 1
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Default.KeyboardArrowDown,
+                                        contentDescription = null,
+                                        tint = colors.accent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -984,8 +1096,8 @@ fun LatestLaunchesViewAllScreen(
 fun BestDealsViewAllScreen(
     deals: List<BestDealPhone>,
     fetchedAtMs: Long,
-    onDealSearchClick: (String) -> Unit,
-    onDealViewLinkClick: (BestDealPhone) -> Unit,
+    onDealClick: (BestDealPhone) -> Unit,
+    onDealBuyClick: (BestDealPhone) -> Unit,
     onBackClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1006,7 +1118,7 @@ fun BestDealsViewAllScreen(
     ) {
         NeoTopHeader(
             title = "Best deals",
-            subtitle = "Top ${visible.size} discounts · Tap to check glass",
+            subtitle = "Top ${visible.size} discounts · Tap for details & buy",
             onBackClick = onBackClick,
             backButtonTestTag = "best_deals_view_all_back"
         )
@@ -1056,13 +1168,13 @@ fun BestDealsViewAllScreen(
                                 index = globalIndex,
                                 deal = deal,
                                 cardTagPrefix = "view_all_best_deal",
-                                onSearchClick = {
+                                onCardClick = {
                                     performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
-                                    onDealSearchClick(deal.modelName)
+                                    onDealClick(deal)
                                 },
-                                onViewDealLinkClick = {
+                                onBuyClick = {
                                     performConfiguredHaptic(view, uiConfig.hapticStrength)
-                                    onDealViewLinkClick(deal)
+                                    onDealBuyClick(deal)
                                 },
                                 modifier = Modifier.weight(1f)
                             )

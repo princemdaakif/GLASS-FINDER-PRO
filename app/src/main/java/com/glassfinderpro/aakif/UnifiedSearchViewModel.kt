@@ -118,6 +118,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
     private val gsmArenaModelCardRepository by lazy { GsmArenaModelCardRepository.getInstance(appContext) }
     private val latestLaunchesRepository by lazy { LatestLaunchesRepository.getInstance(appContext) }
     private val bestDealsRepository by lazy { BestDealsRepository.getInstance(appContext) }
+    private val dealDetailsRepository by lazy { DealDetailsRepository.getInstance(appContext) }
     private val searchDao by lazy { AppDatabase.getDatabase(appContext).searchDao() }
 
     /** Saved newest phones launched in India (loaded instantaneously from device storage). */
@@ -126,6 +127,26 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
 
     val isLatestLaunchesRefreshing: StateFlow<Boolean>
         get() = latestLaunchesRepository.isRefreshing
+
+    val isLatestLaunchesLoadingMore: StateFlow<Boolean>
+        get() = latestLaunchesRepository.isLoadingMore
+
+    fun loadMoreLatestLaunches() {
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
+            latestLaunchesRepository.loadMore()
+        }
+    }
+
+    fun getCachedDealDetails(deal: BestDealPhone): BeebomDealDetails? {
+        return dealDetailsRepository.getCachedDetails(deal.beebomDealUrl)
+    }
+
+    suspend fun fetchDealDetails(
+        deal: BestDealPhone,
+        force: Boolean = false
+    ): DealDetailsFetchResult {
+        return dealDetailsRepository.getOrFetchDetails(deal = deal, force = force)
+    }
 
     /** Saved best mobile deals sorted by discount % (loaded instantaneously from device storage). */
     val bestDealsSnapshot: StateFlow<BestDealsSnapshot>

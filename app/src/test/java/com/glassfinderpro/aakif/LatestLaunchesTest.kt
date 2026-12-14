@@ -65,7 +65,7 @@ class LatestLaunchesTest {
     }
 
     @Test
-    fun liveFetch_beebom_returnsTop10NewestLaunchedPhones_withDatesAndImages() = runBlocking {
+    fun liveFetch_beebom_returns30NewestLaunchedPhones_andLoadMoreFetchesNextPages() = runBlocking {
         val prefsName = "test_beebom_launches_live_${System.nanoTime()}"
         val repo = LatestLaunchesRepository(
             context = context,
@@ -79,7 +79,7 @@ class LatestLaunchesTest {
         )
 
         val snapshot = (result as LatestLaunchesFetchResult.Success).snapshot
-        assertEquals("Must return strictly top 10 newest phones", 10, snapshot.phones.size)
+        assertEquals("Must return 30 newest launched phones initially", 30, snapshot.phones.size)
 
         val todayIndia = LatestLaunchesRepository.currentIndiaEpochDay(snapshot.fetchedAtMs)
         for (i in snapshot.phones.indices) {
@@ -112,19 +112,43 @@ class LatestLaunchesTest {
         val canonicalKeys = snapshot.phones.map { LatestLaunchesRepository.canonicalModelKey(it.modelName) }
         assertEquals(canonicalKeys.size, canonicalKeys.distinct().size)
 
+        // Verify month grouping keeps newest month first
+        val monthGroups = LatestLaunchesRepository.groupLaunchesByMonth(snapshot.phones)
+        assertTrue("Expected at least 1 month group", monthGroups.isNotEmpty())
+        assertEquals(snapshot.phones.size, monthGroups.sumOf { it.phones.size })
+
+        // Verify Load More pulls additional older phones from next Beebom pages
+        assertTrue("Expected Beebom pagination to expose more pages after 30", snapshot.hasMorePages)
+        val moreResult = repo.loadMore()
+        assertTrue(
+            "Expected Load More to succeed, got: $moreResult",
+            moreResult is LatestLaunchesFetchResult.Success
+        )
+        val expanded = (moreResult as LatestLaunchesFetchResult.Success).snapshot
+        assertTrue(
+            "Expected > 30 phones after Load More, got ${expanded.phones.size}",
+            expanded.phones.size > 30
+        )
+        val expandedKeys = expanded.phones.map { LatestLaunchesRepository.canonicalModelKey(it.modelName) }
+        assertEquals(expandedKeys.size, expandedKeys.distinct().size)
+        for (i in 1 until expanded.phones.size) {
+            assertTrue(
+                "Expanded list must remain sorted newest first",
+                expanded.phones[i - 1].launchDateEpochDay >= expanded.phones[i].launchDateEpochDay
+            )
+        }
+
         // Write exact live report with fetch timestamp so test verification prints real results
         val istFmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.ENGLISH).apply {
             timeZone = TimeZone.getTimeZone("Asia/Kolkata")
-        }
-        val utcFmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.ENGLISH).apply {
-            timeZone = TimeZone.getTimeZone("UTC")
         }
         val fetchedDate = Date(snapshot.fetchedAtMs)
         val report = buildString {
             appendLine("SOURCE=${LatestLaunchesRepository.SOURCE_URL}")
             appendLine("FETCHED_AT_IST=${istFmt.format(fetchedDate)}")
-            appendLine("FETCHED_AT_UTC=${utcFmt.format(fetchedDate)}")
-            snapshot.phones.forEachIndexed { idx, p ->
+            appendLine("INITIAL_COUNT=${snapshot.phones.size}")
+            appendLine("AFTER_LOAD_MORE_COUNT=${expanded.phones.size}")
+            expanded.phones.forEachIndexed { idx, p ->
                 appendLine(
                     "${idx + 1}. ${p.modelName} | ${p.launchDateDisplay} (epochDay=${p.launchDateEpochDay}) | img=${p.imageUrl.ifBlank { "<none>" }}"
                 )
@@ -304,26 +328,61 @@ class LatestLaunchesTest {
     }
 
     @Test
-    fun homeUi_showsSkeletonWhileLoading_4ItemsOnHome_and10ItemsInViewAll() {
+    fun homeUi_showsSkeletonWhileLoading_4ItemsOnHome_30GroupedByMonthAndLoadMoreInViewAll() {
         var clicked: String? = null
         var showViewAll by mutableStateOf(false)
-        val saved11 = (1..11).map { idx ->
+        var loadMoreClickedCount = 0
+
+        val decEpochBase = LatestLaunchesRepository.parseReleaseDate("20 Dec, 2026")!!.first
+        val novEpochBase = LatestLaunchesRepository.parseReleaseDate("25 Nov, 2026")!!.first
+
+        val saved30 = (1..30).map { idx ->
+            if (idx <= 12) {
+                val day = 21 - idx
+                LatestLaunchPhone(
+                    modelName = "Dec Phone $idx",
+                    launchDateDisplay = "$day Dec, 2026",
+                    launchDateEpochDay = decEpochBase - idx + 1,
+                    imageUrl = ""
+                )
+            } else {
+                val novIdx = idx - 12
+                val day = 26 - novIdx
+                LatestLaunchPhone(
+                    modelName = "Nov Phone $idx",
+                    launchDateDisplay = "$day Nov, 2026",
+                    launchDateEpochDay = novEpochBase - novIdx + 1,
+                    imageUrl = ""
+                )
+            }
+        }
+        val extra5 = (31..35).map { idx ->
+            val octEpoch = LatestLaunchesRepository.parseReleaseDate("${36 - idx} Oct, 2026")!!.first
             LatestLaunchPhone(
-                modelName = "Test Phone $idx",
-                launchDateDisplay = "${12 - idx} Dec, 2026",
-                launchDateEpochDay = 20800L - idx,
-                imageUrl = "https://images.beebom.com/phone-$idx.png"
+                modelName = "Oct Phone $idx",
+                launchDateDisplay = "${36 - idx} Oct, 2026",
+                launchDateEpochDay = octEpoch,
+                imageUrl = ""
             )
         }
 
         var launchesState by mutableStateOf<List<LatestLaunchPhone>>(emptyList())
+        var hasMoreState by mutableStateOf(true)
         var isLoadingState by mutableStateOf(false)
+
         composeRule.setContent {
             MyApplicationTheme {
                 Box(modifier = Modifier.size(360.dp, 800.dp)) {
                     if (showViewAll) {
                         LatestLaunchesViewAllScreen(
                             launches = launchesState,
+                            hasMore = hasMoreState,
+                            isLoadingMore = false,
+                            onLoadMoreClick = {
+                                loadMoreClickedCount++
+                                launchesState = saved30 + extra5
+                                hasMoreState = false
+                            },
                             onPhoneClick = { clicked = it },
                             onBackClick = { showViewAll = false }
                         )
@@ -353,7 +412,7 @@ class LatestLaunchesTest {
         composeRule.onNodeWithTag("latest_launches_skeleton_3").assertIsDisplayed()
 
         // Loaded -> 200ms crossfade into 4 items on Home
-        launchesState = saved11
+        launchesState = saved30
         isLoadingState = false
         composeRule.waitForIdle()
 
@@ -362,25 +421,46 @@ class LatestLaunchesTest {
         composeRule.onNodeWithTag("latest_launches_grid").assertIsDisplayed()
         composeRule.onNodeWithTag("latest_launch_chip_0")
             .assertIsDisplayed()
-            .assertTextContains("Test Phone 1")
-            .assertTextContains("11 Dec, 2026")
+            .assertTextContains("Dec Phone 1")
+            .assertTextContains("20 Dec, 2026")
         composeRule.onNodeWithTag("latest_launch_photo_0", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("latest_launch_chip_3").assertIsDisplayed()
         composeRule.onNodeWithTag("latest_launch_chip_4").assertDoesNotExist()
 
-        // Open View all -> full screen shows top 10 (11th hidden)
+        // Open View all -> 30 items grouped by month (December 2026 first, then November 2026) + Load more
         composeRule.onNodeWithTag("latest_launches_view_all").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("latest_launches_view_all_screen").assertIsDisplayed()
+        composeRule.onNodeWithText("30 launched phones · Newest first").assertIsDisplayed()
+        composeRule.onNodeWithTag("latest_launch_month_2026-12").assertIsDisplayed()
+        composeRule.onNodeWithText("December 2026").assertIsDisplayed()
+
         composeRule.onNodeWithTag("latest_launches_view_all_list")
-            .performScrollToNode(hasTestTag("view_all_latest_launch_chip_9"))
-        composeRule.onNodeWithTag("view_all_latest_launch_chip_9").assertIsDisplayed()
-        composeRule.onNodeWithTag("view_all_latest_launch_chip_10").assertDoesNotExist()
+            .performScrollToNode(hasTestTag("latest_launch_month_2026-11"))
+        composeRule.onNodeWithText("November 2026").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("latest_launches_view_all_list")
+            .performScrollToNode(hasTestTag("view_all_latest_launch_chip_29"))
+        composeRule.onNodeWithTag("view_all_latest_launch_chip_29").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("latest_launches_view_all_list")
+            .performScrollToNode(hasTestTag("latest_launches_load_more"))
+        composeRule.onNodeWithTag("latest_launches_load_more").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, loadMoreClickedCount)
+
+        composeRule.onNodeWithText("35 launched phones · Newest first").assertIsDisplayed()
+        composeRule.onNodeWithTag("latest_launches_view_all_list")
+            .performScrollToNode(hasTestTag("latest_launch_month_2026-10"))
+        composeRule.onNodeWithText("October 2026").assertIsDisplayed()
+        composeRule.onNodeWithTag("latest_launches_view_all_list")
+            .performScrollToNode(hasTestTag("view_all_latest_launch_chip_34"))
+        composeRule.onNodeWithTag("view_all_latest_launch_chip_34").assertIsDisplayed()
 
         composeRule.onNodeWithTag("latest_launches_view_all_list")
             .performScrollToNode(hasTestTag("view_all_latest_launch_chip_0"))
         composeRule.onNodeWithTag("view_all_latest_launch_chip_0").performClick()
-        assertEquals("Test Phone 1", clicked)
+        assertEquals("Dec Phone 1", clicked)
 
         composeRule.onNodeWithTag("latest_launches_view_all_back").performClick()
         composeRule.waitForIdle()
