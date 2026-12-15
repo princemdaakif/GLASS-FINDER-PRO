@@ -351,31 +351,13 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Clean up any legacy pre-bundled offline rows & refresh Latest Launches + Best Deals if >6h old (off Frame 1)
+                // Clean up legacy seeds & refresh ONLY the currently opened Phone updates tab if stale (off Frame 1)
                 LaunchedEffect(Unit) {
                     delay(450L)
                     withContext(Dispatchers.IO) {
                         gsmArenaRepository.purgeLegacyOfflineSeedsOnce()
                         if (NetworkMonitor.isValidatedInternetAvailable(applicationContext)) {
-                            launch {
-                                LatestLaunchesRepository.getInstance(applicationContext).refreshIfStale(
-                                    force = false,
-                                    maxAgeMs = LatestLaunchesRepository.SIX_HOURS_MS
-                                )
-                            }
-                            launch {
-                                BestDealsRepository.getInstance(applicationContext).refreshIfStale(
-                                    force = false,
-                                    maxAgeMs = BestDealsRepository.SIX_HOURS_MS
-                                )
-                            }
-                            launch {
-                                BestPhonesByPriceRepository.getInstance(applicationContext).loadBracketIfStale(
-                                    bracket = unifiedSearchViewModel.selectedPriceBracket.value,
-                                    force = false,
-                                    maxAgeMs = BestPhonesByPriceRepository.TWELVE_HOURS_MS
-                                )
-                            }
+                            unifiedSearchViewModel.refreshActivePhoneUpdatesTabIfStale(force = false)
                         }
                     }
                 }
@@ -423,6 +405,7 @@ class MainActivity : ComponentActivity() {
                 var loadingImeiNumber by remember { mutableStateOf("") }
                 var phonecheckResult by remember { mutableStateOf<PhonecheckResult?>(null) }
 
+                val activePhoneUpdatesTab by unifiedSearchViewModel.activePhoneUpdatesTab.collectAsStateWithLifecycle()
                 val latestLaunchesSnapshot by unifiedSearchViewModel.latestLaunchesSnapshot.collectAsStateWithLifecycle()
                 val isLatestLaunchesRefreshing by unifiedSearchViewModel.isLatestLaunchesRefreshing.collectAsStateWithLifecycle()
                 val isLatestLaunchesLoadingMore by unifiedSearchViewModel.isLatestLaunchesLoadingMore.collectAsStateWithLifecycle()
@@ -1052,10 +1035,21 @@ class MainActivity : ComponentActivity() {
                                                 }
                                             }
                                         },
+                                        showPhoneUpdatesSection = true,
+                                        selectedPhoneUpdatesTab = activePhoneUpdatesTab,
+                                        onSelectPhoneUpdatesTab = { tab ->
+                                            unifiedSearchViewModel.selectPhoneUpdatesTab(tab)
+                                        },
                                         latestLaunches = latestLaunchesSnapshot.phones,
                                         isLatestLaunchesLoading = isLatestLaunchesRefreshing,
                                         onLatestLaunchClick = { modelName ->
                                             executeUnifiedSearch(modelName, fromLatestLaunches = true)
+                                        },
+                                        onRetryLatestLaunches = {
+                                            unifiedSearchViewModel.selectPhoneUpdatesTab(
+                                                PhoneUpdatesTab.LAUNCHES,
+                                                forceRefresh = true
+                                            )
                                         },
                                         onViewAllLatestLaunches = {
                                             activeFeedViewAll = HomeFeedViewAll.LATEST_LAUNCHES
@@ -1067,10 +1061,15 @@ class MainActivity : ComponentActivity() {
                                             dealDetailsReloadNonce = 0
                                             selectedDealForDetails = deal
                                         },
+                                        onRetryBestDeals = {
+                                            unifiedSearchViewModel.selectPhoneUpdatesTab(
+                                                PhoneUpdatesTab.DEALS,
+                                                forceRefresh = true
+                                            )
+                                        },
                                         onViewAllBestDeals = {
                                             activeFeedViewAll = HomeFeedViewAll.BEST_DEALS
                                         },
-                                        showBestPhonesByPriceSection = true,
                                         selectedPriceBracket = selectedPriceBracket,
                                         bestPhonesByPrice = activePriceSnapshot.phones,
                                         bestPhonesByPriceFetchedAtMs = activePriceSnapshot.fetchedAtMs,
@@ -1087,6 +1086,9 @@ class MainActivity : ComponentActivity() {
                                         },
                                         onViewAllBestPhonesByPrice = {
                                             activeFeedViewAll = HomeFeedViewAll.BEST_PHONES_BY_PRICE
+                                        },
+                                        onViewAllPhoneUpdates = { tab ->
+                                            activeFeedViewAll = tab.toViewAllTarget()
                                         },
                                         recentSearches = recentSearches,
                                         onRecentSearchClick = { query ->

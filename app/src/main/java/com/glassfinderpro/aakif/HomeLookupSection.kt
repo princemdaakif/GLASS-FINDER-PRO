@@ -12,12 +12,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -43,8 +43,6 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicNone
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Smartphone
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
@@ -59,10 +57,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -74,9 +69,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.SubcomposeAsyncImage
-import coil.request.CachePolicy
-import coil.request.ImageRequest
 import com.glassfinderpro.aakif.ui.NeoCard
 import com.glassfinderpro.aakif.ui.NeoChip
 import com.glassfinderpro.aakif.ui.NeoDashedChip
@@ -88,15 +80,18 @@ import com.glassfinderpro.aakif.ui.theme.NeoTheme
 import com.glassfinderpro.aakif.ui.theme.performConfiguredHaptic
 
 /**
- * Clean number-lookup style Home Search Area for Glass Finder:
- * - Phone icon label ("Enter the phone model")
- * - Large 56dp input card with Clear + Voice Mic buttons (no inline Go button)
- * - Autocomplete suggestions list (unchanged)
- * - Full-width 52dp "Search" CTA button
- * - "Latest launches" (top 10 phones in a compact 2-column grid with photo, name & date, hidden when empty)
- * - "Recent searches" (last 6 searches vertical list with Clear option, hidden when empty)
- *
- * Scrolls smoothly on small screens and respects system navigation bar + IME insets.
+ * Search-first Home Screen for Glass Finder:
+ * 1. Main focus search area with clear space above & below:
+ *    - Large heading: "Find Tempered Glass"
+ *    - ~68dp search box with 18sp text + larger mic and clear buttons
+ *    - Autocomplete & Did-you-mean suggestions (unchanged behavior)
+ *    - Full-width ~64dp "Find Glass" CTA button with 18sp bold text
+ *    - Last 4 searches as quick chips below it (hidden when empty)
+ * 2. Compact extras under a small "Phone updates" label:
+ *    - Single rounded card with 3 tabs: Launches, Deals, By price
+ *    - Only selected tab shown (4 compact 56dp items in 2 cols, 36dp photo, 13sp name)
+ *    - Smaller price chips visible only inside "By price"
+ *    - One small "View all" link for the selected tab
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -104,7 +99,7 @@ fun HomeLookupSearchScreen(
     query: String,
     onQueryChange: (String) -> Unit,
     onSearch: () -> Unit,
-    placeholderText: String = "e.g. Samsung A54, Vivo T5, Moto G34",
+    placeholderText: String = "e.g. Samsung A54, Vivo T5",
     voiceSearchEnabled: Boolean = true,
     isListening: Boolean = false,
     partialVoiceText: String = "",
@@ -119,16 +114,20 @@ fun HomeLookupSearchScreen(
     onDidYouMeanClick: (String) -> Unit = {},
     onDismissDidYouMean: () -> Unit = {},
     onPasteClipboardClick: (() -> Unit)? = null,
+    showPhoneUpdatesSection: Boolean = true,
+    selectedPhoneUpdatesTab: PhoneUpdatesTab = PhoneUpdatesTab.LAUNCHES,
+    onSelectPhoneUpdatesTab: (PhoneUpdatesTab) -> Unit = {},
     latestLaunches: List<LatestLaunchPhone> = emptyList(),
     isLatestLaunchesLoading: Boolean = false,
     onLatestLaunchClick: (String) -> Unit = {},
+    onRetryLatestLaunches: () -> Unit = {},
     onViewAllLatestLaunches: () -> Unit = {},
     bestDeals: List<BestDealPhone> = emptyList(),
     bestDealsFetchedAtMs: Long = 0L,
     isBestDealsLoading: Boolean = false,
     onBestDealClick: (BestDealPhone) -> Unit = {},
+    onRetryBestDeals: () -> Unit = {},
     onViewAllBestDeals: () -> Unit = {},
-    showBestPhonesByPriceSection: Boolean = false,
     selectedPriceBracket: PriceBracketOption = PriceBracketOption.DEFAULT,
     bestPhonesByPrice: List<BestPricePhone> = emptyList(),
     bestPhonesByPriceFetchedAtMs: Long = 0L,
@@ -137,6 +136,7 @@ fun HomeLookupSearchScreen(
     onBestPricePhoneClick: (BestPricePhone) -> Unit = {},
     onRetryBestPhonesByPrice: () -> Unit = {},
     onViewAllBestPhonesByPrice: () -> Unit = {},
+    onViewAllPhoneUpdates: ((PhoneUpdatesTab) -> Unit)? = null,
     recentSearches: List<RecentSearch> = emptyList(),
     onRecentSearchClick: (String) -> Unit = {},
     onDeleteRecentSearch: (String) -> Unit = {},
@@ -163,17 +163,10 @@ fun HomeLookupSearchScreen(
 
     val navBarBottomPadding = bottomSafePaddingOverride
         ?: WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val visibleLaunches = remember(latestLaunches) {
-        latestLaunches.take(LatestLaunchesRepository.HOME_PREVIEW_LAUNCHES)
-    }
-    val visibleDeals = remember(bestDeals) { bestDeals.take(BestDealsRepository.MAX_BEST_DEALS) }
-    val showLatestBox = visibleLaunches.isNotEmpty() || isLatestLaunchesLoading
-    val showDealsBox = visibleDeals.isNotEmpty() || isBestDealsLoading
-    val showPriceBox = showBestPhonesByPriceSection || bestPhonesByPrice.isNotEmpty() || isBestPhonesByPriceLoading
-    val visibleRecents = remember(recentSearches) { recentSearches.take(6) }
+    val visibleRecents = remember(recentSearches) { recentSearches.take(4) }
 
     val isActive = isFocused || query.isNotEmpty()
-    val inputShape = RoundedCornerShape(16.dp)
+    val inputShape = RoundedCornerShape(18.dp)
     val borderColor = when {
         isListening -> colors.error
         isActive -> colors.accent
@@ -201,48 +194,41 @@ fun HomeLookupSearchScreen(
             contentPadding = PaddingValues(
                 start = NeoDimens.ScreenPadding,
                 end = NeoDimens.ScreenPadding,
-                top = 18.dp,
-                bottom = navBarBottomPadding + 24.dp
+                top = 28.dp,
+                bottom = navBarBottomPadding + 28.dp
             ),
             verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
-            // 1. Lookup Label + Large 56dp Input Card + Suggestions + Full-width 52dp Search Button
+            // 1. BIG SEARCH HERO: Heading + ~68dp Input (18sp, large Mic & Clear) + ~64dp "Find Glass" + 4 Recent Chips
             item(key = "home_lookup_form", contentType = "lookup_form") {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("home_search_hero")
+                ) {
+                    Text(
+                        text = "Find Tempered Glass",
+                        style = NeoTextStyles.ScreenTitle.copy(
+                            fontSize = 24.sp,
+                            lineHeight = 30.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.3).sp
+                        ),
+                        color = colors.textPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("home_search_label_row"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Smartphone,
-                            contentDescription = null,
-                            tint = colors.accent,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "Enter the phone model",
-                            style = NeoTextStyles.RowTitle.copy(
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 0.sp
-                            ),
-                            color = colors.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.testTag("home_search_label")
-                        )
-                    }
+                            .testTag("home_search_heading")
+                    )
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(16.dp))
 
-                    // Large 56dp input card with Clear + Voice Mic (no inline Go button)
+                    // Search box ~68dp high with 18sp text and larger mic & clear buttons
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(56.dp)
+                            .heightIn(min = 68.dp)
                             .testTag("home_search_input_card"),
                         shape = inputShape,
                         color = colors.card,
@@ -251,15 +237,15 @@ fun HomeLookupSearchScreen(
                     ) {
                         Row(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .padding(start = 16.dp, end = 6.dp),
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
                                 imageVector = if (isListening) Icons.Default.GraphicEq else Icons.Default.Search,
                                 contentDescription = if (isListening) "Listening" else "Phone model search",
                                 tint = leadingIconTint,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(22.dp)
                             )
 
                             Spacer(modifier = Modifier.width(12.dp))
@@ -267,7 +253,7 @@ fun HomeLookupSearchScreen(
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .fillMaxHeight(),
+                                    .padding(vertical = 4.dp),
                                 contentAlignment = Alignment.CenterStart
                             ) {
                                 if (textFieldValue.text.isEmpty()) {
@@ -277,8 +263,11 @@ fun HomeLookupSearchScreen(
                                         } else {
                                             placeholderText
                                         },
-                                        style = NeoTextStyles.Body.copy(fontSize = 15.sp),
-                                        color = if (isListening) colors.accent else colors.textSecondary.copy(alpha = 0.78f),
+                                        style = NeoTextStyles.Body.copy(
+                                            fontSize = 18.sp,
+                                            lineHeight = 22.sp
+                                        ),
+                                        color = if (isListening) colors.accent else colors.textSecondary.copy(alpha = 0.72f),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -294,7 +283,8 @@ fun HomeLookupSearchScreen(
                                     textStyle = NeoTextStyles.Body.copy(
                                         color = colors.textPrimary,
                                         fontWeight = FontWeight.SemiBold,
-                                        fontSize = 16.sp
+                                        fontSize = 18.sp,
+                                        lineHeight = 22.sp
                                     ),
                                     cursorBrush = SolidColor(colors.accent),
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -319,34 +309,42 @@ fun HomeLookupSearchScreen(
                                         onQueryChange("")
                                     },
                                     modifier = Modifier
-                                        .size(44.dp)
+                                        .size(48.dp)
                                         .testTag("clear_search_query")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Close,
                                         contentDescription = "Clear search",
                                         tint = colors.textSecondary,
-                                        modifier = Modifier.size(19.dp)
+                                        modifier = Modifier.size(22.dp)
                                     )
                                 }
                             }
 
                             if (voiceSearchEnabled) {
-                                IconButton(
+                                Surface(
                                     onClick = {
                                         performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
                                         onVoiceClick()
                                     },
+                                    shape = RoundedCornerShape(13.dp),
+                                    color = if (isListening) {
+                                        colors.error.copy(alpha = 0.16f)
+                                    } else {
+                                        colors.secondaryCard
+                                    },
                                     modifier = Modifier
-                                        .size(44.dp)
+                                        .size(50.dp)
                                         .testTag("voice_search_button")
                                 ) {
-                                    Icon(
-                                        imageVector = if (isListening) Icons.Default.Mic else Icons.Default.MicNone,
-                                        contentDescription = if (isListening) "Stop voice search" else "Voice search",
-                                        tint = if (isListening) colors.error else colors.textPrimary,
-                                        modifier = Modifier.size(21.dp)
-                                    )
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = if (isListening) Icons.Default.Mic else Icons.Default.MicNone,
+                                            contentDescription = if (isListening) "Stop voice search" else "Voice search",
+                                            tint = if (isListening) colors.error else colors.textPrimary,
+                                            modifier = Modifier.size(25.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -398,50 +396,54 @@ fun HomeLookupSearchScreen(
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
 
-                    // Full-width 52dp Search CTA button
+                    // Full-width ~64dp "Find Glass" button with 18sp bold text
                     Surface(
                         onClick = {
                             focusManager.clearFocus()
                             performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
                             onSearch()
                         },
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(18.dp),
                         color = colors.accent,
                         contentColor = colors.onAccent,
                         shadowElevation = if (colors.isAmoled) 0.dp else 2.dp,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(52.dp)
+                            .heightIn(min = 64.dp)
                             .testTag("search_button")
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxSize(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Search,
                                 contentDescription = null,
                                 tint = colors.onAccent,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(22.dp)
                             )
                             Text(
-                                text = "Search",
+                                text = "Find Glass",
                                 style = NeoTextStyles.Button.copy(
-                                    fontSize = 15.5.sp,
+                                    fontSize = 18.sp,
+                                    lineHeight = 22.sp,
                                     fontWeight = FontWeight.Bold,
                                     letterSpacing = 0.2.sp
                                 ),
                                 color = colors.onAccent,
-                                maxLines = 1
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
 
                     if (didYouMeanSuggestions.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Spacer(modifier = Modifier.height(14.dp))
                         NeoCard(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -490,202 +492,174 @@ fun HomeLookupSearchScreen(
                             }
                         }
                     }
-                }
-            }
 
-            // 2. Latest launches box (4 items in 2-col grid + "View all" + fixed skeleton)
-            if (showLatestBox) {
-                item(key = "home_latest_launches", contentType = "latest_launches") {
-                    LatestLaunchesHomeBox(
-                        launches = visibleLaunches,
-                        isLoading = isLatestLaunchesLoading,
-                        onPhoneClick = { modelName ->
-                            focusManager.clearFocus()
-                            onLatestLaunchClick(modelName)
-                        },
-                        onViewAllClick = {
-                            focusManager.clearFocus()
-                            onViewAllLatestLaunches()
-                        },
-                        modifier = Modifier.padding(top = 20.dp)
-                    )
-                }
-            }
-
-            // 3. Best deals box (4 compact items sorted by discount + "View all" + "Prices as of" + 16dp gap)
-            if (showDealsBox) {
-                item(key = "home_best_deals", contentType = "best_deals") {
-                    BestDealsHomeBox(
-                        deals = visibleDeals,
-                        fetchedAtMs = bestDealsFetchedAtMs,
-                        isLoading = isBestDealsLoading,
-                        onDealClick = { deal ->
-                            focusManager.clearFocus()
-                            onBestDealClick(deal)
-                        },
-                        onViewAllClick = {
-                            focusManager.clearFocus()
-                            onViewAllBestDeals()
-                        },
-                        modifier = Modifier.padding(top = if (showLatestBox) 16.dp else 20.dp)
-                    )
-                }
-            }
-
-            // 4. Best phones by price box (chips Under ₹10K..60K, default 15K, 4 items + "View all")
-            if (showPriceBox) {
-                item(key = "home_best_phones_by_price", contentType = "best_phones_by_price") {
-                    BestPhonesByPriceHomeBox(
-                        selectedBracket = selectedPriceBracket,
-                        phones = bestPhonesByPrice,
-                        fetchedAtMs = bestPhonesByPriceFetchedAtMs,
-                        isLoading = isBestPhonesByPriceLoading,
-                        onSelectBracket = { bracket ->
-                            focusManager.clearFocus()
-                            onSelectPriceBracket(bracket)
-                        },
-                        onPhoneClick = { phone ->
-                            focusManager.clearFocus()
-                            onBestPricePhoneClick(phone)
-                        },
-                        onRetryClick = {
-                            focusManager.clearFocus()
-                            onRetryBestPhonesByPrice()
-                        },
-                        onViewAllClick = {
-                            focusManager.clearFocus()
-                            onViewAllBestPhonesByPrice()
-                        },
-                        modifier = Modifier.padding(top = if (showDealsBox || showLatestBox) 16.dp else 20.dp)
-                    )
-                }
-            }
-
-            // 3. Recent searches (last 6 searches as a vertical list with Clear; hidden when empty)
-            if (visibleRecents.isNotEmpty()) {
-                item(key = "home_recent_searches", contentType = "recent_searches") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 22.dp)
-                            .testTag("recent_searches_section")
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Recent searches",
-                                style = NeoTextStyles.MonoSmall.copy(
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    letterSpacing = 0.4.sp
-                                ),
-                                color = colors.textSecondary
-                            )
-
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable {
-                                        performConfiguredHaptic(view, uiConfig.hapticStrength)
-                                        onClearAllRecentSearches()
-                                    }
-                                    .padding(horizontal = 8.dp, vertical = 6.dp)
-                                    .testTag("clear_recent_searches_button"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "Clear",
-                                    style = NeoTextStyles.MonoSmall.copy(
-                                        fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    ),
-                                    color = colors.accent
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(6.dp))
-
-                        Surface(
+                    // Last 4 searches as quick chips (hidden when empty)
+                    if (visibleRecents.isNotEmpty()) {
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("recent_searches_card"),
-                            shape = RoundedCornerShape(16.dp),
-                            color = colors.card,
-                            border = BorderStroke(1.dp, colors.border)
+                                .padding(top = 18.dp)
+                                .testTag("recent_searches_section")
                         ) {
-                            Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Recent",
+                                    style = NeoTextStyles.MonoSmall.copy(
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    color = colors.textSecondary
+                                )
+
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                            onClearAllRecentSearches()
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                                        .testTag("clear_recent_searches_button"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "Clear",
+                                        style = NeoTextStyles.MonoSmall.copy(
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        ),
+                                        color = colors.accent
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            FlowRow(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("recent_searches_chips"),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 visibleRecents.forEachIndexed { index, item ->
-                                    Row(
+                                    Surface(
+                                        onClick = {
+                                            focusManager.clearFocus()
+                                            performConfiguredHaptic(
+                                                view,
+                                                uiConfig.hapticStrength,
+                                                isPrimaryAction = true
+                                            )
+                                            onRecentSearchClick(item.query)
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = colors.card,
+                                        border = BorderStroke(1.dp, colors.border),
                                         modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 48.dp)
-                                            .clickable {
-                                                focusManager.clearFocus()
-                                                performConfiguredHaptic(
-                                                    view,
-                                                    uiConfig.hapticStrength,
-                                                    isPrimaryAction = true
-                                                )
-                                                onRecentSearchClick(item.query)
-                                            }
-                                            .padding(start = 14.dp, end = 4.dp, top = 2.dp, bottom = 2.dp)
-                                            .testTag("recent_search_row_$index"),
-                                        verticalAlignment = Alignment.CenterVertically
+                                            .heightIn(min = 38.dp)
+                                            .testTag("recent_search_chip_$index")
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Default.History,
-                                            contentDescription = null,
-                                            tint = colors.textSecondary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-
-                                        Spacer(modifier = Modifier.width(12.dp))
-
-                                        Text(
-                                            text = item.query,
-                                            style = NeoTextStyles.Body.copy(
-                                                fontSize = 14.5.sp,
-                                                fontWeight = FontWeight.Medium
+                                        Row(
+                                            modifier = Modifier.padding(
+                                                horizontal = 11.dp,
+                                                vertical = 7.dp
                                             ),
-                                            color = colors.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-
-                                        IconButton(
-                                            onClick = {
-                                                performConfiguredHaptic(view, uiConfig.hapticStrength)
-                                                onDeleteRecentSearch(item.query)
-                                            },
-                                            modifier = Modifier
-                                                .size(40.dp)
-                                                .testTag("delete_recent_search_$index")
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Default.Close,
-                                                contentDescription = "Remove ${item.query}",
+                                                imageVector = Icons.Default.History,
+                                                contentDescription = null,
                                                 tint = colors.textSecondary,
-                                                modifier = Modifier.size(16.dp)
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = item.query,
+                                                style = NeoTextStyles.Body.copy(
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Medium
+                                                ),
+                                                color = colors.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.widthIn(max = 220.dp)
                                             )
                                         }
-                                    }
-
-                                    if (index < visibleRecents.lastIndex) {
-                                        HorizontalDivider(
-                                            thickness = 0.6.dp,
-                                            color = colors.border.copy(alpha = 0.55f),
-                                            modifier = Modifier.padding(horizontal = 14.dp)
-                                        )
                                     }
                                 }
                             }
                         }
                     }
+                }
+            }
+
+            // 2. COMPACT EXTRAS: Single "Phone updates" card with Launches | Deals | By price tabs
+            if (showPhoneUpdatesSection) {
+                item(key = "home_phone_updates", contentType = "phone_updates") {
+                    PhoneUpdatesHomeCard(
+                        selectedTab = selectedPhoneUpdatesTab,
+                        onSelectTab = { tab ->
+                            focusManager.clearFocus()
+                            onSelectPhoneUpdatesTab(tab)
+                        },
+                        launches = latestLaunches,
+                        isLaunchesLoading = isLatestLaunchesLoading,
+                        onLaunchClick = { modelName ->
+                            focusManager.clearFocus()
+                            onLatestLaunchClick(modelName)
+                        },
+                        onRetryLaunches = {
+                            focusManager.clearFocus()
+                            onRetryLatestLaunches()
+                        },
+                        deals = bestDeals,
+                        dealsFetchedAtMs = bestDealsFetchedAtMs,
+                        isDealsLoading = isBestDealsLoading,
+                        onDealClick = { deal ->
+                            focusManager.clearFocus()
+                            onBestDealClick(deal)
+                        },
+                        onRetryDeals = {
+                            focusManager.clearFocus()
+                            onRetryBestDeals()
+                        },
+                        selectedPriceBracket = selectedPriceBracket,
+                        pricePhones = bestPhonesByPrice,
+                        priceFetchedAtMs = bestPhonesByPriceFetchedAtMs,
+                        isPriceLoading = isBestPhonesByPriceLoading,
+                        onSelectPriceBracket = { bracket ->
+                            focusManager.clearFocus()
+                            onSelectPriceBracket(bracket)
+                        },
+                        onPricePhoneClick = { phone ->
+                            focusManager.clearFocus()
+                            onBestPricePhoneClick(phone)
+                        },
+                        onRetryPrice = {
+                            focusManager.clearFocus()
+                            onRetryBestPhonesByPrice()
+                        },
+                        onViewAllClick = { tab ->
+                            focusManager.clearFocus()
+                            if (onViewAllPhoneUpdates != null) {
+                                onViewAllPhoneUpdates(tab)
+                            } else {
+                                when (tab) {
+                                    PhoneUpdatesTab.LAUNCHES -> onViewAllLatestLaunches()
+                                    PhoneUpdatesTab.DEALS -> onViewAllBestDeals()
+                                    PhoneUpdatesTab.BY_PRICE -> onViewAllBestPhonesByPrice()
+                                }
+                            }
+                        },
+                        modifier = Modifier.padding(top = 28.dp)
+                    )
                 }
             }
         }

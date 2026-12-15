@@ -156,6 +156,9 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
     val isBestDealsRefreshing: StateFlow<Boolean>
         get() = bestDealsRepository.isRefreshing
 
+    private val _activePhoneUpdatesTab = MutableStateFlow(PhoneUpdatesTab.LAUNCHES)
+    val activePhoneUpdatesTab: StateFlow<PhoneUpdatesTab> = _activePhoneUpdatesTab.asStateFlow()
+
     /** Lazy per-chip Best Phones by Price state (default 15K, 12-hour per-bracket cache). */
     val selectedPriceBracket: StateFlow<PriceBracketOption>
         get() = bestPhonesByPriceRepository.selectedBracket
@@ -165,6 +168,41 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
 
     val loadingPriceBrackets: StateFlow<Set<PriceBracketOption>>
         get() = bestPhonesByPriceRepository.loadingBrackets
+
+    fun selectPhoneUpdatesTab(tab: PhoneUpdatesTab, forceRefresh: Boolean = false) {
+        _activePhoneUpdatesTab.value = tab
+        loadPhoneUpdatesTabIfStale(tab = tab, force = forceRefresh)
+    }
+
+    fun refreshActivePhoneUpdatesTabIfStale(force: Boolean = false) {
+        loadPhoneUpdatesTabIfStale(tab = _activePhoneUpdatesTab.value, force = force)
+    }
+
+    private fun loadPhoneUpdatesTabIfStale(tab: PhoneUpdatesTab, force: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
+            when (tab) {
+                PhoneUpdatesTab.LAUNCHES -> {
+                    latestLaunchesRepository.refreshIfStale(
+                        force = force,
+                        maxAgeMs = LatestLaunchesRepository.SIX_HOURS_MS
+                    )
+                }
+                PhoneUpdatesTab.DEALS -> {
+                    bestDealsRepository.refreshIfStale(
+                        force = force,
+                        maxAgeMs = BestDealsRepository.SIX_HOURS_MS
+                    )
+                }
+                PhoneUpdatesTab.BY_PRICE -> {
+                    bestPhonesByPriceRepository.loadBracketIfStale(
+                        bracket = bestPhonesByPriceRepository.selectedBracket.value,
+                        force = force,
+                        maxAgeMs = BestPhonesByPriceRepository.TWELVE_HOURS_MS
+                    )
+                }
+            }
+        }
+    }
 
     fun selectPriceBracket(bracket: PriceBracketOption, forceRefresh: Boolean = false) {
         bestPhonesByPriceRepository.selectBracket(bracket)
@@ -307,25 +345,8 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
             if (catalogIndexRepository.getCurrentIndex().isEmpty) {
                 catalogIndexRepository.downloadInitialCatalogsIfEmpty()
             }
-            launch(safeHandler) {
-                latestLaunchesRepository.refreshIfStale(
-                    force = false,
-                    maxAgeMs = LatestLaunchesRepository.SIX_HOURS_MS
-                )
-            }
-            launch(safeHandler) {
-                bestDealsRepository.refreshIfStale(
-                    force = false,
-                    maxAgeMs = BestDealsRepository.SIX_HOURS_MS
-                )
-            }
-            launch(safeHandler) {
-                bestPhonesByPriceRepository.loadBracketIfStale(
-                    bracket = bestPhonesByPriceRepository.selectedBracket.value,
-                    force = false,
-                    maxAgeMs = BestPhonesByPriceRepository.TWELVE_HOURS_MS
-                )
-            }
+            // Only refresh the currently opened Phone updates tab; unopened tabs wait until opened.
+            refreshActivePhoneUpdatesTabIfStale(force = false)
         }
         val state = _uiState.value
         val activeQ = state.activeQuery.trim()

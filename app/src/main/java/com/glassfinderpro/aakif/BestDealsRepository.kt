@@ -275,6 +275,7 @@ class BestDealsRepository internal constructor(
     companion object {
         const val SOURCE_URL = "https://gadgets.beebom.com/mobile-deals"
         const val MAX_BEST_DEALS = 10
+        const val HOME_PREVIEW_DEALS = 4
         const val SIX_HOURS_MS = 6L * 60L * 60L * 1000L
         const val ONE_DAY_MS = 24L * 60L * 60L * 1000L
         private const val PREFS_NAME = "glass_finder_best_deals_v1"

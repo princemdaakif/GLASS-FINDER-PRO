@@ -2,9 +2,11 @@ package com.glassfinderpro.aakif
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,11 +29,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.CurrencyRupee
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -46,7 +45,6 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -66,10 +64,12 @@ import com.glassfinderpro.aakif.ui.theme.NeoDimens
 import com.glassfinderpro.aakif.ui.theme.NeoTextStyles
 import com.glassfinderpro.aakif.ui.theme.NeoTheme
 import com.glassfinderpro.aakif.ui.theme.performConfiguredHaptic
+import kotlinx.coroutines.Dispatchers
 
 internal val LATEST_LAUNCH_CARD_HEIGHT: Dp = 70.dp
 internal val BEST_DEAL_CARD_HEIGHT: Dp = LATEST_LAUNCH_CARD_HEIGHT
 internal val BEST_PRICE_CARD_HEIGHT: Dp = LATEST_LAUNCH_CARD_HEIGHT
+internal val PHONE_UPDATE_COMPACT_CARD_HEIGHT: Dp = 56.dp
 
 enum class HomeFeedViewAll {
     LATEST_LAUNCHES,
@@ -77,76 +77,107 @@ enum class HomeFeedViewAll {
     BEST_PHONES_BY_PRICE
 }
 
+enum class PhoneUpdatesTab(val label: String, val testTag: String) {
+    LAUNCHES("Launches", "phone_updates_tab_launches"),
+    DEALS("Deals", "phone_updates_tab_deals"),
+    BY_PRICE("By price", "phone_updates_tab_by_price");
+
+    fun toViewAllTarget(): HomeFeedViewAll = when (this) {
+        LAUNCHES -> HomeFeedViewAll.LATEST_LAUNCHES
+        DEALS -> HomeFeedViewAll.BEST_DEALS
+        BY_PRICE -> HomeFeedViewAll.BEST_PHONES_BY_PRICE
+    }
+}
+
 @Composable
-private fun HomeDiscoveryBoxHeader(
-    title: String,
-    icon: ImageVector,
-    iconTint: Color,
-    iconBg: Color,
-    viewAllTestTag: String,
-    showViewAll: Boolean,
-    onViewAllClick: () -> Unit
+internal fun PhoneUpdatesHomeCard(
+    selectedTab: PhoneUpdatesTab,
+    onSelectTab: (PhoneUpdatesTab) -> Unit,
+    launches: List<LatestLaunchPhone>,
+    isLaunchesLoading: Boolean,
+    onLaunchClick: (String) -> Unit,
+    onRetryLaunches: () -> Unit,
+    deals: List<BestDealPhone>,
+    dealsFetchedAtMs: Long,
+    isDealsLoading: Boolean,
+    onDealClick: (BestDealPhone) -> Unit,
+    onRetryDeals: () -> Unit,
+    selectedPriceBracket: PriceBracketOption,
+    pricePhones: List<BestPricePhone>,
+    priceFetchedAtMs: Long,
+    isPriceLoading: Boolean,
+    onSelectPriceBracket: (PriceBracketOption) -> Unit,
+    onPricePhoneClick: (BestPricePhone) -> Unit,
+    onRetryPrice: () -> Unit,
+    onViewAllClick: (PhoneUpdatesTab) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val colors = NeoTheme.colors
     val uiConfig = NeoTheme.uiConfig
     val view = LocalView.current
+    val fadeMs = if (uiConfig.animationsDisabled) 1 else 200
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+    val previewLaunches = remember(launches) {
+        launches.take(LatestLaunchesRepository.HOME_PREVIEW_LAUNCHES)
+    }
+    val previewDeals = remember(deals) {
+        deals.take(BestDealsRepository.HOME_PREVIEW_DEALS)
+    }
+    val previewPricePhones = remember(pricePhones) {
+        pricePhones.take(BestPhonesByPriceRepository.HOME_PREVIEW_COUNT)
+    }
+
+    val showViewAll = when (selectedTab) {
+        PhoneUpdatesTab.LAUNCHES -> previewLaunches.isNotEmpty()
+        PhoneUpdatesTab.DEALS -> previewDeals.isNotEmpty()
+        PhoneUpdatesTab.BY_PRICE -> previewPricePhones.isNotEmpty()
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("phone_updates_section")
     ) {
+        // Small "Phone updates" label + one small "View all" link for the selected tab
         Row(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Box(
-                modifier = Modifier
-                    .size(28.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(iconBg),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = iconTint,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
             Text(
-                text = title,
-                style = NeoTextStyles.CardTitle.copy(
-                    fontSize = 14.5.sp,
-                    fontWeight = FontWeight.Bold
+                text = "Phone updates",
+                style = NeoTextStyles.MonoSmall.copy(
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.3.sp
                 ),
-                color = colors.textPrimary,
+                color = colors.textSecondary,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .testTag("phone_updates_label")
             )
-        }
 
-        if (showViewAll) {
-            Surface(
-                onClick = {
-                    performConfiguredHaptic(view, uiConfig.hapticStrength)
-                    onViewAllClick()
-                },
-                shape = RoundedCornerShape(10.dp),
-                color = colors.secondaryCard,
-                border = BorderStroke(1.dp, colors.border.copy(alpha = 0.85f)),
-                modifier = Modifier.testTag(viewAllTestTag)
-            ) {
+            if (showViewAll) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            performConfiguredHaptic(view, uiConfig.hapticStrength)
+                            onViewAllClick(selectedTab)
+                        }
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                        .testTag("phone_updates_view_all"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
                         text = "View all",
                         style = NeoTextStyles.MonoSmall.copy(
-                            fontSize = 11.5.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
                         ),
                         color = colors.accent,
@@ -161,403 +192,673 @@ private fun HomeDiscoveryBoxHeader(
                 }
             }
         }
-    }
-}
 
-@Composable
-internal fun LatestLaunchesHomeBox(
-    launches: List<LatestLaunchPhone>,
-    isLoading: Boolean,
-    onPhoneClick: (String) -> Unit,
-    onViewAllClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val colors = NeoTheme.colors
-    val uiConfig = NeoTheme.uiConfig
-    val view = LocalView.current
-    val previewPhones = remember(launches) {
-        launches.take(LatestLaunchesRepository.HOME_PREVIEW_LAUNCHES)
-    }
-    val showSkeleton = previewPhones.isEmpty() && isLoading
-    val fadeMs = if (uiConfig.animationsDisabled) 1 else 200
+        Spacer(modifier = Modifier.height(6.dp))
 
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("latest_launches_section"),
-        shape = RoundedCornerShape(18.dp),
-        color = colors.card,
-        border = BorderStroke(1.dp, colors.border)
-    ) {
-        Column(
+        Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp)
-                .testTag("latest_launches_card")
+                .animateContentSize(animationSpec = tween(durationMillis = fadeMs))
+                .testTag("phone_updates_card"),
+            shape = RoundedCornerShape(16.dp),
+            color = colors.card,
+            border = BorderStroke(1.dp, colors.border)
         ) {
-            HomeDiscoveryBoxHeader(
-                title = "Latest launches",
-                icon = Icons.Default.RocketLaunch,
-                iconTint = colors.onAccentContainer,
-                iconBg = colors.accentContainer,
-                viewAllTestTag = "latest_launches_view_all",
-                showViewAll = !showSkeleton && previewPhones.isNotEmpty(),
-                onViewAllClick = onViewAllClick
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Crossfade(
-                targetState = showSkeleton,
-                animationSpec = tween(durationMillis = fadeMs),
-                label = "LatestLaunchesSkeletonFade"
-            ) { loadingSkeleton ->
-                if (loadingSkeleton) {
-                    LatestLaunchesSkeletonGrid()
-                } else {
-                    val rows = remember(previewPhones) { previewPhones.chunked(2) }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("latest_launches_grid"),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        rows.forEachIndexed { rowIndex, rowPhones ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                rowPhones.forEachIndexed { colIndex, phone ->
-                                    val globalIndex = rowIndex * 2 + colIndex
-                                    LatestLaunchGridCard(
-                                        index = globalIndex,
-                                        phone = phone,
-                                        onClick = {
-                                            performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
-                                            onPhoneClick(phone.modelName)
-                                        },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                                if (rowPhones.size == 1) {
-                                    Spacer(modifier = Modifier.weight(1f))
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun BestDealsHomeBox(
-    deals: List<BestDealPhone>,
-    fetchedAtMs: Long,
-    isLoading: Boolean,
-    onDealClick: (BestDealPhone) -> Unit,
-    onViewAllClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val colors = NeoTheme.colors
-    val uiConfig = NeoTheme.uiConfig
-    val view = LocalView.current
-    val previewDeals = remember(deals) { deals.take(4) }
-    val showSkeleton = previewDeals.isEmpty() && isLoading
-    val fadeMs = if (uiConfig.animationsDisabled) 1 else 200
-    val asOfText = remember(fetchedAtMs) { BestDealsRepository.formatPricesAsOf(fetchedAtMs) }
-
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("best_deals_section"),
-        shape = RoundedCornerShape(18.dp),
-        color = colors.card,
-        border = BorderStroke(1.dp, colors.border)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp)
-                .testTag("best_deals_card")
-        ) {
-            HomeDiscoveryBoxHeader(
-                title = "Best deals",
-                icon = Icons.Default.LocalOffer,
-                iconTint = AccentEmerald,
-                iconBg = AccentEmerald.copy(alpha = 0.16f),
-                viewAllTestTag = "best_deals_view_all",
-                showViewAll = !showSkeleton && previewDeals.isNotEmpty(),
-                onViewAllClick = onViewAllClick
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Crossfade(
-                targetState = showSkeleton,
-                animationSpec = tween(durationMillis = fadeMs),
-                label = "BestDealsSkeletonFade"
-            ) { loadingSkeleton ->
-                if (loadingSkeleton) {
-                    CompactDiscoverySkeletonGrid(
-                        gridTestTag = "best_deals_skeleton_grid",
-                        cardTestTagPrefix = "best_deals_skeleton",
-                        cardHeight = BEST_DEAL_CARD_HEIGHT
-                    )
-                } else {
-                    val rows = remember(previewDeals) { previewDeals.chunked(2) }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("best_deals_grid"),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        rows.forEachIndexed { rowIndex, rowDeals ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                rowDeals.forEachIndexed { colIndex, deal ->
-                                    val globalIndex = rowIndex * 2 + colIndex
-                                    BestDealGridCard(
-                                        index = globalIndex,
-                                        deal = deal,
-                                        cardTagPrefix = "best_deal",
-                                        onCardClick = {
-                                            performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
-                                            onDealClick(deal)
-                                        },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                                if (rowDeals.size == 1) {
-                                    Spacer(modifier = Modifier.weight(1f))
-                                }
-                            }
-                        }
-
-                        if (asOfText.isNotBlank()) {
-                            Text(
-                                text = asOfText,
-                                style = NeoTextStyles.MonoSmall.copy(
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.Medium
-                                ),
-                                color = colors.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .padding(top = 2.dp, start = 2.dp)
-                                    .testTag("best_deals_updated_at")
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun BestPhonesByPriceHomeBox(
-    selectedBracket: PriceBracketOption,
-    phones: List<BestPricePhone>,
-    fetchedAtMs: Long,
-    isLoading: Boolean,
-    onSelectBracket: (PriceBracketOption) -> Unit,
-    onPhoneClick: (BestPricePhone) -> Unit,
-    onRetryClick: () -> Unit,
-    onViewAllClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val colors = NeoTheme.colors
-    val uiConfig = NeoTheme.uiConfig
-    val view = LocalView.current
-    val previewPhones = remember(phones) {
-        phones.take(BestPhonesByPriceRepository.HOME_PREVIEW_COUNT)
-    }
-    val showSkeleton = previewPhones.isEmpty() && isLoading
-    val fadeMs = if (uiConfig.animationsDisabled) 1 else 200
-    val asOfText = remember(fetchedAtMs) { BestDealsRepository.formatPricesAsOf(fetchedAtMs) }
-
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("best_phones_price_section"),
-        shape = RoundedCornerShape(18.dp),
-        color = colors.card,
-        border = BorderStroke(1.dp, colors.border)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp)
-                .testTag("best_phones_price_card")
-        ) {
-            HomeDiscoveryBoxHeader(
-                title = "Best phones by price",
-                icon = Icons.Default.CurrencyRupee,
-                iconTint = colors.onAccentContainer,
-                iconBg = colors.accentContainer,
-                viewAllTestTag = "best_price_view_all",
-                showViewAll = !showSkeleton && previewPhones.isNotEmpty(),
-                onViewAllClick = onViewAllClick
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            LazyRow(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("best_price_chips_row"),
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    .animateContentSize(animationSpec = tween(durationMillis = fadeMs))
+                    .padding(10.dp)
             ) {
-                items(
-                    items = PriceBracketOption.entries,
-                    key = { it.maxPriceInr },
-                    contentType = { "price_bracket_chip" }
-                ) { bracket ->
-                    val isSelected = bracket == selectedBracket
-                    Surface(
-                        onClick = {
-                            performConfiguredHaptic(view, uiConfig.hapticStrength)
-                            onSelectBracket(bracket)
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (isSelected) colors.selectedChipBg else colors.secondaryCard,
-                        border = BorderStroke(
-                            width = 1.dp,
-                            color = if (isSelected) colors.accent else colors.border.copy(alpha = 0.85f)
-                        ),
+                // Compact 3-tab selector: Launches | Deals | By price
+                Surface(
+                    shape = RoundedCornerShape(11.dp),
+                    color = colors.background.copy(alpha = 0.65f),
+                    border = BorderStroke(1.dp, colors.border.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("phone_updates_tabs_row")
+                ) {
+                    Row(
                         modifier = Modifier
-                            .heightIn(min = 34.dp)
-                            .testTag("price_bracket_chip_${bracket.maxPriceInr}")
+                            .fillMaxWidth()
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Box(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = bracket.chipLabel,
-                                style = NeoTextStyles.MonoSmall.copy(
-                                    fontSize = 11.5.sp,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold
-                                ),
-                                color = if (isSelected) colors.selectedChipText else colors.textPrimary,
-                                maxLines = 1,
-                                softWrap = false
-                            )
+                        PhoneUpdatesTab.entries.forEach { tab ->
+                            val isSelected = tab == selectedTab
+                            Surface(
+                                onClick = {
+                                    if (!isSelected) {
+                                        performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                    }
+                                    onSelectTab(tab)
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isSelected) colors.accentContainer else Color.Transparent,
+                                border = if (isSelected) {
+                                    BorderStroke(1.dp, colors.accent.copy(alpha = 0.55f))
+                                } else {
+                                    null
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 36.dp)
+                                    .testTag(tab.testTag)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 6.dp, vertical = 7.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = tab.label,
+                                        style = NeoTextStyles.MonoSmall.copy(
+                                            fontSize = 12.5.sp,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                        ),
+                                        color = if (isSelected) colors.onAccentContainer else colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     }
                 }
-            }
 
-            Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
-            Crossfade(
-                targetState = Pair(selectedBracket, showSkeleton),
-                animationSpec = tween(durationMillis = fadeMs),
-                label = "BestPhonesByPriceFade"
-            ) { (_, loadingSkeleton) ->
-                if (loadingSkeleton) {
-                    CompactDiscoverySkeletonGrid(
-                        gridTestTag = "best_price_skeleton_grid",
-                        cardTestTagPrefix = "best_price_skeleton",
-                        cardHeight = BEST_PRICE_CARD_HEIGHT
-                    )
-                } else if (previewPhones.isEmpty()) {
-                    Surface(
-                        onClick = {
-                            performConfiguredHaptic(view, uiConfig.hapticStrength)
-                            onRetryClick()
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        color = colors.secondaryCard.copy(alpha = 0.55f),
-                        border = BorderStroke(1.dp, colors.border.copy(alpha = 0.85f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(BEST_PRICE_CARD_HEIGHT)
-                            .testTag("best_price_empty_retry")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "Tap to load phones ${selectedBracket.fullTitle.lowercase()}",
-                                style = NeoTextStyles.Body.copy(
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.Medium
-                                ),
-                                color = colors.textSecondary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Icon(
-                                imageVector = Icons.Default.Refresh,
-                                contentDescription = "Retry",
-                                tint = colors.accent,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                } else {
-                    val rows = remember(previewPhones) { previewPhones.chunked(2) }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("best_price_grid"),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        rows.forEachIndexed { rowIndex, rowPhones ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                rowPhones.forEachIndexed { colIndex, phone ->
-                                    val globalIndex = rowIndex * 2 + colIndex
-                                    BestPricePhoneGridCard(
-                                        index = globalIndex,
-                                        phone = phone,
-                                        cardTagPrefix = "best_price",
-                                        onCardClick = {
-                                            performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
-                                            onPhoneClick(phone)
-                                        },
-                                        modifier = Modifier.weight(1f)
+                Crossfade(
+                    targetState = selectedTab,
+                    animationSpec = tween(durationMillis = fadeMs),
+                    label = "PhoneUpdatesTabCrossfade"
+                ) { activeTab ->
+                    when (activeTab) {
+                        PhoneUpdatesTab.LAUNCHES -> {
+                            val showLaunchesSkeleton = previewLaunches.isEmpty() && isLaunchesLoading
+                            Crossfade(
+                                targetState = showLaunchesSkeleton,
+                                animationSpec = tween(durationMillis = fadeMs),
+                                label = "LaunchesLoadingFade"
+                            ) { loadingSkeleton ->
+                                if (loadingSkeleton) {
+                                    CompactDiscoverySkeletonGrid(
+                                        gridTestTag = "phone_updates_skeleton_grid",
+                                        cardTestTagPrefix = "phone_updates_skeleton",
+                                        cardHeight = PHONE_UPDATE_COMPACT_CARD_HEIGHT,
+                                        thumbSize = 36.dp
                                     )
-                                }
-                                if (rowPhones.size == 1) {
-                                    Spacer(modifier = Modifier.weight(1f))
+                                } else if (previewLaunches.isEmpty()) {
+                                    CompactUpdatesEmptyRetryCard(
+                                        message = "Tap to load latest phone launches",
+                                        testTag = "phone_updates_empty_retry",
+                                        onClick = onRetryLaunches
+                                    )
+                                } else {
+                                    val rows = remember(previewLaunches) { previewLaunches.chunked(2) }
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("latest_launches_grid"),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        rows.forEachIndexed { rowIndex, rowPhones ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                rowPhones.forEachIndexed { colIndex, phone ->
+                                                    val idx = rowIndex * 2 + colIndex
+                                                    CompactLaunchUpdateCard(
+                                                        index = idx,
+                                                        phone = phone,
+                                                        onClick = {
+                                                            performConfiguredHaptic(
+                                                                view,
+                                                                uiConfig.hapticStrength,
+                                                                isPrimaryAction = true
+                                                            )
+                                                            onLaunchClick(phone.modelName)
+                                                        },
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                }
+                                                if (rowPhones.size == 1) {
+                                                    Spacer(modifier = Modifier.weight(1f))
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
 
-                        if (asOfText.isNotBlank()) {
-                            Text(
-                                text = asOfText,
-                                style = NeoTextStyles.MonoSmall.copy(
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.Medium
-                                ),
-                                color = colors.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .padding(top = 2.dp, start = 2.dp)
-                                    .testTag("best_price_updated_at")
-                            )
+                        PhoneUpdatesTab.DEALS -> {
+                            val showDealsSkeleton = previewDeals.isEmpty() && isDealsLoading
+                            val asOfText = remember(dealsFetchedAtMs) {
+                                BestDealsRepository.formatPricesAsOf(dealsFetchedAtMs)
+                            }
+                            Crossfade(
+                                targetState = showDealsSkeleton,
+                                animationSpec = tween(durationMillis = fadeMs),
+                                label = "DealsLoadingFade"
+                            ) { loadingSkeleton ->
+                                if (loadingSkeleton) {
+                                    CompactDiscoverySkeletonGrid(
+                                        gridTestTag = "phone_updates_skeleton_grid",
+                                        cardTestTagPrefix = "phone_updates_skeleton",
+                                        cardHeight = PHONE_UPDATE_COMPACT_CARD_HEIGHT,
+                                        thumbSize = 36.dp
+                                    )
+                                } else if (previewDeals.isEmpty()) {
+                                    CompactUpdatesEmptyRetryCard(
+                                        message = "Tap to load best phone deals",
+                                        testTag = "phone_updates_empty_retry",
+                                        onClick = onRetryDeals
+                                    )
+                                } else {
+                                    val rows = remember(previewDeals) { previewDeals.chunked(2) }
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("best_deals_grid"),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        rows.forEachIndexed { rowIndex, rowDeals ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                rowDeals.forEachIndexed { colIndex, deal ->
+                                                    val idx = rowIndex * 2 + colIndex
+                                                    CompactDealUpdateCard(
+                                                        index = idx,
+                                                        deal = deal,
+                                                        onCardClick = {
+                                                            performConfiguredHaptic(
+                                                                view,
+                                                                uiConfig.hapticStrength,
+                                                                isPrimaryAction = true
+                                                            )
+                                                            onDealClick(deal)
+                                                        },
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                }
+                                                if (rowDeals.size == 1) {
+                                                    Spacer(modifier = Modifier.weight(1f))
+                                                }
+                                            }
+                                        }
+
+                                        if (asOfText.isNotBlank()) {
+                                            Text(
+                                                text = asOfText,
+                                                style = NeoTextStyles.MonoSmall.copy(
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = FontWeight.Medium
+                                                ),
+                                                color = colors.textSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier
+                                                    .padding(top = 1.dp, start = 2.dp)
+                                                    .testTag("best_deals_updated_at")
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        PhoneUpdatesTab.BY_PRICE -> {
+                            val showPriceSkeleton = previewPricePhones.isEmpty() && isPriceLoading
+                            val asOfText = remember(priceFetchedAtMs) {
+                                BestDealsRepository.formatPricesAsOf(priceFetchedAtMs)
+                            }
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                // Smaller price chips shown ONLY inside the "By price" tab
+                                LazyRow(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("best_price_chips_row"),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    items(
+                                        items = PriceBracketOption.entries,
+                                        key = { it.maxPriceInr },
+                                        contentType = { "price_bracket_chip" }
+                                    ) { bracket ->
+                                        val isSelected = bracket == selectedPriceBracket
+                                        Surface(
+                                            onClick = {
+                                                performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                                onSelectPriceBracket(bracket)
+                                            },
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = if (isSelected) colors.selectedChipBg else colors.secondaryCard,
+                                            border = BorderStroke(
+                                                width = 1.dp,
+                                                color = if (isSelected) colors.accent else colors.border.copy(alpha = 0.85f)
+                                            ),
+                                            modifier = Modifier
+                                                .heightIn(min = 28.dp)
+                                                .testTag("price_bracket_chip_${bracket.maxPriceInr}")
+                                        ) {
+                                            Box(
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = bracket.chipLabel,
+                                                    style = NeoTextStyles.MonoSmall.copy(
+                                                        fontSize = 11.sp,
+                                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold
+                                                    ),
+                                                    color = if (isSelected) colors.selectedChipText else colors.textPrimary,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(8.dp))
+
+                                Crossfade(
+                                    targetState = Pair(selectedPriceBracket, showPriceSkeleton),
+                                    animationSpec = tween(durationMillis = fadeMs),
+                                    label = "BestPriceTabFade"
+                                ) { (_, loadingSkeleton) ->
+                                    if (loadingSkeleton) {
+                                        CompactDiscoverySkeletonGrid(
+                                            gridTestTag = "phone_updates_skeleton_grid",
+                                            cardTestTagPrefix = "phone_updates_skeleton",
+                                            cardHeight = PHONE_UPDATE_COMPACT_CARD_HEIGHT,
+                                            thumbSize = 36.dp
+                                        )
+                                    } else if (previewPricePhones.isEmpty()) {
+                                        CompactUpdatesEmptyRetryCard(
+                                            message = "Tap to load phones ${selectedPriceBracket.fullTitle.lowercase()}",
+                                            testTag = "best_price_empty_retry",
+                                            onClick = onRetryPrice
+                                        )
+                                    } else {
+                                        val rows = remember(previewPricePhones) { previewPricePhones.chunked(2) }
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("best_price_grid"),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            rows.forEachIndexed { rowIndex, rowPhones ->
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    rowPhones.forEachIndexed { colIndex, phone ->
+                                                        val idx = rowIndex * 2 + colIndex
+                                                        CompactPriceUpdateCard(
+                                                            index = idx,
+                                                            phone = phone,
+                                                            onCardClick = {
+                                                                performConfiguredHaptic(
+                                                                    view,
+                                                                    uiConfig.hapticStrength,
+                                                                    isPrimaryAction = true
+                                                                )
+                                                                onPricePhoneClick(phone)
+                                                            },
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                    }
+                                                    if (rowPhones.size == 1) {
+                                                        Spacer(modifier = Modifier.weight(1f))
+                                                    }
+                                                }
+                                            }
+
+                                            if (asOfText.isNotBlank()) {
+                                                Text(
+                                                    text = asOfText,
+                                                    style = NeoTextStyles.MonoSmall.copy(
+                                                        fontSize = 10.5.sp,
+                                                        fontWeight = FontWeight.Medium
+                                                    ),
+                                                    color = colors.textSecondary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier
+                                                        .padding(top = 1.dp, start = 2.dp)
+                                                        .testTag("best_price_updated_at")
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun CompactUpdatesEmptyRetryCard(
+    message: String,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    val colors = NeoTheme.colors
+    val uiConfig = NeoTheme.uiConfig
+    val view = LocalView.current
+
+    Surface(
+        onClick = {
+            performConfiguredHaptic(view, uiConfig.hapticStrength)
+            onClick()
+        },
+        shape = RoundedCornerShape(12.dp),
+        color = colors.secondaryCard.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, colors.border.copy(alpha = 0.85f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = PHONE_UPDATE_COMPACT_CARD_HEIGHT)
+            .testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = message,
+                style = NeoTextStyles.Body.copy(
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium
+                ),
+                color = colors.textSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Icon(
+                imageVector = Icons.Default.Refresh,
+                contentDescription = "Retry",
+                tint = colors.accent,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompactLaunchUpdateCard(
+    index: Int,
+    phone: LatestLaunchPhone,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = NeoTheme.colors
+    val context = LocalContext.current
+    val imageUrl = phone.imageUrl.trim()
+    val imageRequest = remember(imageUrl, context) {
+        buildCompactImageRequest(
+            context = context,
+            imageUrl = imageUrl,
+            userAgent = LatestLaunchesRepository.MOBILE_USER_AGENT
+        )
+    }
+
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(11.dp),
+        color = colors.secondaryCard.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, colors.border.copy(alpha = 0.85f)),
+        modifier = modifier
+            .heightIn(min = PHONE_UPDATE_COMPACT_CARD_HEIGHT)
+            .testTag("latest_launch_chip_$index")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 7.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            CompactPhoneThumbnail(
+                imageRequest = imageRequest,
+                contentDescription = phone.modelName,
+                testTag = "latest_launch_photo_$index",
+                thumbSize = 36.dp
+            )
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
+                Text(
+                    text = phone.modelName,
+                    style = NeoTextStyles.Body.copy(
+                        fontSize = 13.sp,
+                        lineHeight = 15.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = colors.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = phone.launchDateDisplay,
+                    style = NeoTextStyles.MonoSmall.copy(
+                        fontSize = 10.sp,
+                        lineHeight = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactDealUpdateCard(
+    index: Int,
+    deal: BestDealPhone,
+    onCardClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = NeoTheme.colors
+    val context = LocalContext.current
+    val imageUrl = deal.imageUrl.trim()
+    val imageRequest = remember(imageUrl, context) {
+        buildCompactImageRequest(
+            context = context,
+            imageUrl = imageUrl,
+            userAgent = BestDealsRepository.MOBILE_USER_AGENT
+        )
+    }
+
+    Surface(
+        onClick = onCardClick,
+        shape = RoundedCornerShape(11.dp),
+        color = colors.secondaryCard.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, colors.border.copy(alpha = 0.85f)),
+        modifier = modifier
+            .heightIn(min = PHONE_UPDATE_COMPACT_CARD_HEIGHT)
+            .testTag("best_deal_card_$index")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 7.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            CompactPhoneThumbnail(
+                imageRequest = imageRequest,
+                contentDescription = deal.modelName,
+                testTag = "best_deal_photo_$index",
+                thumbSize = 36.dp
+            )
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = deal.modelName,
+                    style = NeoTextStyles.Body.copy(
+                        fontSize = 13.sp,
+                        lineHeight = 15.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = colors.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = deal.priceDisplay,
+                        style = NeoTextStyles.RowTitle.copy(
+                            fontSize = 10.5.sp,
+                            lineHeight = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.2).sp
+                        ),
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+
+                    Surface(
+                        shape = RoundedCornerShape(5.dp),
+                        color = AccentEmerald.copy(alpha = 0.18f),
+                        border = BorderStroke(0.6.dp, AccentEmerald.copy(alpha = 0.45f)),
+                        modifier = Modifier.testTag("best_deal_discount_$index")
+                    ) {
+                        Text(
+                            text = "${deal.discountPercent}% off",
+                            style = NeoTextStyles.MonoSmall.copy(
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = AccentEmerald,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactPriceUpdateCard(
+    index: Int,
+    phone: BestPricePhone,
+    onCardClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = NeoTheme.colors
+    val context = LocalContext.current
+    val imageUrl = phone.imageUrl.trim()
+    val imageRequest = remember(imageUrl, context) {
+        buildCompactImageRequest(
+            context = context,
+            imageUrl = imageUrl,
+            userAgent = BestPhonesByPriceRepository.MOBILE_USER_AGENT
+        )
+    }
+
+    Surface(
+        onClick = onCardClick,
+        shape = RoundedCornerShape(11.dp),
+        color = colors.secondaryCard.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, colors.border.copy(alpha = 0.85f)),
+        modifier = modifier
+            .heightIn(min = PHONE_UPDATE_COMPACT_CARD_HEIGHT)
+            .testTag("best_price_card_$index")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 7.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            CompactPhoneThumbnail(
+                imageRequest = imageRequest,
+                contentDescription = phone.modelName,
+                testTag = "best_price_photo_$index",
+                thumbSize = 36.dp
+            )
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
+                Text(
+                    text = phone.modelName,
+                    style = NeoTextStyles.Body.copy(
+                        fontSize = 13.sp,
+                        lineHeight = 15.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = colors.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Text(
+                    text = phone.priceDisplay,
+                    style = NeoTextStyles.RowTitle.copy(
+                        fontSize = 10.5.sp,
+                        lineHeight = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+private fun buildCompactImageRequest(
+    context: android.content.Context,
+    imageUrl: String,
+    userAgent: String
+): ImageRequest? {
+    if (imageUrl.isBlank()) return null
+    return ImageRequest.Builder(context)
+        .data(imageUrl)
+        .addHeader("User-Agent", userAgent)
+        .size(120, 120)
+        .dispatcher(Dispatchers.IO)
+        .crossfade(200)
+        .memoryCachePolicy(CachePolicy.ENABLED)
+        .diskCachePolicy(CachePolicy.ENABLED)
+        .build()
 }
 
 @Composable
@@ -589,19 +890,11 @@ private fun rememberDiscoveryShimmerModifier(): Modifier {
 }
 
 @Composable
-private fun LatestLaunchesSkeletonGrid() {
-    CompactDiscoverySkeletonGrid(
-        gridTestTag = "latest_launches_skeleton_grid",
-        cardTestTagPrefix = "latest_launches_skeleton",
-        cardHeight = LATEST_LAUNCH_CARD_HEIGHT
-    )
-}
-
-@Composable
 private fun CompactDiscoverySkeletonGrid(
     gridTestTag: String,
     cardTestTagPrefix: String,
-    cardHeight: Dp
+    cardHeight: Dp,
+    thumbSize: Dp = 36.dp
 ) {
     val colors = NeoTheme.colors
     val shimmerMod = rememberDiscoveryShimmerModifier()
@@ -620,7 +913,7 @@ private fun CompactDiscoverySkeletonGrid(
                 for (col in 0 until 2) {
                     val idx = row * 2 + col
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(11.dp),
                         color = colors.secondaryCard.copy(alpha = 0.55f),
                         border = BorderStroke(1.dp, colors.border.copy(alpha = 0.6f)),
                         modifier = Modifier
@@ -631,31 +924,31 @@ private fun CompactDiscoverySkeletonGrid(
                         Row(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                                .padding(horizontal = 7.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(40.dp)
+                                    .size(thumbSize)
                                     .clip(RoundedCornerShape(8.dp))
                                     .then(shimmerMod)
                             )
                             Column(
                                 modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth(0.85f)
-                                        .height(12.dp)
+                                        .height(11.dp)
                                         .clip(RoundedCornerShape(4.dp))
                                         .then(shimmerMod)
                                 )
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth(0.55f)
-                                        .height(10.dp)
+                                        .height(9.dp)
                                         .clip(RoundedCornerShape(4.dp))
                                         .then(shimmerMod)
                                 )
@@ -984,7 +1277,8 @@ internal fun BestPricePhoneGridCard(
 private fun CompactPhoneThumbnail(
     imageRequest: ImageRequest?,
     contentDescription: String,
-    testTag: String
+    testTag: String,
+    thumbSize: Dp = 40.dp
 ) {
     val colors = NeoTheme.colors
     Surface(
@@ -992,7 +1286,7 @@ private fun CompactPhoneThumbnail(
         color = if (imageRequest != null) Color.White else colors.card,
         border = BorderStroke(0.6.dp, colors.border.copy(alpha = 0.7f)),
         modifier = Modifier
-            .size(40.dp)
+            .size(thumbSize)
             .testTag(testTag)
     ) {
         if (imageRequest != null) {

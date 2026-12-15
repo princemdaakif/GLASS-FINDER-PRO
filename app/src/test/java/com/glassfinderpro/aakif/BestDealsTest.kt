@@ -304,7 +304,7 @@ class BestDealsTest {
     }
 
     @Test
-    fun homeUi_andViewAll_bestDeals_showFixedSkeletons_4CardsOnHome_10InViewAll_andCompact70dpCards() {
+    fun homeUi_andViewAll_bestDeals_showFixedSkeletons_4CardsOnHome_10InViewAll_andCompactCards() {
         var openedDealDetails: BestDealPhone? = null
         var showViewAll by mutableStateOf(false)
         var dealsState by mutableStateOf<List<BestDealPhone>>(emptyList())
@@ -337,11 +337,13 @@ class BestDealsTest {
                             query = "",
                             onQueryChange = {},
                             onSearch = {},
+                            showPhoneUpdatesSection = true,
+                            selectedPhoneUpdatesTab = PhoneUpdatesTab.DEALS,
                             bestDeals = dealsState,
                             bestDealsFetchedAtMs = fetchedAtState,
                             isBestDealsLoading = isLoadingState,
                             onBestDealClick = { openedDealDetails = it },
-                            onViewAllBestDeals = { showViewAll = true }
+                            onViewAllPhoneUpdates = { showViewAll = true }
                         )
                     }
                 }
@@ -349,25 +351,25 @@ class BestDealsTest {
         }
 
         composeRule.waitForIdle()
-        // Loading state shows fixed-size 70dp skeleton cards (same size as Latest launches)
-        composeRule.onNodeWithTag("best_deals_skeleton_grid").assertIsDisplayed()
-        val skeletonHeight = composeRule.onNodeWithTag("best_deals_skeleton_0")
+        // Loading state shows fixed-size 56dp skeleton cards inside Phone updates card
+        composeRule.onNodeWithTag("phone_updates_skeleton_grid").assertIsDisplayed()
+        val skeletonHeight = composeRule.onNodeWithTag("phone_updates_skeleton_0")
             .assertIsDisplayed()
             .getUnclippedBoundsInRoot()
             .height
         assertTrue(
-            "Expected skeleton height ~${LATEST_LAUNCH_CARD_HEIGHT}, got $skeletonHeight",
-            abs(skeletonHeight.value - LATEST_LAUNCH_CARD_HEIGHT.value) <= 1.5f
+            "Expected skeleton height ~${PHONE_UPDATE_COMPACT_CARD_HEIGHT}, got $skeletonHeight",
+            abs(skeletonHeight.value - PHONE_UPDATE_COMPACT_CARD_HEIGHT.value) <= 1.5f
         )
 
-        // Transition to loaded state -> 4 compact deals on Home + "Prices as of" + NO Buy link
+        // Transition to loaded state -> 4 compact 56dp deals on Home + "Prices as of" + NO Buy link
         dealsState = deals11
         fetchedAtState = 1_797_150_000_000L
         isLoadingState = false
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText("Best deals").assertIsDisplayed()
-        composeRule.onNodeWithTag("best_deals_view_all").assertIsDisplayed()
+        composeRule.onNodeWithText("Phone updates").assertIsDisplayed()
+        composeRule.onNodeWithTag("phone_updates_view_all").assertIsDisplayed()
         val card0Bounds = composeRule.onNodeWithTag("best_deal_card_0")
             .assertIsDisplayed()
             .assertTextContains("Deal Phone 1")
@@ -375,8 +377,8 @@ class BestDealsTest {
             .assertTextContains("₹19,999")
             .getUnclippedBoundsInRoot()
         assertTrue(
-            "Expected compact deal card height ~${LATEST_LAUNCH_CARD_HEIGHT}, got ${card0Bounds.height}",
-            abs(card0Bounds.height.value - LATEST_LAUNCH_CARD_HEIGHT.value) <= 1.5f
+            "Expected compact deal card height ~${PHONE_UPDATE_COMPACT_CARD_HEIGHT}, got ${card0Bounds.height}",
+            abs(card0Bounds.height.value - PHONE_UPDATE_COMPACT_CARD_HEIGHT.value) <= 1.5f
         )
         composeRule.onNodeWithTag("best_deal_buy_link_0").assertDoesNotExist()
         composeRule.onNodeWithTag("best_deal_card_3").assertIsDisplayed()
@@ -393,8 +395,8 @@ class BestDealsTest {
         composeRule.onNodeWithTag("best_deal_card_0").performClick()
         assertEquals("Deal Phone 1", openedDealDetails?.modelName)
 
-        // Tapping "View all" opens full screen with 10 compact 70dp deals (11th excluded)
-        composeRule.onNodeWithTag("best_deals_view_all").performClick()
+        // Tapping "View all" opens full screen with 10 compact deals (11th excluded)
+        composeRule.onNodeWithTag("phone_updates_view_all").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("best_deals_view_all_screen").assertIsDisplayed()
         composeRule.onNodeWithTag("view_all_best_deals_updated_at").assertIsDisplayed()

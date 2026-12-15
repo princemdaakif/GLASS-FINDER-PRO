@@ -391,33 +391,35 @@ class LatestLaunchesTest {
                             query = "",
                             onQueryChange = {},
                             onSearch = {},
+                            showPhoneUpdatesSection = true,
+                            selectedPhoneUpdatesTab = PhoneUpdatesTab.LAUNCHES,
                             latestLaunches = launchesState,
                             isLatestLaunchesLoading = isLoadingState,
                             onLatestLaunchClick = { clicked = it },
-                            onViewAllLatestLaunches = { showViewAll = true }
+                            onViewAllPhoneUpdates = { showViewAll = true }
                         )
                     }
                 }
             }
         }
-        composeRule.onNodeWithText("Enter the phone model").assertIsDisplayed()
+        composeRule.onNodeWithText("Find Tempered Glass").assertIsDisplayed()
         composeRule.onNodeWithText("Popular searches").assertDoesNotExist()
-        composeRule.onNodeWithTag("latest_launches_section").assertDoesNotExist()
+        composeRule.onNodeWithTag("phone_updates_empty_retry").assertIsDisplayed()
 
         // While loading and empty -> fixed-size skeleton grid is shown
         isLoadingState = true
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("latest_launches_skeleton_grid").assertIsDisplayed()
-        composeRule.onNodeWithTag("latest_launches_skeleton_0").assertIsDisplayed()
-        composeRule.onNodeWithTag("latest_launches_skeleton_3").assertIsDisplayed()
+        composeRule.onNodeWithTag("phone_updates_skeleton_grid").assertIsDisplayed()
+        composeRule.onNodeWithTag("phone_updates_skeleton_0").assertIsDisplayed()
+        composeRule.onNodeWithTag("phone_updates_skeleton_3").assertIsDisplayed()
 
         // Loaded -> 200ms crossfade into 4 items on Home
         launchesState = saved30
         isLoadingState = false
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText("Latest launches").assertIsDisplayed()
-        composeRule.onNodeWithTag("latest_launches_view_all").assertIsDisplayed()
+        composeRule.onNodeWithText("Phone updates").assertIsDisplayed()
+        composeRule.onNodeWithTag("phone_updates_view_all").assertIsDisplayed()
         composeRule.onNodeWithTag("latest_launches_grid").assertIsDisplayed()
         composeRule.onNodeWithTag("latest_launch_chip_0")
             .assertIsDisplayed()
@@ -428,7 +430,7 @@ class LatestLaunchesTest {
         composeRule.onNodeWithTag("latest_launch_chip_4").assertDoesNotExist()
 
         // Open View all -> 30 items grouped by month (December 2026 first, then November 2026) + Load more
-        composeRule.onNodeWithTag("latest_launches_view_all").performClick()
+        composeRule.onNodeWithTag("phone_updates_view_all").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("latest_launches_view_all_screen").assertIsDisplayed()
         composeRule.onNodeWithText("30 launched phones · Newest first").assertIsDisplayed()

@@ -323,7 +323,8 @@ class BestPhonesByPriceTest {
                                 query = "",
                                 onQueryChange = {},
                                 onSearch = {},
-                                showBestPhonesByPriceSection = true,
+                                showPhoneUpdatesSection = true,
+                                selectedPhoneUpdatesTab = PhoneUpdatesTab.BY_PRICE,
                                 selectedPriceBracket = selectedBracket,
                                 bestPhonesByPrice = phonesByBracket.value[selectedBracket].orEmpty(),
                                 bestPhonesByPriceFetchedAtMs = 1_800_000_000_000L,
@@ -332,7 +333,7 @@ class BestPhonesByPriceTest {
                                     selectedBracket = bracket
                                 },
                                 onBestPricePhoneClick = { openedPhone = it.toDealPhone() },
-                                onViewAllBestPhonesByPrice = { showViewAll = true }
+                                onViewAllPhoneUpdates = { showViewAll = true }
                             )
                         }
                     }
@@ -341,23 +342,23 @@ class BestPhonesByPriceTest {
         }
 
         composeRule.waitForIdle()
-        // Default 15K phone shown with 70dp card height
+        // Default 15K phone shown with compact 56dp card height
         val cardBounds = composeRule.onNodeWithTag("best_price_card_0")
             .assertIsDisplayed()
             .assertTextContains("Default 15K Phone")
             .assertTextContains("₹13,999")
             .getUnclippedBoundsInRoot()
-        assertTrue(abs(cardBounds.height.value - LATEST_LAUNCH_CARD_HEIGHT.value) <= 1.5f)
+        assertTrue(abs(cardBounds.height.value - PHONE_UPDATE_COMPACT_CARD_HEIGHT.value) <= 1.5f)
 
-        // Switching to 30K while loading shows fixed 70dp skeleton grid
+        // Switching to 30K while loading shows fixed 56dp skeleton grid
         selectedBracket = PriceBracketOption.UNDER_30K
         loadingSet = setOf(PriceBracketOption.UNDER_30K)
         composeRule.waitForIdle()
-        val skelHeight = composeRule.onNodeWithTag("best_price_skeleton_0")
+        val skelHeight = composeRule.onNodeWithTag("phone_updates_skeleton_0")
             .assertIsDisplayed()
             .getUnclippedBoundsInRoot()
             .height
-        assertTrue(abs(skelHeight.value - LATEST_LAUNCH_CARD_HEIGHT.value) <= 1.5f)
+        assertTrue(abs(skelHeight.value - PHONE_UPDATE_COMPACT_CARD_HEIGHT.value) <= 1.5f)
 
         // Switch to 20K chip -> shows 4 cards on Home, then View All shows all 6
         loadingSet = emptySet()
@@ -366,7 +367,7 @@ class BestPhonesByPriceTest {
         composeRule.onNodeWithTag("best_price_card_3").assertIsDisplayed()
         composeRule.onNodeWithTag("best_price_card_4").assertDoesNotExist()
 
-        composeRule.onNodeWithTag("best_price_view_all").performClick()
+        composeRule.onNodeWithTag("phone_updates_view_all").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("best_price_view_all_screen").assertIsDisplayed()
         composeRule.onNodeWithText("Best phones under ₹20,000").assertIsDisplayed()
