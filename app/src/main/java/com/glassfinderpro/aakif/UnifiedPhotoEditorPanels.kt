@@ -2,7 +2,11 @@ package com.glassfinderpro.aakif
 
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,40 +32,65 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AlignHorizontalCenter
+import androidx.compose.material.icons.filled.AlignHorizontalLeft
+import androidx.compose.material.icons.filled.AlignHorizontalRight
+import androidx.compose.material.icons.filled.AlignVerticalBottom
+import androidx.compose.material.icons.filled.AlignVerticalTop
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Badge
+import androidx.compose.material.icons.filled.BlurCircular
 import androidx.compose.material.icons.filled.BlurOn
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BorderOuter
+import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ColorLens
 import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.CropRotate
+import androidx.compose.material.icons.filled.Dehaze
+import androidx.compose.material.icons.filled.Exposure
 import androidx.compose.material.icons.filled.FaceRetouchingNatural
 import androidx.compose.material.icons.filled.FilterVintage
 import androidx.compose.material.icons.filled.Flip
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.FormatColorFill
+import androidx.compose.material.icons.filled.Grain
+import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Healing
 import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.InvertColors
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.OpenInFull
+import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhotoFilter
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Print
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RotateRight
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.Texture
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Vignette
 import androidx.compose.material.icons.filled.Wallpaper
+import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material.icons.filled.WbTwilight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -77,15 +106,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -94,12 +129,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.glassfinderpro.aakif.ui.theme.NeoTheme
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * Adaptive darkroom studio color palette that defaults to deep obsidian (`#0A0A0D` canvas,
- * `#121318` tonal trays, `0.5.dp` hairlines) on dark themes and clean neutral light grey on
- * light themes — while preserving all 10 Glass Finder accent colors.
+ * Adaptive darkroom studio color palette defaulting to deep obsidian (`#0A0A0D` canvas,
+ * `#121318` tonal trays, `0.5.dp` hairlines) while respecting all 7 themes & 10 accent colors.
  */
 @Immutable
 data class StudioPalette(
@@ -171,8 +206,39 @@ fun studioText(
 )
 
 /**
- * Minimalist sleek `2.dp` hairline slider with center-zero dot for bipolar adjustments
- * and right-aligned tabular numeric readout (`fontFeatureSettings = "tnum"`).
+ * Miniature proportional rounded-rectangle outline drawn directly on `Canvas` beside every
+ * aspect ratio label (`16:9` wide, `9:16` tall, `1:1` square, `4:5`, `3:4`, `4:3`, `21:9`, `A4`, `Free`).
+ */
+@Composable
+fun MiniAspectRatioIcon(
+    ratio: Float?,
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(16.dp)) {
+        val maxSide = size.minDimension * 0.88f
+        val (rw, rh) = if (ratio == null) {
+            maxSide * 0.86f to maxSide * 0.72f
+        } else if (ratio >= 1f) {
+            maxSide to (maxSide / ratio).coerceAtLeast(maxSide * 0.34f)
+        } else {
+            (maxSide * ratio).coerceAtLeast(maxSide * 0.34f) to maxSide
+        }
+        val left = (size.width - rw) * 0.5f
+        val top = (size.height - rh) * 0.5f
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(left, top),
+            size = Size(rw, rh),
+            cornerRadius = CornerRadius(2.2f, 2.2f),
+            style = Stroke(width = 1.5.dp.toPx())
+        )
+    }
+}
+
+/**
+ * Sleek `2.dp` hairline precision slider with optional leading icon, center-zero dot for bipolar
+ * controls, and right-aligned tabular numeric readout (`fontFeatureSettings = "tnum"`).
  */
 @Composable
 fun StudioHairlineSlider(
@@ -183,6 +249,7 @@ fun StudioHairlineSlider(
     onValueChange: (Float) -> Unit,
     palette: StudioPalette,
     bipolar: Boolean = false,
+    leadingIcon: ImageVector? = null,
     modifier: Modifier = Modifier
 ) {
     var trackWidthPx by remember { mutableStateOf(1f) }
@@ -196,14 +263,28 @@ fun StudioHairlineSlider(
             .fillMaxWidth()
             .height(36.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text(
-            text = label,
-            style = studioText(11.5f, FontWeight.Medium, palette.textSecondary),
-            maxLines = 1,
-            modifier = Modifier.width(68.dp)
-        )
+        Row(
+            modifier = Modifier.width(if (leadingIcon != null) 88.dp else 62.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            if (leadingIcon != null) {
+                Icon(
+                    imageVector = leadingIcon,
+                    contentDescription = null,
+                    tint = palette.accent,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+            Text(
+                text = label,
+                style = studioText(11.5f, FontWeight.Medium, palette.textSecondary),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
 
         Box(
             modifier = Modifier
@@ -225,7 +306,6 @@ fun StudioHairlineSlider(
                 },
             contentAlignment = Alignment.CenterStart
         ) {
-            // 2.dp hairline base track
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -233,7 +313,6 @@ fun StudioHairlineSlider(
                     .clip(CircleShape)
                     .background(palette.hairline)
             )
-            // Active fill segment
             if (bipolar) {
                 val center = 0.5f
                 val startFrac = minOf(center, fraction)
@@ -249,13 +328,12 @@ fun StudioHairlineSlider(
                     )
                     if (endFrac < 1f) Spacer(Modifier.weight(1f - endFrac))
                 }
-                // Center zero dot
                 Box(
                     modifier = Modifier
                         .align(Alignment.Center)
                         .size(4.dp)
                         .clip(CircleShape)
-                        .background(palette.textSecondary.copy(alpha = 0.65f))
+                        .background(palette.textSecondary.copy(alpha = 0.7f))
                 )
             } else {
                 Row(modifier = Modifier.fillMaxWidth()) {
@@ -271,8 +349,6 @@ fun StudioHairlineSlider(
                     if (fraction < 1f) Spacer(Modifier.weight((1f - fraction).coerceAtLeast(0.001f)))
                 }
             }
-
-            // Thumb
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 if (fraction > 0.01f) Spacer(Modifier.weight(fraction))
                 Box(
@@ -296,7 +372,7 @@ fun StudioHairlineSlider(
 }
 
 /**
- * Minimalist icon-over-label tab button inside contextual tool trays (zero heavy card borders).
+ * Icon-over-label tab button inside contextual tool trays with smooth spring-like color animation.
  */
 @Composable
 fun StudioToolTabItem(
@@ -304,36 +380,39 @@ fun StudioToolTabItem(
     label: String,
     selected: Boolean = false,
     palette: StudioPalette,
-    badge: String? = null,
+    showDot: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val bg by animateColorAsState(if (selected) palette.accentSoft else Color.Transparent, tween(170), label = "tab_bg")
+    val tint by animateColorAsState(if (selected) palette.accent else palette.textPrimary.copy(alpha = 0.86f), tween(170), label = "tab_tint")
+    val labelTint by animateColorAsState(if (selected) palette.accent else palette.textSecondary, tween(170), label = "tab_label")
+
     Column(
         modifier = modifier
             .defaultMinSize(minWidth = 58.dp, minHeight = 52.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) palette.accentSoft else Color.Transparent)
+            .background(bg)
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
         Box(contentAlignment = Alignment.TopEnd) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = if (selected) palette.accent else palette.textPrimary.copy(alpha = 0.86f),
-                modifier = Modifier.size(20.dp)
-            )
+            Icon(imageVector = icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
+            if (showDot) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(palette.accent)
+                )
+            }
         }
         Spacer(Modifier.height(3.dp))
         Text(
-            text = if (badge != null) "$label" else label,
-            style = studioText(
-                10.5f,
-                if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                if (selected) palette.accent else palette.textSecondary
-            ),
+            text = label,
+            style = studioText(10.5f, if (selected) FontWeight.SemiBold else FontWeight.Medium, labelTint),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -341,7 +420,8 @@ fun StudioToolTabItem(
 }
 
 /**
- * Compact pill chip used for ratios, presets, and secondary options.
+ * Compact pill chip supporting standard vector icons, custom leading content (e.g. mini aspect
+ * ratio frame or color swatch dot), and optional download indicator dot.
  */
 @Composable
 fun StudioPillOption(
@@ -349,44 +429,51 @@ fun StudioPillOption(
     selected: Boolean = false,
     palette: StudioPalette,
     icon: ImageVector? = null,
+    leadingContent: (@Composable (Color) -> Unit)? = null,
+    showDownloadDot: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val bg by animateColorAsState(if (selected) palette.accentSoft else palette.pillBg, tween(160), label = "pill_bg")
+    val fg by animateColorAsState(if (selected) palette.accent else palette.textPrimary, tween(160), label = "pill_fg")
+
     Surface(
         onClick = onClick,
         shape = CircleShape,
-        color = if (selected) palette.accentSoft else palette.pillBg,
-        border = if (selected) BorderStroke(1.dp, palette.accent.copy(alpha = 0.7f)) else null,
+        color = bg,
+        border = if (selected) BorderStroke(1.dp, palette.accent.copy(alpha = 0.72f)) else null,
         modifier = modifier.defaultMinSize(minHeight = 36.dp)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            if (icon != null) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (selected) palette.accent else palette.textPrimary,
-                    modifier = Modifier.size(14.dp)
-                )
+            when {
+                leadingContent != null -> leadingContent(fg)
+                icon != null -> Icon(imageVector = icon, contentDescription = null, tint = fg, modifier = Modifier.size(14.dp))
             }
             Text(
                 text = label,
-                style = studioText(
-                    11.5f,
-                    if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    if (selected) palette.accent else palette.textPrimary
-                ),
+                style = studioText(11.5f, if (selected) FontWeight.SemiBold else FontWeight.Medium, fg),
                 maxLines = 1
             )
+            if (showDownloadDot) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFF59E0B))
+                )
+            }
         }
     }
 }
 
 /**
- * `40.dp` hairline-bordered Contextual Confirm Strip sitting right above the tool tray.
+ * **Pinned, Non-Scrolling `42.dp` Confirm Action Strip** directly above the tool tray.
+ * Left: `× Cancel` | Center: compact title + live info (`AI Extend • 1:1 • Bottom`) |
+ * Right: pinned high-contrast primary pill **`✓ Apply`** (NEVER clipped inside a LazyRow!).
  */
 @Composable
 fun SubToolConfirmBar(
@@ -397,6 +484,7 @@ fun SubToolConfirmBar(
     onApply: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val haptic = LocalHapticFeedback.current
     Column(modifier = modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
@@ -407,49 +495,75 @@ fun SubToolConfirmBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(40.dp)
+                .height(42.dp)
                 .background(palette.trayBg)
-                .padding(horizontal = 4.dp),
+                .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            IconButton(
-                onClick = onCancel,
+            Surface(
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onCancel()
+                },
                 enabled = !isBusy,
-                modifier = Modifier.testTag("subtool_cancel_button")
+                shape = CircleShape,
+                color = Color.Transparent,
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 32.dp)
+                    .testTag("subtool_cancel_button")
             ) {
-                Icon(
-                    imageVector = Icons.Default.Close,
-                    contentDescription = "Discard $title",
-                    tint = palette.textSecondary,
-                    modifier = Modifier.size(19.dp)
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "Cancel", tint = palette.textSecondary, modifier = Modifier.size(16.dp))
+                    Text("Cancel", style = studioText(12f, FontWeight.Medium, palette.textSecondary))
+                }
             }
+
             Text(
                 text = title,
-                style = studioText(13f, FontWeight.Medium, palette.textPrimary),
+                style = studioText(12.5f, FontWeight.SemiBold, palette.textPrimary, tabular = true),
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 6.dp)
+                    .let { it },
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
             )
-            IconButton(
-                onClick = onApply,
+
+            Surface(
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onApply()
+                },
                 enabled = !isBusy,
-                modifier = Modifier.testTag("subtool_apply_button")
+                shape = CircleShape,
+                color = if (isBusy) palette.pillBg else palette.accent,
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 30.dp)
+                    .testTag("subtool_apply_button")
             ) {
-                Icon(
-                    imageVector = Icons.Default.Check,
-                    contentDescription = "Commit $title",
-                    tint = if (isBusy) palette.textSecondary else palette.accent,
-                    modifier = Modifier.size(20.dp)
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(Icons.Default.Check, contentDescription = "Apply", tint = palette.onAccent, modifier = Modifier.size(15.dp))
+                    Text("Apply", style = studioText(12f, FontWeight.SemiBold, palette.onAccent))
+                }
             }
         }
     }
 }
 
 /**
- * Persistent `64.dp` PicsArt-style 10-category Bottom Icon Rail.
- * Zero heavy card borders — crisp `22.dp` icon over `10.5.sp` 1-word label + accent pill dot.
+ * Persistent `64.dp` PicsArt-style 10-category Bottom Icon Rail with distinct icons
+ * (`Retouch` uses `Icons.Default.Healing`, distinct from AI's `FaceRetouchingNatural`)
+ * and smooth animated indicator pill width (`animateDpAsState`).
  */
 @Composable
 fun StudioBottomIconRail(
@@ -458,6 +572,7 @@ fun StudioBottomIconRail(
     onSelect: (EditorCategory) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val haptic = LocalHapticFeedback.current
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -485,28 +600,29 @@ fun StudioBottomIconRail(
                     EditorCategory.CROP -> Icons.Default.Crop
                     EditorCategory.ADJUST -> Icons.Default.Tune
                     EditorCategory.FILTERS -> Icons.Default.PhotoFilter
-                    EditorCategory.RETOUCH -> Icons.Default.FaceRetouchingNatural
+                    EditorCategory.RETOUCH -> Icons.Default.Healing
                     EditorCategory.BG -> Icons.Default.Wallpaper
                     EditorCategory.TEXT -> Icons.Default.TextFields
                     EditorCategory.DRAW -> Icons.Default.Brush
                     EditorCategory.FRAMES -> Icons.Default.BorderOuter
                 }
+                val indicatorW by animateDpAsState(if (isSelected) 20.dp else 0.dp, tween(180), label = "rail_ind")
+                val iconTint by animateColorAsState(if (isSelected) palette.accent else palette.textPrimary.copy(alpha = 0.78f), tween(170), label = "rail_icon")
+
                 Column(
                     modifier = Modifier
                         .defaultMinSize(minWidth = 54.dp, minHeight = 56.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .clickable { onSelect(category) }
+                        .clickable {
+                            if (!isSelected) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelect(category)
+                        }
                         .padding(horizontal = 8.dp, vertical = 6.dp)
                         .testTag("studio_rail_${category.name.lowercase()}"),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = category.label,
-                        tint = if (isSelected) palette.accent else palette.textPrimary.copy(alpha = 0.78f),
-                        modifier = Modifier.size(22.dp)
-                    )
+                    Icon(icon, contentDescription = category.label, tint = iconTint, modifier = Modifier.size(22.dp))
                     Spacer(Modifier.height(3.dp))
                     Text(
                         text = category.label,
@@ -520,10 +636,10 @@ fun StudioBottomIconRail(
                     Spacer(Modifier.height(3.dp))
                     Box(
                         modifier = Modifier
-                            .width(18.dp)
+                            .width(indicatorW)
                             .height(2.5.dp)
                             .clip(CircleShape)
-                            .background(if (isSelected) palette.accent else Color.Transparent)
+                            .background(palette.accent)
                     )
                 }
             }
@@ -532,7 +648,7 @@ fun StudioBottomIconRail(
 }
 
 // ---------------------------------------------------------------------------------------------
-// 1. AI TRAY (Extend, Magic Eraser, Cutout, Bokeh, Upscale, Auto, GFPGAN, DDColor)
+// 1. AI TRAY (Distinct Icons, Engine Icons + Download Dots, Mini Aspect Ratio Frames, Direction Row)
 // ---------------------------------------------------------------------------------------------
 @Composable
 fun StudioAiTray(
@@ -541,6 +657,7 @@ fun StudioAiTray(
     registryState: ModelRegistryState,
     extenderFillMode: ExtenderFillMode,
     extenderRatio: ExtenderAspectPreset,
+    extendDirection: ExtendAnchorDirection,
     extenderRoom: Float,
     eraserFillMode: EraserFillMode,
     eraserRadiusNorm: Float,
@@ -549,13 +666,13 @@ fun StudioAiTray(
     onSelectAiMode: (AiSubMode) -> Unit,
     onExtenderFillModeChange: (ExtenderFillMode) -> Unit,
     onExtenderRatioChange: (ExtenderAspectPreset) -> Unit,
+    onExtendDirectionChange: (ExtendAnchorDirection) -> Unit,
     onExtenderRoomChange: (Float) -> Unit,
-    onRunExtend: () -> Unit,
+    onResetExtendFrame: () -> Unit,
     onEraserModeChange: (EraserFillMode) -> Unit,
     onEraserRadiusChange: (Float) -> Unit,
     onEraserUndo: () -> Unit,
     onEraserClear: () -> Unit,
-    onRunErase: () -> Unit,
     onRunCutout: (BlurSubjectMode) -> Unit,
     onBokehStrengthChange: (Float) -> Unit,
     onRunBokeh: () -> Unit,
@@ -563,106 +680,158 @@ fun StudioAiTray(
     onRunAutoEnhance: () -> Unit,
     onOpenModelsFolder: () -> Unit
 ) {
+    val haptic = LocalHapticFeedback.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        // AI Sub-Tools Row — distinct icons for every single tool!
         LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             items(AiSubMode.entries, key = { it.name }) { mode ->
                 val icon = when (mode) {
                     AiSubMode.EXTEND -> Icons.Default.OpenInFull
-                    AiSubMode.ERASER -> Icons.Default.AutoFixHigh
+                    AiSubMode.ERASER -> Icons.Default.CleaningServices
                     AiSubMode.REMOVE_BG -> Icons.Default.ContentCut
-                    AiSubMode.BOKEH -> Icons.Default.BlurOn
+                    AiSubMode.BOKEH -> Icons.Default.BlurCircular
                     AiSubMode.UPSCALE -> Icons.Default.HighQuality
                     AiSubMode.AUTO_ENHANCE -> Icons.Default.AutoAwesome
                     AiSubMode.FACE_RESTORE -> Icons.Default.FaceRetouchingNatural
-                    AiSubMode.COLORIZE -> Icons.Default.Palette
+                    AiSubMode.COLORIZE -> Icons.Default.ColorLens
                 }
                 StudioToolTabItem(
                     icon = icon,
                     label = mode.label,
                     selected = mode == aiMode,
                     palette = palette,
-                    onClick = { onSelectAiMode(mode) }
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelectAiMode(mode)
+                    }
                 )
             }
         }
 
         when (aiMode) {
             AiSubMode.EXTEND -> {
+                // Engine Chips (Icon + Short Label + Download Dot if missing)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(ExtenderFillMode.entries, key = { it.name }) { fm ->
+                        val (label, icon, needsDl) = when (fm) {
+                            ExtenderFillMode.AUTO -> Triple("AUTO", Icons.Default.AutoAwesome, false)
+                            ExtenderFillMode.SAME_COLOR -> Triple("Color Match", Icons.Default.FormatColorFill, false)
+                            ExtenderFillMode.TEXTURE -> Triple("Texture", Icons.Default.Texture, false)
+                            ExtenderFillMode.BLUR_EDGE -> Triple("Blur Edge", Icons.Default.BlurOn, false)
+                            ExtenderFillMode.LAMA_HD -> Triple(
+                                "LaMa HD",
+                                Icons.Default.Memory,
+                                !registryState.isReady(OfflineModelId.LAMA_INT8) && !registryState.isReady(OfflineModelId.LAMA_FP32)
+                            )
+                            ExtenderFillMode.MI_GAN -> Triple(
+                                "MI-GAN",
+                                Icons.Default.Bolt,
+                                !registryState.isReady(OfflineModelId.MIGAN_512)
+                            )
+                        }
                         StudioPillOption(
-                            label = fm.label,
+                            label = label,
                             selected = fm == extenderFillMode,
                             palette = palette,
-                            onClick = { onExtenderFillModeChange(fm) }
+                            icon = icon,
+                            showDownloadDot = needsDl,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onExtenderFillModeChange(fm)
+                            }
                         )
                     }
                 }
+
+                // Aspect Ratio Chips with proportional Mini-Frame Canvas Icons (NO clipped ✓ inside row!)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     val ratios = listOf(
-                        ExtenderAspectPreset.RATIO_16_9,
-                        ExtenderAspectPreset.RATIO_9_16,
-                        ExtenderAspectPreset.RATIO_1_1,
-                        ExtenderAspectPreset.RATIO_4_5,
-                        ExtenderAspectPreset.RATIO_3_4,
-                        ExtenderAspectPreset.RATIO_4_3,
-                        ExtenderAspectPreset.RATIO_21_9
+                        ExtenderAspectPreset.CUSTOM to ("Free" to null),
+                        ExtenderAspectPreset.RATIO_1_1 to ("1:1" to 1f),
+                        ExtenderAspectPreset.RATIO_4_5 to ("4:5" to 0.8f),
+                        ExtenderAspectPreset.RATIO_3_4 to ("3:4" to 0.75f),
+                        ExtenderAspectPreset.RATIO_4_3 to ("4:3" to 4f / 3f),
+                        ExtenderAspectPreset.RATIO_16_9 to ("16:9" to 16f / 9f),
+                        ExtenderAspectPreset.RATIO_9_16 to ("9:16" to 9f / 16f),
+                        ExtenderAspectPreset.RATIO_21_9 to ("21:9" to 21f / 9f)
                     )
-                    items(ratios, key = { it.name }) { r ->
+                    items(ratios, key = { it.first.name }) { (preset, pair) ->
                         StudioPillOption(
-                            label = r.label,
-                            selected = r == extenderRatio,
+                            label = pair.first,
+                            selected = preset == extenderRatio,
                             palette = palette,
-                            onClick = { onExtenderRatioChange(r) }
+                            leadingContent = { tint -> MiniAspectRatioIcon(pair.second, tint) },
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onExtenderRatioChange(preset)
+                            }
+                        )
+                    }
+                }
+
+                // Direction Anchor Row (Icon + Text + Reset Pill)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(ExtendAnchorDirection.entries, key = { it.name }) { dir ->
+                        val icon = when (dir) {
+                            ExtendAnchorDirection.FREE -> Icons.Default.OpenWith
+                            ExtendAnchorDirection.CENTER -> Icons.Default.AlignHorizontalCenter
+                            ExtendAnchorDirection.TOP -> Icons.Default.AlignVerticalTop
+                            ExtendAnchorDirection.BOTTOM -> Icons.Default.AlignVerticalBottom
+                            ExtendAnchorDirection.LEFT -> Icons.Default.AlignHorizontalLeft
+                            ExtendAnchorDirection.RIGHT -> Icons.Default.AlignHorizontalRight
+                            ExtendAnchorDirection.BOTH_SIDES -> Icons.Default.SwapHoriz
+                            ExtendAnchorDirection.TOP_BOTTOM -> Icons.Default.SwapVert
+                        }
+                        StudioPillOption(
+                            label = dir.label,
+                            selected = dir == extendDirection,
+                            palette = palette,
+                            icon = icon,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onExtendDirectionChange(dir)
+                            }
                         )
                     }
                     item {
                         StudioPillOption(
-                            label = "Apply Extend",
-                            selected = true,
+                            label = "Reset",
                             palette = palette,
-                            icon = Icons.Default.Check,
-                            onClick = onRunExtend
+                            icon = Icons.Default.Refresh,
+                            onClick = onResetExtendFrame
                         )
                     }
                 }
+
                 StudioHairlineSlider(
                     label = "Room",
                     value = extenderRoom,
-                    valueRange = 0f..1f,
+                    valueRange = 0.08f..1f,
                     displayValue = "${(extenderRoom * 100).roundToInt()}%",
                     onValueChange = onExtenderRoomChange,
-                    palette = palette
+                    palette = palette,
+                    leadingIcon = Icons.Default.OpenInFull
                 )
             }
 
             AiSubMode.ERASER -> {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(EraserFillMode.entries, key = { it.name }) { m ->
-                        StudioPillOption(
-                            label = m.label,
-                            selected = m == eraserFillMode,
-                            palette = palette,
-                            onClick = { onEraserModeChange(m) }
-                        )
+                        val ic = when (m) {
+                            EraserFillMode.AI_INPAINT -> Icons.Default.AutoAwesome
+                            EraserFillMode.TEXTURE_MATCH -> Icons.Default.Texture
+                            EraserFillMode.SMART_PATCH -> Icons.Default.FormatColorFill
+                        }
+                        StudioPillOption(m.label, m == eraserFillMode, palette, icon = ic, onClick = { onEraserModeChange(m) })
                     }
                     if (eraserStrokeCount > 0) {
-                        item { StudioPillOption("Undo", palette = palette, onClick = onEraserUndo) }
-                        item { StudioPillOption("Clear", palette = palette, onClick = onEraserClear) }
-                        item {
-                            StudioPillOption(
-                                label = "Erase ($eraserStrokeCount)",
-                                selected = true,
-                                palette = palette,
-                                icon = Icons.Default.AutoFixHigh,
-                                onClick = onRunErase
-                            )
-                        }
+                        item { StudioPillOption("Undo", palette = palette, icon = Icons.Default.Refresh, onClick = onEraserUndo) }
+                        item { StudioPillOption("Clear", palette = palette, icon = Icons.Default.Close, onClick = onEraserClear) }
                     }
                 }
                 StudioHairlineSlider(
@@ -671,15 +840,22 @@ fun StudioAiTray(
                     valueRange = 0.018f..0.095f,
                     displayValue = "${(eraserRadiusNorm * 1000).roundToInt()}",
                     onValueChange = onEraserRadiusChange,
-                    palette = palette
+                    palette = palette,
+                    leadingIcon = Icons.Default.CleaningServices
                 )
             }
 
             AiSubMode.REMOVE_BG -> {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    item { StudioPillOption("ML Kit Portrait", palette = palette, onClick = { onRunCutout(BlurSubjectMode.PERSON) }) }
-                    item { StudioPillOption("MODNet Hair", palette = palette, onClick = { onRunCutout(BlurSubjectMode.HD_HAIR) }) }
-                    item { StudioPillOption("U²-Netp Object", palette = palette, onClick = { onRunCutout(BlurSubjectMode.PRODUCT) }) }
+                    item { StudioPillOption("ML Kit Portrait", palette = palette, icon = Icons.Default.FaceRetouchingNatural, onClick = { onRunCutout(BlurSubjectMode.PERSON) }) }
+                    item {
+                        val ready = registryState.isReady(OfflineModelId.MODNET_CUTOUT) || registryState.isReady(OfflineModelId.MODNET_Q8)
+                        StudioPillOption("MODNet Hair", palette = palette, icon = Icons.Default.ContentCut, showDownloadDot = !ready, onClick = { onRunCutout(BlurSubjectMode.HD_HAIR) })
+                    }
+                    item {
+                        val ready = registryState.isReady(OfflineModelId.U2NETP_OBJECT)
+                        StudioPillOption("U²-Netp Object", palette = palette, icon = Icons.Default.GridView, showDownloadDot = !ready, onClick = { onRunCutout(BlurSubjectMode.PRODUCT) })
+                    }
                     item { StudioPillOption("AI Models", palette = palette, icon = Icons.Default.FolderOpen, onClick = onOpenModelsFolder) }
                 }
             }
@@ -689,12 +865,13 @@ fun StudioAiTray(
                     label = "Aperture",
                     value = bokehStrength,
                     valueRange = 0.1f..1f,
-                    displayValue = "f/${(1.4f + (1f - bokehStrength) * 6.6f).let { String.format("%.1f", it) }}",
+                    displayValue = "f/${String.format("%.1f", 1.4f + (1f - bokehStrength) * 6.6f)}",
                     onValueChange = onBokehStrengthChange,
-                    palette = palette
+                    palette = palette,
+                    leadingIcon = Icons.Default.BlurCircular
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    StudioPillOption("Apply Lens Bokeh", selected = true, palette = palette, icon = Icons.Default.BlurOn, onClick = onRunBokeh)
+                    StudioPillOption("Apply Bokeh", selected = true, palette = palette, icon = Icons.Default.BlurCircular, onClick = onRunBokeh)
                     StudioPillOption("Depth Model", palette = palette, icon = Icons.Default.FolderOpen, onClick = onOpenModelsFolder)
                 }
             }
@@ -706,9 +883,10 @@ fun StudioAiTray(
                     item {
                         val ready = registryState.isReady(OfflineModelId.REALESR_X4V3)
                         StudioPillOption(
-                            label = if (ready) "Real-ESRGAN Ready" else "Get Real-ESRGAN",
+                            label = if (ready) "ESRGAN Ready" else "Get ESRGAN",
                             palette = palette,
-                            icon = Icons.Default.FolderOpen,
+                            icon = Icons.Default.Memory,
+                            showDownloadDot = !ready,
                             onClick = onOpenModelsFolder
                         )
                     }
@@ -716,42 +894,38 @@ fun StudioAiTray(
             }
 
             AiSubMode.AUTO_ENHANCE -> {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    StudioPillOption("Auto Enhance", selected = true, palette = palette, icon = Icons.Default.AutoAwesome, onClick = onRunAutoEnhance)
-                }
+                StudioPillOption("Auto Enhance", selected = true, palette = palette, icon = Icons.Default.AutoAwesome, onClick = onRunAutoEnhance)
             }
 
             AiSubMode.FACE_RESTORE -> {
                 val ready = registryState.isReady(OfflineModelId.GFPGAN_V1_4_INT8)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    StudioPillOption(
-                        label = if (ready) "GFPGAN Ready • Open Models" else "Download GFPGAN v1.4",
-                        selected = ready,
-                        palette = palette,
-                        icon = Icons.Default.FolderOpen,
-                        onClick = onOpenModelsFolder
-                    )
-                }
+                StudioPillOption(
+                    label = if (ready) "GFPGAN Ready" else "Get GFPGAN v1.4",
+                    selected = ready,
+                    palette = palette,
+                    icon = Icons.Default.FaceRetouchingNatural,
+                    showDownloadDot = !ready,
+                    onClick = onOpenModelsFolder
+                )
             }
 
             AiSubMode.COLORIZE -> {
                 val ready = registryState.isReady(OfflineModelId.DDCOLOR_TINY_INT8)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    StudioPillOption(
-                        label = if (ready) "DDColor Ready • Open Models" else "Download DDColor B&W",
-                        selected = ready,
-                        palette = palette,
-                        icon = Icons.Default.FolderOpen,
-                        onClick = onOpenModelsFolder
-                    )
-                }
+                StudioPillOption(
+                    label = if (ready) "DDColor Ready" else "Get DDColor B&W",
+                    selected = ready,
+                    palette = palette,
+                    icon = Icons.Default.ColorLens,
+                    showDownloadDot = !ready,
+                    onClick = onOpenModelsFolder
+                )
             }
         }
     }
 }
 
 // ---------------------------------------------------------------------------------------------
-// 2. ID & PASSPORT TRAY (Inline Passport/Stamp/Visa/Auto-Align/Suit/Signature/Print Sheet)
+// 2. ID & PASSPORT TRAY (Icon + Text across every preset & paper option)
 // ---------------------------------------------------------------------------------------------
 @Composable
 fun StudioIdTray(
@@ -786,7 +960,7 @@ fun StudioIdTray(
             item { StudioToolTabItem(Icons.Default.Badge, "Sizes", subTab == "size", palette, onClick = { subTab = "size" }) }
             item { StudioToolTabItem(Icons.Default.CenterFocusStrong, "Align", false, palette, onClick = onAutoAlignFace) }
             item { StudioToolTabItem(Icons.Default.Layers, "Suit", subTab == "suit", palette, onClick = { subTab = "suit" }) }
-            item { StudioToolTabItem(Icons.Default.TextFields, "DOP", subTab == "dop", palette, onClick = { subTab = "dop" }) }
+            item { StudioToolTabItem(Icons.Default.CalendarToday, "DOP", subTab == "dop", palette, onClick = { subTab = "dop" }) }
             item { StudioToolTabItem(Icons.Default.AutoFixHigh, "Sign B&W", signatureMode, palette, onClick = onToggleSignatureScan) }
             item { StudioToolTabItem(Icons.Default.Print, "Print", subTab == "print", palette, onClick = { subTab = "print" }) }
         }
@@ -794,19 +968,14 @@ fun StudioIdTray(
         when (subTab) {
             "size" -> {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    item {
-                        StudioPillOption(
-                            label = if (showOvalGuide) "Oval Guide ON" else "Oval Guide",
-                            selected = showOvalGuide,
-                            palette = palette,
-                            onClick = onToggleOvalGuide
-                        )
-                    }
+                    item { StudioPillOption(if (showOvalGuide) "Oval ON" else "Oval Guide", showOvalGuide, palette, icon = Icons.Default.CenterFocusStrong, onClick = onToggleOvalGuide) }
                     items(PassportPresetsCatalog.presets, key = { it.id }) { preset ->
+                        val ratio = (preset.widthMm / preset.heightMm.coerceAtLeast(1f))
                         StudioPillOption(
                             label = "${preset.name} · ${preset.badge}",
                             selected = preset.id == selectedPresetId,
                             palette = palette,
+                            leadingContent = { tint -> MiniAspectRatioIcon(ratio, tint) },
                             onClick = { onApplyPreset(preset) }
                         )
                     }
@@ -815,19 +984,18 @@ fun StudioIdTray(
             "suit" -> {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(FormalSuitStyle.entries.filter { it != FormalSuitStyle.NONE }, key = { it.name }) { s ->
-                        StudioPillOption(label = s.label, palette = palette, onClick = { onAddSuit(s) })
+                        StudioPillOption(s.label, palette = palette, icon = Icons.Default.Badge, onClick = { onAddSuit(s) })
                     }
                 }
             }
             "dop" -> {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    StudioPillOption(
-                        label = if (nameStamp.isBlank() && dateStamp.isBlank()) "Add Name & Date Strip" else "Edit: ${nameStamp.ifBlank { dateStamp }}",
-                        selected = nameStamp.isNotBlank() || dateStamp.isNotBlank(),
-                        palette = palette,
-                        onClick = onEditNameDateClick
-                    )
-                }
+                StudioPillOption(
+                    label = if (nameStamp.isBlank() && dateStamp.isBlank()) "Name & Date Strip" else "Edit: ${nameStamp.ifBlank { dateStamp }}",
+                    selected = nameStamp.isNotBlank() || dateStamp.isNotBlank(),
+                    palette = palette,
+                    icon = Icons.Default.CalendarToday,
+                    onClick = onEditNameDateClick
+                )
             }
             "print" -> {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -836,20 +1004,14 @@ fun StudioIdTray(
                             label = paper.label,
                             selected = paper == selectedPaper,
                             palette = palette,
+                            leadingContent = { tint -> MiniAspectRatioIcon(paper.widthIn / paper.heightIn, tint) },
                             onClick = { onSelectPaper(paper) }
                         )
                     }
                 }
-                StudioHairlineSlider(
-                    label = "Copies",
-                    value = copiesPerSheet.toFloat(),
-                    valueRange = 1f..32f,
-                    displayValue = "$copiesPerSheet×",
-                    onValueChange = { onCopiesChange(it.roundToInt().coerceIn(1, 32)) },
-                    palette = palette
-                )
+                StudioHairlineSlider("Copies", copiesPerSheet.toFloat(), 1f..32f, "${copiesPerSheet}×", { onCopiesChange(it.roundToInt().coerceIn(1, 32)) }, palette, leadingIcon = Icons.Default.GridOn)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    item { StudioPillOption("Save Sheet JPG", selected = true, palette = palette, icon = Icons.Default.GridView, onClick = onSavePrintSheetJpg) }
+                    item { StudioPillOption("Save Sheet JPG", true, palette, icon = Icons.Default.GridView, onClick = onSavePrintSheetJpg) }
                     item { StudioPillOption("Export PDF", palette = palette, icon = Icons.Default.PictureAsPdf, onClick = onExportPrintSheetPdf) }
                     item { StudioPillOption("Print Now", palette = palette, icon = Icons.Default.Print, onClick = onPrintViaSpooler) }
                 }
@@ -859,7 +1021,7 @@ fun StudioIdTray(
 }
 
 // ---------------------------------------------------------------------------------------------
-// 3. CROP TRAY
+// 3. CROP TRAY (Icon + Mini Aspect Ratio Frames)
 // ---------------------------------------------------------------------------------------------
 @Composable
 fun StudioCropTray(
@@ -876,24 +1038,22 @@ fun StudioCropTray(
     ) {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             item { StudioPillOption("Rotate 90°", palette = palette, icon = Icons.Default.RotateRight, onClick = { onUpdateCrop(crop.copy(rotation90Steps = (crop.rotation90Steps + 1) % 4)) }) }
-            item { StudioPillOption("Flip H", selected = crop.flipH, palette = palette, icon = Icons.Default.Flip, onClick = { onUpdateCrop(crop.copy(flipH = !crop.flipH)) }) }
-            item { StudioPillOption("Flip V", selected = crop.flipV, palette = palette, icon = Icons.Default.CropRotate, onClick = { onUpdateCrop(crop.copy(flipV = !crop.flipV)) }) }
+            item { StudioPillOption("Flip H", crop.flipH, palette, icon = Icons.Default.Flip, onClick = { onUpdateCrop(crop.copy(flipH = !crop.flipH)) }) }
+            item { StudioPillOption("Flip V", crop.flipV, palette, icon = Icons.Default.CropRotate, onClick = { onUpdateCrop(crop.copy(flipV = !crop.flipV)) }) }
             items(CropAspectRatio.entries, key = { it.name }) { ratio ->
-                StudioPillOption(ratio.label, selected = crop.aspectRatio == ratio, palette = palette, onClick = { onUpdateCrop(crop.copy(aspectRatio = ratio)) })
+                StudioPillOption(
+                    label = ratio.label,
+                    selected = crop.aspectRatio == ratio,
+                    palette = palette,
+                    leadingContent = { tint -> MiniAspectRatioIcon(ratio.ratio, tint) },
+                    onClick = { onUpdateCrop(crop.copy(aspectRatio = ratio)) }
+                )
             }
         }
-        StudioHairlineSlider(
-            label = "Tilt",
-            value = crop.straightenDeg,
-            valueRange = -45f..45f,
-            displayValue = "${crop.straightenDeg.roundToInt()}°",
-            onValueChange = { onUpdateCrop(crop.copy(straightenDeg = it)) },
-            palette = palette,
-            bipolar = true
-        )
+        StudioHairlineSlider("Straighten", crop.straightenDeg, -45f..45f, "${crop.straightenDeg.roundToInt()}°", { onUpdateCrop(crop.copy(straightenDeg = it)) }, palette, bipolar = true, leadingIcon = Icons.Default.CropRotate)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(SquareFitMode.entries, key = { it.name }) { mode ->
-                StudioPillOption("Fit: ${mode.label}", selected = crop.squareFitMode == mode, palette = palette, onClick = { onUpdateCrop(crop.copy(squareFitMode = mode)) })
+                StudioPillOption("Fit: ${mode.label}", crop.squareFitMode == mode, palette, icon = Icons.Default.Crop, onClick = { onUpdateCrop(crop.copy(squareFitMode = mode)) })
             }
             if (crop.squareFitMode == SquareFitMode.COLOR || crop.squareFitMode == SquareFitMode.GRADIENT) {
                 item { StudioPillOption("Fit Color", palette = palette, icon = Icons.Default.Palette, onClick = onPickFitColor) }
@@ -903,7 +1063,7 @@ fun StudioCropTray(
 }
 
 // ---------------------------------------------------------------------------------------------
-// 4. ADJUST TRAY (Live 60fps ColorMatrix + Auto Fix + Hairline Bipolar Slider)
+// 4. ADJUST TRAY (Leading Icons on Sliders + Chips)
 // ---------------------------------------------------------------------------------------------
 @Composable
 fun StudioAdjustTray(
@@ -915,6 +1075,25 @@ fun StudioAdjustTray(
     onAutoFix: () -> Unit,
     onReset: () -> Unit
 ) {
+    val iconFor: (AdjustControl) -> ImageVector = { ctrl ->
+        when (ctrl) {
+            AdjustControl.BRIGHTNESS -> Icons.Default.Brightness6
+            AdjustControl.CONTRAST -> Icons.Default.Contrast
+            AdjustControl.EXPOSURE -> Icons.Default.Exposure
+            AdjustControl.HIGHLIGHTS -> Icons.Default.WbSunny
+            AdjustControl.SHADOWS -> Icons.Default.WbTwilight
+            AdjustControl.SATURATION -> Icons.Default.InvertColors
+            AdjustControl.VIBRANCE -> Icons.Default.ColorLens
+            AdjustControl.WARMTH -> Icons.Default.WbSunny
+            AdjustControl.TINT -> Icons.Default.Palette
+            AdjustControl.CLARITY -> Icons.Default.Dehaze
+            AdjustControl.SHARPNESS -> Icons.Default.AutoFixHigh
+            AdjustControl.VIGNETTE -> Icons.Default.Vignette
+            AdjustControl.FADE -> Icons.Default.BlurOn
+            AdjustControl.GRAIN -> Icons.Default.Grain
+            AdjustControl.BALANCE_R, AdjustControl.BALANCE_G, AdjustControl.BALANCE_B -> Icons.Default.Tune
+        }
+    }
     val currentVal = when (activeControl) {
         AdjustControl.BRIGHTNESS -> params.brightness
         AdjustControl.CONTRAST -> params.contrast
@@ -971,25 +1150,21 @@ fun StudioAdjustTray(
             },
             palette = palette,
             bipolar = activeControl.min < 0f,
+            leadingIcon = iconFor(activeControl),
             modifier = Modifier.testTag("adjust_slider_${activeControl.name.lowercase()}")
         )
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            item { StudioPillOption("Auto Fix", palette = palette, icon = Icons.Default.AutoFixHigh, onClick = onAutoFix) }
+            item { StudioPillOption("Auto Fix", palette = palette, icon = Icons.Default.AutoAwesome, onClick = onAutoFix) }
             items(AdjustControl.entries, key = { it.name }) { ctrl ->
-                StudioPillOption(
-                    label = ctrl.label,
-                    selected = ctrl == activeControl,
-                    palette = palette,
-                    onClick = { onSelectControl(ctrl) }
-                )
+                StudioPillOption(ctrl.label, ctrl == activeControl, palette, icon = iconFor(ctrl), onClick = { onSelectControl(ctrl) })
             }
-            item { StudioPillOption("Reset", palette = palette, onClick = onReset) }
+            item { StudioPillOption("Reset", palette = palette, icon = Icons.Default.Refresh, onClick = onReset) }
         }
     }
 }
 
 // ---------------------------------------------------------------------------------------------
-// 5. FILTERS TRAY (`48.dp × 56.dp` actual mini photo preview thumbnails, rounded `8.dp`)
+// 5. FILTERS TRAY (`48.dp × 56.dp` live mini photo thumbnails)
 // ---------------------------------------------------------------------------------------------
 @Composable
 fun StudioFiltersTray(
@@ -1021,11 +1196,7 @@ fun StudioFiltersTray(
                         .size(width = 48.dp, height = 56.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(palette.pillBg)
-                        .border(
-                            width = if (isSelected) 2.dp else 0.5.dp,
-                            color = if (isSelected) palette.accent else palette.hairline,
-                            shape = RoundedCornerShape(8.dp)
-                        ),
+                        .border(if (isSelected) 2.dp else 0.5.dp, if (isSelected) palette.accent else palette.hairline, RoundedCornerShape(8.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     if (previewThumb != null && !previewThumb.isRecycled) {
@@ -1043,11 +1214,7 @@ fun StudioFiltersTray(
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = preset.label,
-                    style = studioText(
-                        10.5f,
-                        if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                        if (isSelected) palette.accent else palette.textSecondary
-                    ),
+                    style = studioText(10.5f, if (isSelected) FontWeight.SemiBold else FontWeight.Medium, if (isSelected) palette.accent else palette.textSecondary),
                     maxLines = 1
                 )
             }
@@ -1078,39 +1245,32 @@ fun StudioRetouchTray(
     ) {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(RetouchBrushMode.entries, key = { it.name }) { m ->
-                StudioPillOption(m.label, selected = m == mode, palette = palette, onClick = { onSelectMode(m) })
+                val ic = when (m) {
+                    RetouchBrushMode.SKIN_SMOOTH -> Icons.Default.BlurOn
+                    RetouchBrushMode.BLEMISH_HEAL -> Icons.Default.Healing
+                    RetouchBrushMode.BRIGHTEN -> Icons.Default.WbSunny
+                    RetouchBrushMode.DODGE -> Icons.Default.Brightness6
+                    RetouchBrushMode.BURN -> Icons.Default.Contrast
+                }
+                StudioPillOption(m.label, m == mode, palette, icon = ic, onClick = { onSelectMode(m) })
             }
-            item { StudioPillOption("Tone Even", palette = palette, onClick = onToneEven) }
+            item { StudioPillOption("Tone Even", palette = palette, icon = Icons.Default.AutoAwesome, onClick = onToneEven) }
         }
         if (mode == RetouchBrushMode.SKIN_SMOOTH) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(modifier = Modifier.weight(1f)) {
-                    StudioHairlineSlider(
-                        label = "Smooth",
-                        value = smoothStrength,
-                        valueRange = 0f..1f,
-                        displayValue = "${(smoothStrength * 100).roundToInt()}%",
-                        onValueChange = onSmoothChange,
-                        palette = palette
-                    )
+                    StudioHairlineSlider("Smooth", smoothStrength, 0f..1f, "${(smoothStrength * 100).roundToInt()}%", onSmoothChange, palette, leadingIcon = Icons.Default.Healing)
                 }
-                StudioPillOption("Apply", selected = true, palette = palette, onClick = onApplyFullSmooth)
+                StudioPillOption("Apply", selected = true, palette = palette, icon = Icons.Default.Check, onClick = onApplyFullSmooth)
             }
         } else {
-            StudioHairlineSlider(
-                label = "Brush",
-                value = brushRadiusNorm,
-                valueRange = 0.02f..0.10f,
-                displayValue = "${(brushRadiusNorm * 1000).roundToInt()}",
-                onValueChange = onRadiusChange,
-                palette = palette
-            )
+            StudioHairlineSlider("Brush", brushRadiusNorm, 0.02f..0.10f, "${(brushRadiusNorm * 1000).roundToInt()}", onRadiusChange, palette, leadingIcon = Icons.Default.Healing)
         }
     }
 }
 
 // ---------------------------------------------------------------------------------------------
-// 7. BG TRAY (Original, Transparent, Solid presets, Gradient, Blur, Custom RGB cancel-safe)
+// 7. BG TRAY (Color swatch dots / Blur icon + label)
 // ---------------------------------------------------------------------------------------------
 @Composable
 fun StudioBgTray(
@@ -1128,61 +1288,44 @@ fun StudioBgTray(
     ) {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(BackgroundMode.entries, key = { it.name }) { mode ->
-                StudioPillOption(
-                    label = mode.label,
-                    selected = bgConfig.mode == mode,
-                    palette = palette,
-                    onClick = { onUpdateBg(bgConfig.copy(mode = mode)) }
-                )
+                val ic = when (mode) {
+                    BackgroundMode.ORIGINAL -> Icons.Default.Wallpaper
+                    BackgroundMode.TRANSPARENT -> Icons.Default.GridOn
+                    BackgroundMode.SOLID -> Icons.Default.FormatColorFill
+                    BackgroundMode.GRADIENT -> Icons.Default.Palette
+                    BackgroundMode.BLUR -> Icons.Default.BlurOn
+                }
+                StudioPillOption(mode.label, bgConfig.mode == mode, palette, icon = ic, onClick = { onUpdateBg(bgConfig.copy(mode = mode)) })
             }
-            item {
-                StudioPillOption(
-                    label = "Apply BG",
-                    selected = true,
-                    palette = palette,
-                    icon = Icons.Default.AutoAwesome,
-                    onClick = onApplyBgSwap
-                )
-            }
+            item { StudioPillOption("Apply BG", true, palette, icon = Icons.Default.AutoAwesome, onClick = onApplyBgSwap) }
         }
         if (bgConfig.mode == BackgroundMode.SOLID || bgConfig.mode == BackgroundMode.GRADIENT) {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 items(EditorColorSwatches.backgroundPresets, key = { it.first }) { (name, argb) ->
                     val selected = bgConfig.solidArgb == argb
-                    Box(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .background(Color(argb))
-                            .border(
-                                if (selected) 2.5.dp else 1.dp,
-                                if (selected) palette.accent else palette.hairline,
-                                CircleShape
+                    StudioPillOption(
+                        label = name,
+                        selected = selected,
+                        palette = palette,
+                        leadingContent = {
+                            Box(
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(argb))
+                                    .border(0.8.dp, palette.hairline, CircleShape)
                             )
-                            .clickable { onUpdateBg(bgConfig.copy(solidArgb = argb)) }
-                            .testTag("editor_bg_swatch_${name.lowercase().replace(' ', '_')}")
+                        },
+                        onClick = { onUpdateBg(bgConfig.copy(solidArgb = argb)) },
+                        modifier = Modifier.testTag("editor_bg_swatch_${name.lowercase().replace(' ', '_')}")
                     )
                 }
                 item {
-                    StudioPillOption(
-                        label = "Custom",
-                        palette = palette,
-                        icon = Icons.Default.Palette,
-                        onClick = onOpenCustomBgColor,
-                        modifier = Modifier.testTag("editor_bg_custom_color")
-                    )
+                    StudioPillOption("Custom", palette = palette, icon = Icons.Default.Palette, onClick = onOpenCustomBgColor, modifier = Modifier.testTag("editor_bg_custom_color"))
                 }
             }
         } else if (bgConfig.mode == BackgroundMode.BLUR) {
-            StudioHairlineSlider(
-                label = "Blur",
-                value = bgConfig.blurStrength,
-                valueRange = 0.1f..1f,
-                displayValue = "${(bgConfig.blurStrength * 100).roundToInt()}%",
-                onValueChange = { onUpdateBg(bgConfig.copy(blurStrength = it)) },
-                palette = palette
-            )
+            StudioHairlineSlider("Blur", bgConfig.blurStrength, 0.1f..1f, "${(bgConfig.blurStrength * 100).roundToInt()}%", { onUpdateBg(bgConfig.copy(blurStrength = it)) }, palette, leadingIcon = Icons.Default.BlurOn)
         }
     }
 }
@@ -1203,11 +1346,11 @@ fun StudioTextTray(
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        item { StudioPillOption("Add Text", selected = true, palette = palette, icon = Icons.Default.TextFields, onClick = onAddText) }
+        item { StudioPillOption("Add Text", true, palette, icon = Icons.Default.TextFields, onClick = onAddText) }
         item { StudioPillOption("Watermark", palette = palette, icon = Icons.Default.Badge, onClick = onAddWatermark) }
-        item { StudioPillOption("Date Stamp", palette = palette, icon = Icons.Default.Add, onClick = onAddDateStamp) }
+        item { StudioPillOption("Date Stamp", palette = palette, icon = Icons.Default.CalendarToday, onClick = onAddDateStamp) }
         if (layerCount > 0) {
-            item { StudioPillOption("Clear ($layerCount)", palette = palette, onClick = onClearTextLayers) }
+            item { StudioPillOption("Clear ($layerCount)", palette = palette, icon = Icons.Default.Close, onClick = onClearTextLayers) }
         }
     }
 }
@@ -1237,45 +1380,39 @@ fun StudioDrawTray(
     ) {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(DrawBrushType.entries, key = { it.name }) { b ->
-                StudioPillOption(b.label, selected = b == drawBrush, palette = palette, onClick = { onSelectBrush(b) })
+                val ic = when (b) {
+                    DrawBrushType.ERASER -> Icons.Default.CleaningServices
+                    DrawBrushType.NEON -> Icons.Default.Bolt
+                    else -> Icons.Default.Brush
+                }
+                StudioPillOption(b.label, b == drawBrush, palette, icon = ic, onClick = { onSelectBrush(b) })
             }
             if (strokeCount > 0) {
-                item { StudioPillOption("Undo", palette = palette, onClick = onUndoStroke) }
-                item { StudioPillOption("Clear", palette = palette, onClick = onClearStrokes) }
+                item { StudioPillOption("Undo", palette = palette, icon = Icons.Default.Refresh, onClick = onUndoStroke) }
+                item { StudioPillOption("Clear", palette = palette, icon = Icons.Default.Close, onClick = onClearStrokes) }
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
-                items(EditorColorSwatches.drawAndTextPresets, key = { it }) { sw ->
-                    val sel = sw == drawColorArgb
-                    Box(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .size(26.dp)
-                            .clip(CircleShape)
-                            .background(Color(sw))
-                            .border(if (sel) 2.5.dp else 1.dp, if (sel) palette.accent else palette.hairline, CircleShape)
-                            .clickable { onSelectDrawColor(sw) }
-                    )
-                }
-                item {
-                    StudioPillOption("Custom", palette = palette, icon = Icons.Default.Palette, onClick = onOpenCustomDrawColor)
-                }
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            items(EditorColorSwatches.drawAndTextPresets, key = { it }) { sw ->
+                val sel = sw == drawColorArgb
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(Color(sw))
+                        .border(if (sel) 2.5.dp else 1.dp, if (sel) palette.accent else palette.hairline, CircleShape)
+                        .clickable { onSelectDrawColor(sw) }
+                )
             }
+            item { StudioPillOption("Custom", palette = palette, icon = Icons.Default.Palette, onClick = onOpenCustomDrawColor) }
         }
-        StudioHairlineSlider(
-            label = "Size",
-            value = drawWidthNorm,
-            valueRange = 0.004f..0.045f,
-            displayValue = "${(drawWidthNorm * 1000).roundToInt()}",
-            onValueChange = onDrawWidthChange,
-            palette = palette
-        )
+        StudioHairlineSlider("Size", drawWidthNorm, 0.004f..0.045f, "${(drawWidthNorm * 1000).roundToInt()}", onDrawWidthChange, palette, leadingIcon = Icons.Default.Brush)
     }
 }
 
 // ---------------------------------------------------------------------------------------------
-// 10. FRAMES TRAY (Borders, Rounded, Polaroid, PIP, Collage, Stickers)
+// 10. FRAMES TRAY
 // ---------------------------------------------------------------------------------------------
 @Composable
 fun StudioFramesTray(
@@ -1295,7 +1432,7 @@ fun StudioFramesTray(
     ) {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(BorderStyle.entries, key = { it.name }) { style ->
-                StudioPillOption(style.label, selected = borderConfig.style == style, palette = palette, onClick = { onUpdateBorder(borderConfig.copy(style = style)) })
+                StudioPillOption(style.label, borderConfig.style == style, palette, icon = Icons.Default.BorderOuter, onClick = { onUpdateBorder(borderConfig.copy(style = style)) })
             }
             item { StudioPillOption("Color", palette = palette, icon = Icons.Default.Palette, onClick = onOpenCustomBorderColor) }
             item { StudioPillOption("Add PIP", palette = palette, icon = Icons.Default.Add, onClick = onAddPip) }
@@ -1303,14 +1440,7 @@ fun StudioFramesTray(
             item { StudioPillOption("Stickers", palette = palette, icon = Icons.Default.AutoAwesome, onClick = onOpenStickers) }
         }
         if (borderConfig.style != BorderStyle.NONE) {
-            StudioHairlineSlider(
-                label = "Width",
-                value = borderConfig.widthPx.toFloat(),
-                valueRange = 2f..96f,
-                displayValue = "${borderConfig.widthPx}px",
-                onValueChange = { onUpdateBorder(borderConfig.copy(widthPx = it.roundToInt())) },
-                palette = palette
-            )
+            StudioHairlineSlider("Width", borderConfig.widthPx.toFloat(), 2f..96f, "${borderConfig.widthPx}px", { onUpdateBorder(borderConfig.copy(widthPx = it.roundToInt())) }, palette, leadingIcon = Icons.Default.BorderOuter)
         }
     }
 }
@@ -1329,14 +1459,8 @@ fun DraftColorPickerDialog(
     var r by remember(initialArgb) { mutableFloatStateOf(AndroidColor.red(initialArgb).toFloat()) }
     var g by remember(initialArgb) { mutableFloatStateOf(AndroidColor.green(initialArgb).toFloat()) }
     var b by remember(initialArgb) { mutableFloatStateOf(AndroidColor.blue(initialArgb).toFloat()) }
-    val previewColor = Color(
-        red = (r / 255f).coerceIn(0f, 1f),
-        green = (g / 255f).coerceIn(0f, 1f),
-        blue = (b / 255f).coerceIn(0f, 1f)
-    )
-    val hex = remember(r, g, b) {
-        String.format("#%02X%02X%02X", r.roundToInt(), g.roundToInt(), b.roundToInt())
-    }
+    val previewColor = Color((r / 255f).coerceIn(0f, 1f), (g / 255f).coerceIn(0f, 1f), (b / 255f).coerceIn(0f, 1f))
+    val hex = remember(r, g, b) { String.format("#%02X%02X%02X", r.roundToInt(), g.roundToInt(), b.roundToInt()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1344,17 +1468,8 @@ fun DraftColorPickerDialog(
         title = { Text(title, style = studioText(17f, FontWeight.SemiBold, palette.textPrimary)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(previewColor)
-                            .border(1.dp, palette.hairline, RoundedCornerShape(12.dp))
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Box(modifier = Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)).background(previewColor).border(1.dp, palette.hairline, RoundedCornerShape(12.dp)))
                     Text(hex, style = studioText(15f, FontWeight.SemiBold, palette.textPrimary, tabular = true))
                 }
                 StudioHairlineSlider("Red", r, 0f..255f, "${r.roundToInt()}", { r = it }, palette)
@@ -1391,21 +1506,10 @@ fun AddTextLayerDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = palette.trayBg,
-        title = {
-            Text(
-                if (isWatermark) "Add Watermark" else "Add Text",
-                style = studioText(17f, FontWeight.SemiBold, palette.textPrimary)
-            )
-        },
+        title = { Text(if (isWatermark) "Add Watermark" else "Add Text", style = studioText(17f, FontWeight.SemiBold, palette.textPrimary)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    singleLine = true,
-                    label = { Text("Text", style = studioText(12f)) },
-                    modifier = Modifier.fillMaxWidth()
-                )
+                OutlinedTextField(value = text, onValueChange = { text = it }, singleLine = true, label = { Text("Text", style = studioText(12f)) }, modifier = Modifier.fillMaxWidth())
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(EditorColorSwatches.drawAndTextPresets, key = { it }) { argb ->
                         val selected = argb == chosenColor
@@ -1415,35 +1519,23 @@ fun AddTextLayerDialog(
                                 .size(28.dp)
                                 .clip(CircleShape)
                                 .background(Color(argb))
-                                .border(
-                                    if (selected) 2.5.dp else 1.dp,
-                                    if (selected) palette.accent else palette.hairline,
-                                    CircleShape
-                                )
+                                .border(if (selected) 2.5.dp else 1.dp, if (selected) palette.accent else palette.hairline, CircleShape)
                                 .clickable { chosenColor = argb }
                         )
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StudioPillOption("Bold", selected = isBold, palette = palette, onClick = { isBold = !isBold })
-                    StudioPillOption("Pill BG", selected = usePillBg, palette = palette, onClick = { usePillBg = !usePillBg })
+                    StudioPillOption("Bold", isBold, palette, onClick = { isBold = !isBold })
+                    StudioPillOption("Pill BG", usePillBg, palette, onClick = { usePillBg = !usePillBg })
                 }
             }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel", style = studioText(13f, FontWeight.Medium, palette.textSecondary))
-            }
-        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", style = studioText(13f, FontWeight.Medium, palette.textSecondary)) } },
         confirmButton = {
             TextButton(onClick = {
                 val trimmed = text.trim()
-                if (trimmed.isNotEmpty()) {
-                    onAdd(trimmed, chosenColor, if (usePillBg) AndroidColor.argb(175, 10, 10, 13) else null, isBold)
-                }
-            }) {
-                Text("Add", style = studioText(13f, FontWeight.SemiBold, palette.accent))
-            }
+                if (trimmed.isNotEmpty()) onAdd(trimmed, chosenColor, if (usePillBg) AndroidColor.argb(175, 10, 10, 13) else null, isBold)
+            }) { Text("Add", style = studioText(13f, FontWeight.SemiBold, palette.accent)) }
         }
     )
 }
@@ -1459,28 +1551,12 @@ fun StickerPickerDialog(
         containerColor = palette.trayBg,
         title = { Text("Stickers", style = studioText(17f, FontWeight.SemiBold, palette.textPrimary)) },
         text = {
-            LazyColumn(
-                modifier = Modifier.height(260.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
+            LazyColumn(modifier = Modifier.height(260.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(StickerGlyph.entries, key = { it.name }) { sticker ->
-                    Surface(
-                        onClick = { onPick(sticker) },
-                        shape = RoundedCornerShape(10.dp),
-                        color = palette.pillBg,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
+                    Surface(onClick = { onPick(sticker) }, shape = RoundedCornerShape(10.dp), color = palette.pillBg, modifier = Modifier.fillMaxWidth()) {
+                        Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             Surface(shape = CircleShape, color = Color(sticker.accentArgb)) {
-                                Text(
-                                    sticker.badgeText,
-                                    style = studioText(11f, FontWeight.Bold, Color.White),
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
+                                Text(sticker.badgeText, style = studioText(11f, FontWeight.Bold, Color.White), modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
                             }
                             Text(sticker.label, style = studioText(13.5f, FontWeight.Medium, palette.textPrimary))
                         }
@@ -1488,10 +1564,6 @@ fun StickerPickerDialog(
                 }
             }
         },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Close", style = studioText(13f, FontWeight.Medium, palette.textSecondary))
-            }
-        }
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close", style = studioText(13f, FontWeight.Medium, palette.textSecondary)) } }
     )
 }

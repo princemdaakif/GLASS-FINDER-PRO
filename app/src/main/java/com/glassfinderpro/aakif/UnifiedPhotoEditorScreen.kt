@@ -9,6 +9,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -64,7 +66,6 @@ import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -97,16 +98,20 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -191,15 +196,39 @@ fun UnifiedPhotoEditorScreen(
     var bgConfig by remember { mutableStateOf(BackgroundLayerConfig()) }
     var borderConfig by remember { mutableStateOf(BorderFrameConfig()) }
 
+    val haptic = LocalHapticFeedback.current
+
     // AI Extend, Eraser & Bokeh state
     var extenderFillMode by remember { mutableStateOf(ExtenderFillMode.AUTO) }
     var extenderRatio by remember { mutableStateOf(ExtenderAspectPreset.RATIO_1_1) }
+    var extendDirection by remember { mutableStateOf(ExtendAnchorDirection.CENTER) }
     var extenderRoom by remember { mutableFloatStateOf(0.25f) }
+    var extendPadState by remember { mutableStateOf(ExtendPadState()) }
+    var activeJob by remember { mutableStateOf<Job?>(null) }
+    var activeCancelFlag by remember { mutableStateOf(AtomicBoolean(false)) }
+    var commitFlashTrigger by remember { mutableIntStateOf(0) }
+    var commitFlashActive by remember { mutableStateOf(false) }
+    var transientEngineBadge by remember { mutableStateOf<String?>(null) }
     var eraserFillMode by remember { mutableStateOf(EraserFillMode.AI_INPAINT) }
     var eraserRadiusNorm by remember { mutableFloatStateOf(0.04f) }
     var eraserStrokes by remember { mutableStateOf<List<EraserBrushStroke>>(emptyList()) }
     var liveEraserPoints by remember { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
     var bokehStrength by remember { mutableFloatStateOf(0.55f) }
+
+    LaunchedEffect(commitFlashTrigger) {
+        if (commitFlashTrigger > 0) {
+            commitFlashActive = true
+            delay(220L)
+            commitFlashActive = false
+        }
+    }
+
+    LaunchedEffect(transientEngineBadge) {
+        if (transientEngineBadge != null) {
+            delay(3600L)
+            transientEngineBadge = null
+        }
+    }
 
     // ID / Passport / Print Sheet state
     var selectedPresetId by remember { mutableStateOf<String?>(null) }
@@ -259,6 +288,52 @@ fun UnifiedPhotoEditorScreen(
         canRedo = history.canRedo
     }
 
+    fun recomputeExtendPad(
+        preset: ExtenderAspectPreset = extenderRatio,
+        dir: ExtendAnchorDirection = extendDirection,
+        room: Float = extenderRoom,
+        bmp: Bitmap? = workingBitmap
+    ) {
+        if (bmp != null && !bmp.isRecycled) {
+            extendPadState = ExtendPadState.fromPresetAndDirection(bmp.width, bmp.height, preset, dir, room)
+        }
+    }
+
+    fun cancelActiveProcessing(showToast: Boolean = true) {
+        activeCancelFlag.set(true)
+        activeJob?.cancel()
+        activeJob = null
+        isProcessing = false
+        if (showToast) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            showSnackbar("Cancelled")
+        }
+    }
+
+    fun startCancelableTask(
+        initialLabel: String,
+        block: suspend (AtomicBoolean) -> Unit
+    ) {
+        activeCancelFlag.set(true)
+        activeJob?.cancel()
+        val flag = AtomicBoolean(false)
+        activeCancelFlag = flag
+        isProcessing = true
+        processingLabel = initialLabel
+        activeJob = scope.launch {
+            try {
+                block(flag)
+            } catch (_: CancellationException) {
+                // Silent clean cancel
+            } finally {
+                if (activeCancelFlag === flag) {
+                    isProcessing = false
+                    activeJob = null
+                }
+            }
+        }
+    }
+
     fun loadNewWorkspaceBitmap(bmp: Bitmap, resetOriginal: Boolean, badge: String = "Loaded") {
         scope.launch {
             isProcessing = true
@@ -288,7 +363,12 @@ fun UnifiedPhotoEditorScreen(
                     hasUnsavedChanges = false
                     showOvalGuide = false
                     signatureScanMode = false
+                    extendDirection = ExtendAnchorDirection.CENTER
+                    transientEngineBadge = null
                 }
+                extendPadState = ExtendPadState.fromPresetAndDirection(
+                    safe.width, safe.height, extenderRatio, extendDirection, extenderRoom
+                )
                 history.pushBitmap(safe)
                 syncHistoryFlags()
                 workingBitmap = safe
@@ -300,7 +380,12 @@ fun UnifiedPhotoEditorScreen(
         }
     }
 
-    fun commitBitmapStep(newBmp: Bitmap, message: String? = null, badge: String? = null) {
+    fun commitBitmapStep(
+        newBmp: Bitmap,
+        message: String? = null,
+        badge: String? = null,
+        triggerRevealFlash: Boolean = false
+    ) {
         scope.launch {
             val prev = rebuildPreview(newBmp)
             history.pushBitmap(newBmp)
@@ -309,6 +394,11 @@ fun UnifiedPhotoEditorScreen(
             previewBitmap = prev
             hasUnsavedChanges = true
             if (badge != null) engineBadge = badge
+            if (triggerRevealFlash) commitFlashTrigger++
+            extendPadState = ExtendPadState.fromPresetAndDirection(
+                newBmp.width, newBmp.height, extenderRatio, ExtendAnchorDirection.CENTER, extenderRoom
+            )
+            extendDirection = ExtendAnchorDirection.CENTER
             if (message != null) showSnackbar(message)
         }
     }
@@ -438,11 +528,30 @@ fun UnifiedPhotoEditorScreen(
 
     BackHandler(enabled = true) { requestClose() }
 
+    val extendReadyToApply = selectedCategory == EditorCategory.AI &&
+        aiSubMode == AiSubMode.EXTEND &&
+        extendPadState.hasExpansion()
+
     val hasPendingDraft = !adjustParams.isIdentity() ||
         selectedFilter != FilterPreset.ORIGINAL ||
         !cropParams.isIdentity() ||
         borderConfig.style != BorderStyle.NONE ||
+        extendReadyToApply ||
         (selectedCategory == EditorCategory.AI && aiSubMode == AiSubMode.ERASER && eraserStrokes.isNotEmpty())
+
+    val confirmBarTitle = when {
+        extendReadyToApply -> {
+            val rLabel = if (extenderRatio == ExtenderAspectPreset.CUSTOM) "Free" else extenderRatio.label
+            "AI Extend • $rLabel • ${extendPadState.activeSideLabel()}"
+        }
+        selectedCategory == EditorCategory.AI && aiSubMode == AiSubMode.ERASER && eraserStrokes.isNotEmpty() -> {
+            "Magic Eraser • ${eraserStrokes.size} stroke${if (eraserStrokes.size == 1) "" else "s"}"
+        }
+        !cropParams.isIdentity() -> "Crop & Fit • ${cropParams.aspectRatio.label}"
+        selectedFilter != FilterPreset.ORIGINAL -> "Filter • ${selectedFilter.label}"
+        borderConfig.style != BorderStyle.NONE -> "Frame • ${borderConfig.style.label}"
+        else -> selectedCategory.label
+    }
 
     // Live 60fps GPU ColorMatrix
     val liveColorFilter = remember(adjustParams, selectedFilter, isComparingOriginal) {
@@ -470,19 +579,49 @@ fun UnifiedPhotoEditorScreen(
         return work
     }
 
+    fun runExtendPhoto() {
+        val src = workingBitmap ?: return
+        if (!extendPadState.hasExpansion()) {
+            showSnackbar("Drag an edge or pick a ratio to extend.")
+            return
+        }
+        val exactCfg = extendPadState.toExactExtenderConfig(src.width, src.height, extenderFillMode, extenderRatio)
+        startCancelableTask("Extending canvas...") { flag ->
+            val t0 = System.currentTimeMillis()
+            try {
+                val res = InpaintingEngine.extendPhotoWithRoute(
+                    context = context,
+                    sourceBitmap = src,
+                    config = exactCfg,
+                    cancelFlag = flag,
+                    onStageUpdate = { stage -> processingLabel = stage }
+                )
+                if (flag.get()) return@startCancelableTask
+                val elapsedSec = (System.currentTimeMillis() - t0) / 1000f
+                val timedBadge = "${res.routeBadge} • ${String.format(Locale.US, "%.1fs", elapsedSec)}"
+                transientEngineBadge = timedBadge
+                commitBitmapStep(res.bitmap, "Extended (${res.routeBadge})", res.routeBadge, triggerRevealFlash = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!flag.get()) showSnackbar(e.message ?: "Extend failed.")
+            }
+        }
+    }
+
     fun runCutoutOrBgReplace(subjectMode: BlurSubjectMode, replaceBg: Boolean) {
         val src = workingBitmap ?: return
-        scope.launch {
-            isProcessing = true
-            processingLabel = "Segmenting subject..."
+        startCancelableTask("Segmenting subject...") { flag ->
+            val t0 = System.currentTimeMillis()
             try {
                 val mask = CutoutEngine.generateSubjectMask(
                     context = context,
                     sourceBitmap = src,
                     subjectMode = subjectMode,
-                    cancelFlag = AtomicBoolean(false),
+                    cancelFlag = flag,
                     onProgress = { prog -> processingLabel = prog.stageName }
                 )
+                if (flag.get()) return@startCancelableTask
                 cutoutMask = mask
                 val out = withContext(Dispatchers.Default) {
                     val w = src.width
@@ -528,16 +667,19 @@ fun UnifiedPhotoEditorScreen(
                     result.setPixels(outPx, 0, w, 0, 0, w, h)
                     result
                 }
+                if (flag.get()) return@startCancelableTask
                 val label = when (subjectMode) {
                     BlurSubjectMode.PERSON -> "ML Kit Cutout"
                     BlurSubjectMode.HD_HAIR -> "MODNet Hair"
                     BlurSubjectMode.PRODUCT -> "U²-Netp Object"
                 }
-                commitBitmapStep(out, if (replaceBg) "Background updated" else "$label applied", label)
+                val elapsedSec = (System.currentTimeMillis() - t0) / 1000f
+                transientEngineBadge = "$label • ${String.format(Locale.US, "%.1fs", elapsedSec)}"
+                commitBitmapStep(out, if (replaceBg) "Background updated" else "$label applied", label, triggerRevealFlash = true)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                showSnackbar(e.message ?: "Cutout failed. Check AI Models folder.")
-            } finally {
-                isProcessing = false
+                if (!flag.get()) showSnackbar(e.message ?: "Cutout failed. Check AI Models folder.")
             }
         }
     }
@@ -545,61 +687,67 @@ fun UnifiedPhotoEditorScreen(
     fun runMagicEraser() {
         val src = workingBitmap ?: return
         if (eraserStrokes.isEmpty()) return
-        scope.launch {
-            isProcessing = true
-            processingLabel = "Erasing objects..."
+        val strokesSnapshot = eraserStrokes
+        startCancelableTask("Erasing objects...") { flag ->
+            val t0 = System.currentTimeMillis()
             try {
                 val (erased, badge) = InpaintingEngine.eraseObjectsWithRouter(
                     context = context,
                     sourceBitmap = src,
-                    strokes = eraserStrokes,
+                    strokes = strokesSnapshot,
                     mode = eraserFillMode,
-                    cancelFlag = AtomicBoolean(false)
+                    cancelFlag = flag
                 )
+                if (flag.get()) return@startCancelableTask
                 eraserStrokes = emptyList()
-                commitBitmapStep(erased, "Erased ($badge)", badge)
+                val elapsedSec = (System.currentTimeMillis() - t0) / 1000f
+                transientEngineBadge = "$badge • ${String.format(Locale.US, "%.1fs", elapsedSec)}"
+                commitBitmapStep(erased, "Erased ($badge)", badge, triggerRevealFlash = true)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                showSnackbar(e.message ?: "Erase failed.")
-            } finally {
-                isProcessing = false
+                if (!flag.get()) showSnackbar(e.message ?: "Erase failed.")
             }
         }
     }
 
     fun commitDraft() {
         val current = workingBitmap ?: return
+        if (selectedCategory == EditorCategory.AI && aiSubMode == AiSubMode.EXTEND) {
+            runExtendPhoto()
+            return
+        }
         if (selectedCategory == EditorCategory.AI && aiSubMode == AiSubMode.ERASER && eraserStrokes.isNotEmpty()) {
             runMagicEraser()
             return
         }
-        scope.launch {
-            isProcessing = true
-            processingLabel = "Applying..."
-            try {
-                var out = current
-                var appliedAny = false
-                if (!adjustParams.isIdentity() || selectedFilter != FilterPreset.ORIGINAL) {
-                    out = PhotoProcessingUtils.applyAdjustAndFilterToBitmap(out, adjustParams, selectedFilter)
-                    adjustParams = AdjustParams.IDENTITY
-                    selectedFilter = FilterPreset.ORIGINAL
-                    appliedAny = true
-                }
-                if (!cropParams.isIdentity()) {
-                    out = PhotoProcessingUtils.applyCropAndFit(out, cropParams)
-                    cropParams = CropFitParams()
-                    canvasScale = 1f
-                    canvasOffsetX = 0f
-                    canvasOffsetY = 0f
-                    appliedAny = true
-                }
-                if (borderConfig.style != BorderStyle.NONE) {
-                    out = PhotoProcessingUtils.applyBorderFrame(out, borderConfig)
-                    borderConfig = BorderFrameConfig()
-                    appliedAny = true
-                }
-                if (appliedAny) commitBitmapStep(out, "Applied")
-            } finally {
-                isProcessing = false
+        startCancelableTask("Applying...") {
+            val t0 = System.currentTimeMillis()
+            var out = current
+            var appliedAny = false
+            if (!adjustParams.isIdentity() || selectedFilter != FilterPreset.ORIGINAL) {
+                out = PhotoProcessingUtils.applyAdjustAndFilterToBitmap(out, adjustParams, selectedFilter)
+                adjustParams = AdjustParams.IDENTITY
+                selectedFilter = FilterPreset.ORIGINAL
+                appliedAny = true
+            }
+            if (!cropParams.isIdentity()) {
+                out = PhotoProcessingUtils.applyCropAndFit(out, cropParams)
+                cropParams = CropFitParams()
+                canvasScale = 1f
+                canvasOffsetX = 0f
+                canvasOffsetY = 0f
+                appliedAny = true
+            }
+            if (borderConfig.style != BorderStyle.NONE) {
+                out = PhotoProcessingUtils.applyBorderFrame(out, borderConfig)
+                borderConfig = BorderFrameConfig()
+                appliedAny = true
+            }
+            if (appliedAny) {
+                val elapsedSec = (System.currentTimeMillis() - t0) / 1000f
+                transientEngineBadge = "Applied • ${String.format(Locale.US, "%.1fs", elapsedSec)}"
+                commitBitmapStep(out, "Applied", triggerRevealFlash = true)
             }
         }
     }
@@ -611,6 +759,10 @@ fun UnifiedPhotoEditorScreen(
         borderConfig = BorderFrameConfig()
         eraserStrokes = emptyList()
         liveEraserPoints = emptyList()
+        if (selectedCategory == EditorCategory.AI && aiSubMode == AiSubMode.EXTEND) {
+            extendDirection = ExtendAnchorDirection.FREE
+            extendPadState = ExtendPadState()
+        }
     }
 
     fun runPrintSheetAction(mode: String) {
@@ -959,6 +1111,8 @@ fun UnifiedPhotoEditorScreen(
                                     val prev = rebuildPreview(restored)
                                     workingBitmap = restored
                                     previewBitmap = prev
+                                    extendDirection = ExtendAnchorDirection.CENTER
+                                    recomputeExtendPad(extenderRatio, ExtendAnchorDirection.CENTER, extenderRoom, restored)
                                     syncHistoryFlags()
                                 }
                             }
@@ -980,6 +1134,8 @@ fun UnifiedPhotoEditorScreen(
                                     val prev = rebuildPreview(restored)
                                     workingBitmap = restored
                                     previewBitmap = prev
+                                    extendDirection = ExtendAnchorDirection.CENTER
+                                    recomputeExtendPad(extenderRatio, ExtendAnchorDirection.CENTER, extenderRoom, restored)
                                     syncHistoryFlags()
                                 }
                             }
@@ -1082,12 +1238,20 @@ fun UnifiedPhotoEditorScreen(
                     val aspect = if (activeBmp != null && activeBmp.height > 0) {
                         (activeBmp.width.toFloat() / activeBmp.height.toFloat()).coerceIn(0.3f, 3.3f)
                     } else 1f
+                    val extendInteractiveActive = selectedCategory == EditorCategory.AI &&
+                        aiSubMode == AiSubMode.EXTEND &&
+                        !isComparingOriginal
+                    val commitBorderAlpha by animateFloatAsState(
+                        targetValue = if (commitFlashActive) 0.9f else 0f,
+                        animationSpec = tween(durationMillis = 220),
+                        label = "commit_border_flash"
+                    )
 
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .pointerInput(drawActive, eraserActive, retouchBrushActive) {
-                                if (!drawActive && !eraserActive && !retouchBrushActive) {
+                            .pointerInput(drawActive, eraserActive, retouchBrushActive, extendInteractiveActive) {
+                                if (!drawActive && !eraserActive && !retouchBrushActive && !extendInteractiveActive) {
                                     detectTapGestures(
                                         onDoubleTap = {
                                             if (canvasScale > 1.25f) {
@@ -1101,8 +1265,8 @@ fun UnifiedPhotoEditorScreen(
                                     )
                                 }
                             }
-                            .pointerInput(drawActive, eraserActive, retouchBrushActive) {
-                                if (!drawActive && !eraserActive && !retouchBrushActive) {
+                            .pointerInput(drawActive, eraserActive, retouchBrushActive, extendInteractiveActive) {
+                                if (!drawActive && !eraserActive && !retouchBrushActive && !extendInteractiveActive) {
                                     detectTransformGestures { _, pan, zoom, _ ->
                                         canvasScale = (canvasScale * zoom).coerceIn(0.7f, 4.5f)
                                         canvasOffsetX += pan.x
@@ -1112,7 +1276,32 @@ fun UnifiedPhotoEditorScreen(
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        if (activeBmp != null && !activeBmp.isRecycled) {
+                        val wbRef = workingBitmap
+                        if (extendInteractiveActive && activeBmp != null && !activeBmp.isRecycled && wbRef != null) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .then(
+                                        if (commitBorderAlpha > 0.01f) {
+                                            Modifier.border(2.dp, palette.accent.copy(alpha = commitBorderAlpha))
+                                        } else Modifier
+                                    )
+                            ) {
+                                ExtendInteractiveCanvasOverlay(
+                                    previewBitmap = activeBmp,
+                                    fullSrcW = wbRef.width,
+                                    fullSrcH = wbRef.height,
+                                    padState = extendPadState,
+                                    palette = palette,
+                                    colorFilter = liveColorFilter,
+                                    onPadStateChange = { updated ->
+                                        extendDirection = ExtendAnchorDirection.FREE
+                                        extendPadState = updated
+                                    },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        } else if (activeBmp != null && !activeBmp.isRecycled) {
                             Box(
                                 modifier = Modifier
                                     .padding(12.dp)
@@ -1126,23 +1315,37 @@ fun UnifiedPhotoEditorScreen(
                                     }
                                     .clip(RoundedCornerShape(if (borderConfig.style == BorderStyle.ROUNDED) 18.dp else 2.dp))
                                     .then(
-                                        if (borderConfig.style != BorderStyle.NONE) {
-                                            Modifier.border(
+                                        when {
+                                            commitBorderAlpha > 0.01f -> Modifier.border(
+                                                width = 2.dp,
+                                                color = palette.accent.copy(alpha = commitBorderAlpha),
+                                                shape = RoundedCornerShape(if (borderConfig.style == BorderStyle.ROUNDED) 18.dp else 2.dp)
+                                            )
+                                            borderConfig.style != BorderStyle.NONE -> Modifier.border(
                                                 width = (borderConfig.widthPx / 6f).coerceIn(1.5f, 12f).dp,
                                                 color = Color(borderConfig.colorArgb)
                                             )
-                                        } else Modifier
+                                            else -> Modifier
+                                        }
                                     )
                             ) {
                                 CheckerboardCanvas(modifier = Modifier.fillMaxSize())
 
-                                Image(
-                                    bitmap = activeBmp.asImageBitmap(),
-                                    contentDescription = "Canvas preview",
-                                    contentScale = ContentScale.Fit,
-                                    colorFilter = liveColorFilter,
-                                    modifier = Modifier.fillMaxSize()
-                                )
+                                Crossfade(
+                                    targetState = activeBmp,
+                                    animationSpec = tween(durationMillis = 220),
+                                    label = "preview_crossfade"
+                                ) { bmp ->
+                                    if (!bmp.isRecycled) {
+                                        Image(
+                                            bitmap = bmp.asImageBitmap(),
+                                            contentDescription = "Canvas preview",
+                                            contentScale = ContentScale.Fit,
+                                            colorFilter = liveColorFilter,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                }
 
                                 // Crop rule-of-thirds overlay
                                 if (selectedCategory == EditorCategory.CROP && !isComparingOriginal) {
@@ -1373,19 +1576,29 @@ fun UnifiedPhotoEditorScreen(
                             }
                         }
 
-                        // Floating micro-pill at bottom-left (`engine • W×H`)
+                        // Floating micro-pill at bottom-left (`engine • W×H` or live Extend dimensions)
                         workingBitmap?.let { wb ->
+                            val pillLabel = if (extendInteractiveActive) {
+                                extendPadState.pixelBreakdown(wb.width, wb.height).summaryPill()
+                            } else {
+                                transientEngineBadge ?: "$engineBadge • ${wb.width}×${wb.height}"
+                            }
                             Surface(
                                 shape = CircleShape,
-                                color = Color.Black.copy(alpha = 0.56f),
-                                border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.14f)),
+                                color = Color.Black.copy(alpha = 0.62f),
+                                border = BorderStroke(
+                                    0.5.dp,
+                                    if (extendInteractiveActive && extendPadState.hasExpansion()) palette.accent.copy(alpha = 0.65f)
+                                    else Color.White.copy(alpha = 0.14f)
+                                ),
                                 modifier = Modifier
                                     .align(Alignment.BottomStart)
                                     .padding(10.dp)
+                                    .testTag("editor_dimensions_pill")
                             ) {
                                 Text(
-                                    text = "$engineBadge • ${wb.width}×${wb.height}",
-                                    style = studioText(10f, FontWeight.Medium, Color.White.copy(alpha = 0.9f), tabular = true),
+                                    text = pillLabel,
+                                    style = studioText(10f, FontWeight.SemiBold, Color.White.copy(alpha = 0.94f), tabular = true),
                                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                                 )
                             }
@@ -1404,35 +1617,19 @@ fun UnifiedPhotoEditorScreen(
                         }
 
                         if (isProcessing) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(Color.Black.copy(alpha = 0.5f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = palette.trayBg,
-                                    border = BorderStroke(0.5.dp, palette.hairline)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        CircularProgressIndicator(strokeWidth = 2.dp, color = palette.accent, modifier = Modifier.size(18.dp))
-                                        Text(processingLabel.ifBlank { "Processing..." }, style = studioText(12.5f, FontWeight.Medium, palette.textPrimary))
-                                    }
-                                }
-                            }
+                            StudioLoadingOverlay(
+                                statusMessage = processingLabel,
+                                accentColor = palette.accent,
+                                onCancel = { cancelActiveProcessing(showToast = true) }
+                            )
                         }
                     }
                 }
 
-                // C. Contextual Confirm Strip (`40.dp`, shown ONLY when a draft is open)
+                // C. Pinned Non-Scrolling Confirm Strip (`42.dp`, shown whenever a tool draft is active)
                 if (hasPendingDraft) {
                     SubToolConfirmBar(
-                        title = selectedCategory.label,
+                        title = confirmBarTitle,
                         palette = palette,
                         isBusy = isProcessing,
                         onCancel = ::discardDraft,
@@ -1458,45 +1655,45 @@ fun UnifiedPhotoEditorScreen(
                                 registryState = registryState,
                                 extenderFillMode = extenderFillMode,
                                 extenderRatio = extenderRatio,
+                                extendDirection = extendDirection,
                                 extenderRoom = extenderRoom,
                                 eraserFillMode = eraserFillMode,
                                 eraserRadiusNorm = eraserRadiusNorm,
                                 eraserStrokeCount = eraserStrokes.size,
                                 bokehStrength = bokehStrength,
-                                onSelectAiMode = { aiSubMode = it },
-                                onExtenderFillModeChange = { extenderFillMode = it },
-                                onExtenderRatioChange = { extenderRatio = it },
-                                onExtenderRoomChange = { extenderRoom = it },
-                                onRunExtend = {
-                                    val src = workingBitmap ?: return@StudioAiTray
-                                    scope.launch {
-                                        isProcessing = true
-                                        processingLabel = "Extending..."
-                                        try {
-                                            val res = InpaintingEngine.extendPhotoWithRoute(
-                                                context = context,
-                                                sourceBitmap = src,
-                                                config = ExtenderConfig(
-                                                    aspectPreset = extenderRatio,
-                                                    fillMode = extenderFillMode,
-                                                    placement = ExtenderPlacement(extraRoom = extenderRoom)
-                                                ),
-                                                cancelFlag = AtomicBoolean(false),
-                                                onStageUpdate = { processingLabel = it }
-                                            )
-                                            commitBitmapStep(res.bitmap, "Extended (${res.routeBadge})", res.routeBadge)
-                                        } catch (e: Exception) {
-                                            showSnackbar(e.message ?: "Extend failed.")
-                                        } finally {
-                                            isProcessing = false
-                                        }
+                                onSelectAiMode = { mode ->
+                                    aiSubMode = mode
+                                    if (mode == AiSubMode.EXTEND && !extendPadState.hasExpansion()) {
+                                        extendDirection = ExtendAnchorDirection.CENTER
+                                        recomputeExtendPad(extenderRatio, ExtendAnchorDirection.CENTER, extenderRoom)
                                     }
+                                },
+                                onExtenderFillModeChange = { extenderFillMode = it },
+                                onExtenderRatioChange = { ratio ->
+                                    extenderRatio = ratio
+                                    val nextDir = if (extendDirection == ExtendAnchorDirection.FREE) ExtendAnchorDirection.CENTER else extendDirection
+                                    extendDirection = nextDir
+                                    recomputeExtendPad(ratio, nextDir, extenderRoom)
+                                },
+                                onExtendDirectionChange = { dir ->
+                                    extendDirection = dir
+                                    recomputeExtendPad(extenderRatio, dir, extenderRoom)
+                                },
+                                onExtenderRoomChange = { rm ->
+                                    extenderRoom = rm
+                                    val nextDir = if (extendDirection == ExtendAnchorDirection.FREE) ExtendAnchorDirection.CENTER else extendDirection
+                                    extendDirection = nextDir
+                                    recomputeExtendPad(extenderRatio, nextDir, rm)
+                                },
+                                onResetExtendFrame = {
+                                    extendDirection = ExtendAnchorDirection.CENTER
+                                    extenderRoom = 0.25f
+                                    recomputeExtendPad(extenderRatio, ExtendAnchorDirection.CENTER, 0.25f)
                                 },
                                 onEraserModeChange = { eraserFillMode = it },
                                 onEraserRadiusChange = { eraserRadiusNorm = it },
                                 onEraserUndo = { if (eraserStrokes.isNotEmpty()) eraserStrokes = eraserStrokes.dropLast(1) },
                                 onEraserClear = { eraserStrokes = emptyList() },
-                                onRunErase = ::runMagicEraser,
                                 onRunCutout = { mode -> runCutoutOrBgReplace(mode, replaceBg = false) },
                                 onBokehStrengthChange = { bokehStrength = it },
                                 onRunBokeh = {
@@ -1507,9 +1704,8 @@ fun UnifiedPhotoEditorScreen(
                                 },
                                 onRunUpscale = { factor ->
                                     val src = workingBitmap ?: return@StudioAiTray
-                                    scope.launch {
-                                        isProcessing = true
-                                        processingLabel = "Upscaling ${factor.name}..."
+                                    startCancelableTask("Upscaling ${factor.name}...") { flag ->
+                                        val t0 = System.currentTimeMillis()
                                         try {
                                             val up = UpscalerEngine.upscaleSmart(
                                                 context = context,
@@ -1518,28 +1714,29 @@ fun UnifiedPhotoEditorScreen(
                                                 fastModeFor2x = true,
                                                 enableSharpness = true,
                                                 enableDenoise = false,
-                                                cancelFlag = AtomicBoolean(false),
+                                                cancelFlag = flag,
                                                 onProgress = { processingLabel = it.stageName }
                                             )
-                                            commitBitmapStep(up, "Upscaled ${up.width}×${up.height}", "Upscale")
+                                            if (flag.get()) return@startCancelableTask
+                                            val elapsedSec = (System.currentTimeMillis() - t0) / 1000f
+                                            transientEngineBadge = "Upscale • ${String.format(Locale.US, "%.1fs", elapsedSec)}"
+                                            commitBitmapStep(up, "Upscaled ${up.width}×${up.height}", "Upscale", triggerRevealFlash = true)
+                                        } catch (e: CancellationException) {
+                                            throw e
                                         } catch (e: Exception) {
-                                            showSnackbar(e.message ?: "Upscale failed.")
-                                        } finally {
-                                            isProcessing = false
+                                            if (!flag.get()) showSnackbar(e.message ?: "Upscale failed.")
                                         }
                                     }
                                 },
                                 onRunAutoEnhance = {
                                     val src = workingBitmap ?: return@StudioAiTray
-                                    scope.launch {
-                                        isProcessing = true
-                                        processingLabel = "Auto enhancing..."
-                                        try {
-                                            val enhanced = PhotoProcessingUtils.applyAutoEnhance(src)
-                                            commitBitmapStep(enhanced, "Auto Enhanced", "Auto Enhance")
-                                        } finally {
-                                            isProcessing = false
-                                        }
+                                    startCancelableTask("Auto enhancing...") { flag ->
+                                        val t0 = System.currentTimeMillis()
+                                        val enhanced = PhotoProcessingUtils.applyAutoEnhance(src)
+                                        if (flag.get()) return@startCancelableTask
+                                        val elapsedSec = (System.currentTimeMillis() - t0) / 1000f
+                                        transientEngineBadge = "Auto Enhance • ${String.format(Locale.US, "%.1fs", elapsedSec)}"
+                                        commitBitmapStep(enhanced, "Auto Enhanced", "Auto Enhance", triggerRevealFlash = true)
                                     }
                                 },
                                 onOpenModelsFolder = { showModelsSheet = true }
@@ -1751,7 +1948,13 @@ fun UnifiedPhotoEditorScreen(
                 StudioBottomIconRail(
                     selected = selectedCategory,
                     palette = palette,
-                    onSelect = { selectedCategory = it }
+                    onSelect = { cat ->
+                        selectedCategory = cat
+                        if (cat == EditorCategory.AI && aiSubMode == AiSubMode.EXTEND && !extendPadState.hasExpansion()) {
+                            extendDirection = ExtendAnchorDirection.CENTER
+                            recomputeExtendPad(extenderRatio, ExtendAnchorDirection.CENTER, extenderRoom)
+                        }
+                    }
                 )
             }
         }
