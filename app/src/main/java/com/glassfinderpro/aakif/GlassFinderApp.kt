@@ -83,4 +83,18 @@ class GlassFinderApp : Application(), ImageLoaderFactory {
 
         return builder.build()
     }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_BACKGROUND || level >= TRIM_MEMORY_RUNNING_LOW) {
+            OfflineModelManager.releaseIdleSessions()
+            OnDeviceAiModelManager.releaseIdleSessions()
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        OfflineModelManager.releaseIdleSessions()
+        OnDeviceAiModelManager.releaseIdleSessions()
+    }
 }

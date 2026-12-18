@@ -42,7 +42,8 @@ data class EraserBrushStroke(
 
 enum class EraserFillMode(val id: String, val label: String) {
     AI_INPAINT("ai", "AI Erase"),
-    SMART_PATCH("patch", "Smart Color Patch")
+    TEXTURE_MATCH("texture", "Texture Match"),
+    SMART_PATCH("patch", "Smart Patch")
 }
 
 /**
@@ -60,6 +61,20 @@ object MagicEraserEngine {
      * (instant local-ring trimmed-median interpolation for dust, labels, and solid backdrops).
      */
     suspend fun eraseObjects(
+        context: Context,
+        sourceBitmap: Bitmap,
+        strokes: List<EraserBrushStroke>,
+        mode: EraserFillMode = EraserFillMode.AI_INPAINT
+    ): Bitmap {
+        return InpaintingEngine.eraseObjectsWithRouter(
+            context = context,
+            sourceBitmap = sourceBitmap,
+            strokes = strokes,
+            mode = mode
+        ).first
+    }
+
+    internal suspend fun eraseObjectsLegacy(
         context: Context,
         sourceBitmap: Bitmap,
         strokes: List<EraserBrushStroke>,
@@ -349,6 +364,13 @@ object MagicEraserEngine {
             setPixels(out, 0, w, 0, 0, w, h)
         }
     }
+
+    fun dilateMaskBitmapPublic(src: Bitmap, radius: Int): Bitmap = dilateMaskBitmap(src, radius)
+    fun computeMaskBoundingBoxPublic(maskBitmap: Bitmap): Rect? = computeMaskBoundingBox(maskBitmap)
+    fun computePaddedCropRectPublic(imgW: Int, imgH: Int, bbox: Rect, desiredSide: Int): Rect =
+        computePaddedCropRect(imgW, imgH, bbox, desiredSide)
+    fun featherBlendPatchPublic(destination: Bitmap, inpaintedPatch: Bitmap, cropMask: Bitmap, cropRect: Rect) =
+        featherBlendPatch(destination, inpaintedPatch, cropMask, cropRect)
 
     private fun dilateMaskBitmap(src: Bitmap, radius: Int): Bitmap {
         val w = src.width

@@ -175,27 +175,45 @@ object ImageUpscalerEngine {
 
         checkCancelled()
 
-        var loaded = OnDeviceAiModelManager.getOrCreateSession(
-            context = context,
-            model = OnDeviceAiModel.REALESRGAN_X4,
-            tryNnapiWithOneTileTest = true,
-            probeTileSize = DEFAULT_TILE_SIZE,
-            onStage = { stage ->
-                if (!cancelFlag.get()) {
-                    onProgress(
-                        UpscaleProgress(
-                            stageName = stage,
-                            completedTiles = 0,
-                            totalTiles = initialTiles,
-                            fraction = 0f,
-                            backendLabel = if (stage.contains("GPU")) "TESTING NNAPI" else "CPU (${OnDeviceAiModelManager.optimalCpuThreads()}T)",
-                            lastTileCompletedAtMs = lastTileMs,
-                            etaSeconds = null
+        val useCompactV3 = OfflineModelManager.findExistingValidFileOnDisk(
+            context,
+            OfflineModelId.REALESR_X4V3
+        ) != null
+        var loaded = if (useCompactV3) {
+            val inspected = OfflineModelManager.getOrCreateSession(
+                context = context,
+                model = OfflineModelId.REALESR_X4V3,
+                preferNnapi = false
+            )
+            LoadedOrtSession(
+                env = inspected.env,
+                session = inspected.session,
+                backendLabel = inspected.backendLabel,
+                isNnapi = false
+            )
+        } else {
+            OnDeviceAiModelManager.getOrCreateSession(
+                context = context,
+                model = OnDeviceAiModel.REALESRGAN_X4,
+                tryNnapiWithOneTileTest = true,
+                probeTileSize = DEFAULT_TILE_SIZE,
+                onStage = { stage ->
+                    if (!cancelFlag.get()) {
+                        onProgress(
+                            UpscaleProgress(
+                                stageName = stage,
+                                completedTiles = 0,
+                                totalTiles = initialTiles,
+                                fraction = 0f,
+                                backendLabel = if (stage.contains("GPU")) "TESTING NNAPI" else "CPU (${OnDeviceAiModelManager.optimalCpuThreads()}T)",
+                                lastTileCompletedAtMs = lastTileMs,
+                                etaSeconds = null
+                            )
                         )
-                    )
+                    }
                 }
-            }
-        )
+            )
+        }
         checkCancelled()
 
         val inputName = loaded.session.inputNames.first()
@@ -312,10 +330,15 @@ object ImageUpscalerEngine {
                     if (e is CancellationException) throw e
                     if (!switchedToCpu) {
                         switchedToCpu = true
-                        loaded = OnDeviceAiModelManager.recreateCpuSession(
-                            context = context,
-                            model = OnDeviceAiModel.REALESRGAN_X4
-                        )
+                        loaded = if (useCompactV3) {
+                            val cpuInspected = OfflineModelManager.recreateCpuSession(context, OfflineModelId.REALESR_X4V3)
+                            LoadedOrtSession(cpuInspected.env, cpuInspected.session, cpuInspected.backendLabel, false)
+                        } else {
+                            OnDeviceAiModelManager.recreateCpuSession(
+                                context = context,
+                                model = OnDeviceAiModel.REALESRGAN_X4
+                            )
+                        }
                         runTileIntoReusableBuffer(
                             env = loaded.env,
                             session = loaded.session,

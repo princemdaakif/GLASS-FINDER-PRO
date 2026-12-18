@@ -34,6 +34,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -41,6 +42,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -54,7 +56,9 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.glassfinderpro.aakif.ui.*
 import com.glassfinderpro.aakif.ui.theme.*
 import kotlinx.coroutines.CancellationException
@@ -163,8 +167,10 @@ fun BlurBackgroundScreen(
     val observedSubject = updatingTargetSubject ?: config.subjectMode
     val observedModel = observedSubject.model
     val modelState by OnDeviceAiModelManager.observeState(observedModel).collectAsState()
+    val registryState by OfflineModelManager.registryState.collectAsStateWithLifecycle()
 
     LaunchedEffect(observedSubject, observedModel) {
+        OfflineModelManager.initOnceAsync(context)
         if (!observedSubject.usesBundledMlKit) {
             OnDeviceAiModelManager.initStatusOnceAsync(context)
             OnDeviceAiModelManager.warmupSessionInBackground(context, observedModel)
@@ -409,8 +415,8 @@ fun BlurBackgroundScreen(
     fun loadPickedUri(uri: Uri) {
         cancelActiveSegmentation(revertSubject = false, showNotice = false)
         scope.launch {
-            // Downsample to ~1500px for smooth interactive preview & brush editing
-            val decoded = PhotoExtenderStorageHelper.decodeBitmapFromUri(context, uri, maxDimension = 1500)
+            // Downsample to 1080px for smooth interactive preview & brush editing
+            val decoded = PhotoExtenderStorageHelper.decodeBitmapFromUri(context, uri, maxDimension = 1080)
             if (decoded != null) {
                 val px = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                     IntArray(decoded.width * decoded.height).also { arr ->
@@ -945,7 +951,7 @@ fun BlurBackgroundScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(86.dp),
+                            .heightIn(min = 86.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         when (activeTab) {
@@ -960,11 +966,18 @@ fun BlurBackgroundScreen(
                                     ) {
                                         BlurSubjectMode.entries.forEach { mode ->
                                             val isCached = maskCache.containsKey(mode)
+                                            val isModelReady = when (mode) {
+                                                BlurSubjectMode.PERSON -> true
+                                                BlurSubjectMode.HD_HAIR -> registryState.isReady(OfflineModelId.MODNET_CUTOUT) ||
+                                                    OnDeviceAiModelManager.isModelReadyCached(OnDeviceAiModel.MODNET_PERSON)
+                                                BlurSubjectMode.PRODUCT -> registryState.isReady(OfflineModelId.U2NETP_OBJECT) ||
+                                                    OnDeviceAiModelManager.isModelReadyCached(OnDeviceAiModel.U2NETP_PRODUCT)
+                                            }
                                             val chipText = when {
-                                                mode == BlurSubjectMode.PERSON && isCached -> "PERSON ✓"
-                                                mode == BlurSubjectMode.PERSON -> "PERSON"
-                                                isCached -> "PRODUCT ✓"
-                                                else -> "PRODUCT / OBJECT"
+                                                isCached -> "${mode.label} ✓"
+                                                mode == BlurSubjectMode.HD_HAIR && !isModelReady -> "HD Hair · 25MB"
+                                                mode == BlurSubjectMode.PRODUCT && !isModelReady -> "Object · 4.6MB"
+                                                else -> mode.label
                                             }
                                             BlurCompactChoiceChip(
                                                 label = chipText,
@@ -1589,21 +1602,25 @@ private fun BlurInteractivePreviewCanvas(
         ) {
             CheckerboardCanvas(modifier = Modifier.fillMaxSize())
 
+            Image(
+                bitmap = imageBitmap,
+                contentDescription = if (isComparingOriginal) "Original photo" else "Portrait preview",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clipToBounds()
+                    .graphicsLayer {
+                        translationX = panX
+                        translationY = panY
+                        scaleX = zoom
+                        scaleY = zoom
+                    }
+            )
+
             val brushAccent = if (isRestoreBrush) AccentGreen else colors.accent
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val totalScale = baseFitScale * zoom
-                val drawnW = imageWidth * totalScale
-                val drawnH = imageHeight * totalScale
-                val left = (size.width - drawnW) * 0.5f + panX
-                val top = (size.height - drawnH) * 0.5f + panY
-
                 clipRect {
-                    drawImage(
-                        image = imageBitmap,
-                        dstOffset = IntOffset(left.roundToInt(), top.roundToInt()),
-                        dstSize = IntSize(drawnW.roundToInt().coerceAtLeast(1), drawnH.roundToInt().coerceAtLeast(1))
-                    )
-
                     activeTouchScreenPos?.let { pos ->
                         val screenRadius = (brushRadiusImagePx * totalScale).coerceAtLeast(6f)
                         drawCircle(
@@ -1702,6 +1719,7 @@ private fun BlurCompactTabPill(
     val shape = RoundedCornerShape(10.dp)
     Box(
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .height(32.dp)
             .clip(shape)
             .background(if (selected) colors.accent else colors.secondaryCard)
@@ -1729,6 +1747,7 @@ private fun BlurCompactChoiceChip(
     val shape = RoundedCornerShape(10.dp)
     Box(
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .height(34.dp)
             .padding(end = 1.5.dp, bottom = 2.dp)
             .neoHardShadow(
@@ -1742,12 +1761,12 @@ private fun BlurCompactChoiceChip(
             .background(if (selected) colors.selectedChipBg else colors.secondaryCard)
             .border(2.dp, colors.border, shape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp),
+            .padding(horizontal = 6.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
-            style = NeoTextStyles.MonoSmall.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
+            style = NeoTextStyles.MonoSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
             color = if (selected) colors.selectedChipText else colors.textPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis

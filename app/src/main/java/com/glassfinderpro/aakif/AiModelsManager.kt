@@ -888,6 +888,16 @@ object OnDeviceAiModelManager {
         }
     }
 
+    fun releaseIdleSessions() {
+        cachedSessions.keys.toList().forEach { model ->
+            try {
+                cachedSessions.remove(model)?.session?.close()
+            } catch (_: Throwable) {
+            }
+            warmedModels.remove(model)
+        }
+    }
+
     fun formatMegabytes(bytes: Long): String {
         val mb = bytes / (1024.0 * 1024.0)
         return String.format(Locale.US, "%.1f MB", mb)

@@ -22,8 +22,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.CompareArrows
 import androidx.compose.material.icons.filled.*
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,6 +51,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.glassfinderpro.aakif.ui.*
 import com.glassfinderpro.aakif.ui.theme.*
 import kotlinx.coroutines.CancellationException
@@ -79,9 +83,11 @@ fun ImageUpscalerScreen(
     val colors = NeoTheme.colors
 
     val modelState by OnDeviceAiModelManager.observeState(OnDeviceAiModel.REALESRGAN_X4).collectAsState()
+    val registryState by OfflineModelManager.registryState.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         OnDeviceAiModelManager.initStatusOnceAsync(context)
+        OfflineModelManager.initOnceAsync(context)
         OnDeviceAiModelManager.warmupSessionInBackground(context, OnDeviceAiModel.REALESRGAN_X4)
     }
 
@@ -178,6 +184,8 @@ fun ImageUpscalerScreen(
             fastModeFor2x = overrideConfig.fastModeFor2x
         )
 
+        val aiModelReady = registryState.isReady(OfflineModelId.REALESR_X4V3) ||
+            OnDeviceAiModelManager.isModelReadyCached(OnDeviceAiModel.REALESRGAN_X4)
         val flag = AtomicBoolean(false)
         activeCancelFlag = flag
         val now = System.currentTimeMillis()
@@ -185,15 +193,11 @@ fun ImageUpscalerScreen(
         elapsedSeconds = 0L
         isSlowPhoneWarning = false
         upscaleProgress = UpscaleProgress(
-            stageName = if (OnDeviceAiModelManager.isModelReadyCached(OnDeviceAiModel.REALESRGAN_X4)) {
-                "LOADING MODEL"
-            } else {
-                "DOWNLOADING MODEL"
-            },
+            stageName = if (aiModelReady) "LOADING AI MODEL" else "BICUBIC HD UPSCALE",
             completedTiles = 0,
-            totalTiles = targetInfo.estimatedTiles,
+            totalTiles = if (aiModelReady) targetInfo.estimatedTiles else 2,
             fraction = 0f,
-            backendLabel = "CPU (${OnDeviceAiModelManager.optimalCpuThreads()}T)",
+            backendLabel = if (aiModelReady) "CPU (${OnDeviceAiModelManager.optimalCpuThreads()}T)" else "OFFLINE HD FALLBACK",
             lastTileCompletedAtMs = now,
             etaSeconds = null
         )
@@ -202,22 +206,6 @@ fun ImageUpscalerScreen(
         activeUpscaleJob = scope.launch {
             var fullResTemp: Bitmap? = null
             try {
-                if (!OnDeviceAiModelManager.isModelReadyCached(OnDeviceAiModel.REALESRGAN_X4)) {
-                    val dl = OnDeviceAiModelManager.ensureModelDownloaded(context, OnDeviceAiModel.REALESRGAN_X4)
-                    if (flag.get()) return@launch
-                    if (dl.isFailure) {
-                        val msg = dl.exceptionOrNull()?.localizedMessage
-                            ?: "Failed to download Real-ESRGAN x4 model."
-                        isUpscaling = false
-                        errorMessage = msg
-                        return@launch
-                    }
-                    // Reset timer after download finishes so 20s tile watchdog measures inference
-                    val inferStart = System.currentTimeMillis()
-                    upscaleStartedAtMs = inferStart
-                    upscaleProgress = upscaleProgress.copy(lastTileCompletedAtMs = inferStart)
-                }
-
                 if (flag.get()) return@launch
 
                 // Decode full-size source on background thread for final output quality
@@ -226,7 +214,7 @@ fun ImageUpscalerScreen(
                         ?.also { fullResTemp = it }
                 } ?: src
 
-                val result = ImageUpscalerEngine.upscaleImage(
+                val result = UpscalerEngine.upscaleSmart(
                     context = context,
                     sourceBitmap = inputForUpscale,
                     scale = overrideConfig.scale,
@@ -285,8 +273,8 @@ fun ImageUpscalerScreen(
     fun loadPickedUri(uri: Uri) {
         cancelActiveUpscaleImmediately(showNotice = false)
         scope.launch {
-            // Downsample to ~1500px for snappy preview
-            val decoded = PhotoExtenderStorageHelper.decodeBitmapFromUri(context, uri, maxDimension = 1500)
+            // Downsample to 1080px for snappy preview
+            val decoded = PhotoExtenderStorageHelper.decodeBitmapFromUri(context, uri, maxDimension = 1080)
             if (decoded != null) {
                 val oldSource = sourceBitmap
                 val oldUpscaled = upscaledBitmap
@@ -414,17 +402,20 @@ fun ImageUpscalerScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    val subtitle = when (val st = modelState) {
-                        is OnDeviceModelState.Ready -> "REAL-ESRGAN X4 · OFFLINE READY"
-                        is OnDeviceModelState.Downloading -> "DOWNLOADING ${(st.progress * 100).roundToInt()}%"
-                        is OnDeviceModelState.Error -> "MODEL DOWNLOAD NEEDED"
-                        OnDeviceModelState.NotDownloaded -> "REAL-ESRGAN X4 · ON-DEVICE"
+                    val x4v3Status = registryState.statusOf(OfflineModelId.REALESR_X4V3)
+                    val subtitle = when {
+                        x4v3Status is OfflineModelStatus.Ready -> "REAL-ESRGAN X4V3 · OFFLINE AI READY"
+                        x4v3Status is OfflineModelStatus.Downloading -> "DOWNLOADING AI ${(x4v3Status.progress * 100).roundToInt()}%"
+                        modelState is OnDeviceModelState.Ready -> "REAL-ESRGAN X4 · OFFLINE READY"
+                        modelState is OnDeviceModelState.Downloading -> "DOWNLOADING ${((modelState as OnDeviceModelState.Downloading).progress * 100).roundToInt()}%"
+                        else -> "OFFLINE HD READY · OPTIONAL 4.9 MB AI"
                     }
                     Text(
                         text = subtitle,
-                        style = NeoTextStyles.MonoSmall.copy(fontSize = 9.sp, letterSpacing = 1.0.sp),
+                        style = NeoTextStyles.MonoSmall.copy(fontSize = 9.sp, letterSpacing = 0.8.sp),
                         color = colors.textSecondary,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
@@ -716,6 +707,62 @@ fun ImageUpscalerScreen(
                     backgroundColor = colors.card,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                 ) {
+                    val x4v3State = registryState.statusOf(OfflineModelId.REALESR_X4V3)
+                    val hasAnyAiModel = x4v3State is OfflineModelStatus.Ready || modelState is OnDeviceModelState.Ready
+                    if (!hasAnyAiModel) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = when (x4v3State) {
+                                    is OfflineModelStatus.Downloading -> "Downloading AI x4v3 (${(x4v3State.progress * 100).roundToInt()}%)"
+                                    is OfflineModelStatus.Error -> "Bicubic HD ready · AI download paused"
+                                    else -> "Bicubic HD active · AI optional"
+                                },
+                                style = NeoTextStyles.MonoSmall.copy(fontSize = 9.5.sp),
+                                color = colors.textSecondary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (x4v3State is OfflineModelStatus.Downloading) {
+                                Surface(
+                                    onClick = { OfflineModelManager.cancelDownload(context, OfflineModelId.REALESR_X4V3) },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = colors.secondaryCard,
+                                    border = BorderStroke(1.dp, colors.border),
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Text(
+                                        text = "Cancel",
+                                        style = NeoTextStyles.MonoSmall.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
+                                        color = colors.textPrimary,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                            } else {
+                                Surface(
+                                    onClick = { OfflineModelManager.startDownloadInBackground(context, OfflineModelId.REALESR_X4V3) },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = colors.accentContainer,
+                                    border = BorderStroke(1.dp, colors.accent),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("upscaler_download_ai_button")
+                                ) {
+                                    Text(
+                                        text = if (x4v3State is OfflineModelStatus.Error) "Retry 4.9 MB" else "Get AI 4.9 MB",
+                                        style = NeoTextStyles.MonoSmall.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
+                                        color = colors.onAccentContainer,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -728,6 +775,7 @@ fun ImageUpscalerScreen(
                         )
                         Text(
                             text = when {
+                                !hasAnyAiModel -> "${config.scale.label} BICUBIC + UNSHARP HD"
                                 config.scale == UpscaleFactor.X4 -> "4X FULL QUALITY · 128PX TILES"
                                 config.fastModeFor2x -> "FAST 2X (½ IN → X4 · 4× FASTER)"
                                 else -> "HQ 2X (FULL X4 → ½ OUT)"

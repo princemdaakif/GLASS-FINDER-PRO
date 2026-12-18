@@ -80,16 +80,18 @@ object PassportSheetRenderer {
         bitmap: Bitmap,
         targetAspectRatio: Float
     ): AutoAlignFaceResult = withContext(Dispatchers.Default) {
-        val options = FaceDetectorOptions.Builder()
-            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
-            .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
-            .build()
-        val detector = FaceDetection.getClient(options)
-        val inputImage = InputImage.fromBitmap(bitmap, 0)
-
+        var detector: com.google.mlkit.vision.face.FaceDetector? = null
         try {
+            val options = FaceDetectorOptions.Builder()
+                .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
+                .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
+                .build()
+            val client = FaceDetection.getClient(options)
+            detector = client
+            val inputImage = InputImage.fromBitmap(bitmap, 0)
+
             val faces = suspendCancellableCoroutine { cont ->
-                detector.process(inputImage)
+                client.process(inputImage)
                     .addOnSuccessListener { result -> if (cont.isActive) cont.resume(result) }
                     .addOnFailureListener { err -> if (cont.isActive) cont.resumeWithException(err) }
                     .addOnCanceledListener { cont.cancel() }
@@ -146,7 +148,7 @@ object PassportSheetRenderer {
             )
         } finally {
             try {
-                detector.close()
+                detector?.close()
             } catch (_: Throwable) {
             }
         }

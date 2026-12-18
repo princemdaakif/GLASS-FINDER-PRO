@@ -7,11 +7,12 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import com.glassfinderpro.aakif.ui.theme.AppThemeMode
 import com.glassfinderpro.aakif.ui.theme.MyApplicationTheme
@@ -253,10 +254,16 @@ class PhotoStudioUpgradeTest {
         composeRule.onNodeWithTag("hub_category_passport_id").assertIsDisplayed()
         composeRule.onNodeWithTag("hub_tool_passport_maker").performClick()
 
-        composeRule.onNodeWithTag("hub_category_extend_cleanup").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("photo_studio_hub_list")
+            .performScrollToNode(hasTestTag("hub_category_extend_cleanup"))
+        composeRule.onNodeWithTag("hub_category_extend_cleanup").assertIsDisplayed()
+        composeRule.onNodeWithTag("photo_studio_hub_list")
+            .performScrollToNode(hasTestTag("hub_tool_ai_photo_extender"))
         composeRule.onNodeWithTag("hub_tool_ai_photo_extender").performClick()
 
-        composeRule.onNodeWithTag("hub_tool_bg_color_changer").performScrollTo().performClick()
+        composeRule.onNodeWithTag("photo_studio_hub_list")
+            .performScrollToNode(hasTestTag("hub_tool_bg_color_changer"))
+        composeRule.onNodeWithTag("hub_tool_bg_color_changer").performClick()
 
         assertEquals(3, launchedTargets.size)
         assertEquals(AppToolId.PASSPORT_PHOTO_STUDIO, launchedTargets[0].toolId)
@@ -288,5 +295,115 @@ class PhotoStudioUpgradeTest {
         composeRule.onNodeWithTag("passport_add_customer_button").assertIsDisplayed()
         composeRule.onNodeWithTag("passport_export_pdf_button").assertIsDisplayed()
         composeRule.onNodeWithTag("passport_print_button").assertIsDisplayed()
+    }
+
+    @Test
+    fun inpaintingEngine_smoothDarkCornerVignetteRoutesToStudioGradient_andExtendsCleanly() = runBlocking {
+        // Dark-blue studio backdrop with gentle vignette corners (should NEVER trigger MI-GAN hallucinations)
+        val w = 160
+        val h = 200
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val nx = (x - w * 0.5f) / (w * 0.5f)
+                val ny = (y - h * 0.5f) / (h * 0.5f)
+                val vig = (1f - 0.16f * (nx * nx + ny * ny)).coerceIn(0.65f, 1f)
+                val r = (36 * vig).toInt().coerceIn(0, 255)
+                val g = (82 * vig).toInt().coerceIn(0, 255)
+                val b = (168 * vig).toInt().coerceIn(0, 255)
+                bmp.setPixel(x, y, Color.rgb(r, g, b))
+            }
+        }
+
+        val cfg = ExtenderConfig(
+            aspectPreset = ExtenderAspectPreset.RATIO_16_9,
+            fillMode = ExtenderFillMode.AUTO,
+            maxLongSidePx = 640
+        )
+        val summary = InpaintingEngine.inspectExtenderRoute(bmp, cfg, ModelRegistryState())
+        assertEquals("AUTO -> Studio Gradient", summary.routeBadge)
+        assertEquals(null, summary.usesOnnxModel)
+
+        val result = InpaintingEngine.extendPhotoWithRoute(context, bmp, cfg)
+        assertEquals("AUTO -> Studio Gradient", result.routeBadge)
+        assertTrue(result.bitmap.width > bmp.width)
+        val leftEdgePx = result.bitmap.getPixel(6, result.bitmap.height / 2)
+        // Extended edge stays blue-toned, never neutral grey or magenta
+        assertTrue(
+            "Expected blue channel > red channel on extended edge, got R=${Color.red(leftEdgePx)} B=${Color.blue(leftEdgePx)}",
+            Color.blue(leftEdgePx) > Color.red(leftEdgePx) + 40
+        )
+    }
+
+    @Test
+    fun inpaintingEngine_texturedPatternRoutesToTextureMatchOffline_whenZeroModelsDownloaded() = runBlocking {
+        val w = 160
+        val h = 160
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val c = if (((x / 4) + (y / 4)) % 2 == 0) Color.rgb(210, 180, 140) else Color.rgb(120, 90, 60)
+                bmp.setPixel(x, y, c)
+            }
+        }
+
+        val cfg = ExtenderConfig(
+            aspectPreset = ExtenderAspectPreset.RATIO_16_9,
+            fillMode = ExtenderFillMode.AUTO,
+            maxLongSidePx = 480
+        )
+        val summary = InpaintingEngine.inspectExtenderRoute(bmp, cfg, ModelRegistryState())
+        assertEquals("AUTO -> Texture Match", summary.routeBadge)
+        assertEquals(null, summary.usesOnnxModel)
+
+        val res = InpaintingEngine.extendPhotoWithRoute(context, bmp, cfg)
+        assertEquals("AUTO -> Texture Match", res.routeBadge)
+        assertEquals(480, res.bitmap.width)
+    }
+
+    @Test
+    fun upscalerEngine_upscaleSmartWorksOfflineWithoutModels_andAutoAlignIsSafe() = runBlocking {
+        val small = Bitmap.createBitmap(120, 90, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(small)
+        canvas.drawColor(Color.rgb(30, 64, 175))
+        val paint = Paint().apply { color = Color.WHITE; strokeWidth = 4f }
+        canvas.drawLine(10f, 10f, 110f, 80f, paint)
+
+        val upscaled2x = UpscalerEngine.upscaleSmart(
+            context = context,
+            sourceBitmap = small,
+            scale = UpscaleFactor.X2,
+            fastModeFor2x = true,
+            enableSharpness = true,
+            enableDenoise = false,
+            cancelFlag = java.util.concurrent.atomic.AtomicBoolean(false),
+            onProgress = {}
+        )
+        assertEquals(240, upscaled2x.width)
+        assertEquals(180, upscaled2x.height)
+
+        val alignResult = PassportSheetRenderer.autoAlignFace(small, 35f / 45f)
+        assertTrue(alignResult.statusMessage.isNotBlank())
+    }
+
+    @Test
+    fun photoStudioHub_displaysTitleAndOpensOfflineModelManagerSheet() {
+        composeRule.setContent {
+            MyApplicationTheme(themeMode = AppThemeMode.PRO_DARK.key) {
+                PhotoStudioHubScreen(
+                    onOpenTool = {},
+                    onBackClick = {},
+                    showSnackbar = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("AI PHOTO SHOP TOOLS").assertIsDisplayed()
+        composeRule.onNodeWithTag("hub_model_manager_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("offline_model_manager_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("offline_model_row_${OfflineModelId.LAMA_INT8.id}").assertIsDisplayed()
     }
 }

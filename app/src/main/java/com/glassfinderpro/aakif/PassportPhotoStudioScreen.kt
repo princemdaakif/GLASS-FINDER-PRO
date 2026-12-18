@@ -250,7 +250,7 @@ fun PassportPhotoStudioScreen(
             val forExtra = pickTargetForCustomerSlot
             pickTargetForCustomerSlot = false
             scope.launch {
-                val bmp = PhotoExtenderStorageHelper.decodeBitmapFromUri(context, uri, maxDimension = 2000)
+                val bmp = PhotoExtenderStorageHelper.decodeBitmapFromUri(context, uri, maxDimension = 1080)
                 if (bmp != null) {
                     if (forExtra) {
                         val slot = PassportCustomerSlot(
@@ -281,7 +281,7 @@ fun PassportPhotoStudioScreen(
             val forExtra = pickTargetForCustomerSlot
             pickTargetForCustomerSlot = false
             scope.launch {
-                val bmp = PhotoExtenderStorageHelper.decodeBitmapFromUri(context, uri, maxDimension = 2000)
+                val bmp = PhotoExtenderStorageHelper.decodeBitmapFromUri(context, uri, maxDimension = 1080)
                 if (bmp != null) {
                     if (forExtra) {
                         val slot = PassportCustomerSlot(

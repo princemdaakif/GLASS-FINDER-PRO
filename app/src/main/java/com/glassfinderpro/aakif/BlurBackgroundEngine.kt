@@ -27,8 +27,9 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 enum class BlurSubjectMode(val label: String, val model: OnDeviceAiModel, val usesBundledMlKit: Boolean) {
-    PERSON("PERSON", OnDeviceAiModel.MODNET_PERSON, usesBundledMlKit = true),
-    PRODUCT("PRODUCT", OnDeviceAiModel.U2NETP_PRODUCT, usesBundledMlKit = false)
+    PERSON("Portrait", OnDeviceAiModel.MODNET_PERSON, usesBundledMlKit = true),
+    HD_HAIR("HD Hair", OnDeviceAiModel.MODNET_PERSON, usesBundledMlKit = false),
+    PRODUCT("Object", OnDeviceAiModel.U2NETP_PRODUCT, usesBundledMlKit = false)
 }
 
 enum class BlurBackgroundMode(val label: String) {
@@ -104,7 +105,7 @@ object BlurBackgroundEngine {
 
     /**
      * Generates a full-resolution [PortraitMaskBuffer] (0..1 alpha matte) for [sourceBitmap]
-     * using MODNet (Person) or U-2-Net small (Product/object).
+     * using 3-way CutoutEngine (ML Kit Portrait, MODNet HD Hair, or U²-Netp Object).
      */
     suspend fun generateSubjectMask(
         context: Context,
@@ -112,74 +113,14 @@ object BlurBackgroundEngine {
         subjectMode: BlurSubjectMode,
         cancelFlag: AtomicBoolean,
         onProgress: (BlurSegmentProgress) -> Unit
-    ): PortraitMaskBuffer = withContext(Dispatchers.IO) {
-        fun checkCancelled() {
-            if (cancelFlag.get()) throw CancellationException("Segmentation cancelled")
-        }
-
-        val defaultBackend = "CPU (${OnDeviceAiModelManager.optimalCpuThreads()}T)"
-        onProgress(BlurSegmentProgress("PREPARING COPY (≤1024PX)", defaultBackend, 0.1f))
-        checkCancelled()
-
-        // Segment on a copy of max 1024px to keep inference fast and memory-light
-        val longest = max(sourceBitmap.width, sourceBitmap.height)
-        val segCopy: Bitmap = if (longest > MAX_SEGMENT_COPY_DIM) {
-            val s = MAX_SEGMENT_COPY_DIM.toFloat() / longest.toFloat()
-            val cw = max(32, (sourceBitmap.width * s).roundToInt())
-            val ch = max(32, (sourceBitmap.height * s).roundToInt())
-            Bitmap.createScaledBitmap(sourceBitmap, cw, ch, true)
-        } else {
-            sourceBitmap
-        }
-
-        try {
-            checkCancelled()
-            val rawMaskPair = when (subjectMode) {
-                BlurSubjectMode.PERSON -> {
-                    try {
-                        runMlKitSelfieSegmentation(segCopy, cancelFlag, onProgress)
-                    } catch (e: Throwable) {
-                        if (e is CancellationException) throw e
-                        if (OnDeviceAiModelManager.isModelReadyCached(OnDeviceAiModel.MODNET_PERSON)) {
-                            runModNet(context, segCopy, cancelFlag, onProgress)
-                        } else {
-                            throw e
-                        }
-                    }
-                }
-                BlurSubjectMode.PRODUCT -> runU2NetSmall(context, segCopy, cancelFlag, onProgress)
-            }
-            checkCancelled()
-
-            onProgress(BlurSegmentProgress("RESIZING MASK", defaultBackend, 0.88f))
-            val (maskW, maskH, lowResMask) = rawMaskPair
-            val resized = resizeMaskBilinear(
-                src = lowResMask,
-                srcW = maskW,
-                srcH = maskH,
-                dstW = sourceBitmap.width,
-                dstH = sourceBitmap.height
-            )
-            checkCancelled()
-
-            // Subtle 2-3px edge feathering on person cutouts for natural hair/shoulder blending
-            val finalAlpha = if (subjectMode == BlurSubjectMode.PERSON) {
-                fastBlurFloatMask(resized, sourceBitmap.width, sourceBitmap.height, radius = 2)
-            } else {
-                resized
-            }
-
-            onProgress(BlurSegmentProgress("MASK READY", defaultBackend, 1f))
-            PortraitMaskBuffer(
-                width = sourceBitmap.width,
-                height = sourceBitmap.height,
-                baseAlpha = finalAlpha
-            )
-        } finally {
-            if (segCopy !== sourceBitmap) {
-                segCopy.recycle()
-            }
-        }
+    ): PortraitMaskBuffer {
+        return CutoutEngine.generateSubjectMask(
+            context = context,
+            sourceBitmap = sourceBitmap,
+            subjectMode = subjectMode,
+            cancelFlag = cancelFlag,
+            onProgress = onProgress
+        )
     }
 
     /**
@@ -456,6 +397,8 @@ object BlurBackgroundEngine {
             }
         }
     }
+
+    fun flattenFloatArrayPublic(src: Any?, dst: FloatArray): Int = flattenFloatArray(src, dst)
 
     private fun flattenFloatArray(src: Any?, dst: FloatArray): Int {
         var idx = 0
@@ -875,6 +818,9 @@ object BlurBackgroundEngine {
         }
         return full
     }
+
+    fun fastBlurFloatMaskPublic(src: FloatArray, w: Int, h: Int, radius: Int): FloatArray =
+        fastBlurFloatMask(src, w, h, radius)
 
     private fun fastBlurFloatMask(src: FloatArray, w: Int, h: Int, radius: Int): FloatArray {
         val copy = src.copyOf()

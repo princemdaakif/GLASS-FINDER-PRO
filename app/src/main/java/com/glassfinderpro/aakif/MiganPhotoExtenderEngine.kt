@@ -96,8 +96,10 @@ enum class QuickAlignMode {
 enum class ExtenderFillMode(val id: String, val label: String) {
     AUTO("auto", "AUTO"),
     SAME_COLOR("same_color", "SAME COLOR"),
+    TEXTURE("texture", "TEXTURE"),
     BLUR_EDGE("blur_edge", "BLUR EDGE"),
-    AI_SCENE("ai_scene", "AI SCENE")
+    LAMA_HD("lama_hd", "LAMA HD"),
+    MI_GAN("mi_gan", "MI-GAN")
 }
 
 /**
@@ -534,229 +536,31 @@ object MiganPhotoExtenderEngine {
     private const val MIGAN_PATCH_SIZE = 512
 
     /**
-     * Returns true only when MI-GAN ONNX inference is actually required for the selected mode
-     * and photo edge complexity (Auto skips MI-GAN cleanly on plain/gradient studio backgrounds).
+     * Returns true when an ONNX neural inpainting model (LaMa or MI-GAN) is needed for the
+     * selected fill mode & image border complexity.
      */
     fun requiresMiganModel(sourceBitmap: Bitmap?, config: ExtenderConfig): Boolean {
-        return when (config.fillMode) {
-            ExtenderFillMode.SAME_COLOR, ExtenderFillMode.BLUR_EDGE -> false
-            ExtenderFillMode.AI_SCENE -> true
-            ExtenderFillMode.AUTO -> {
-                if (sourceBitmap == null || sourceBitmap.isRecycled) return true
-                if (config.customPickedColorArgb != null) return false
-                val stats = PhotoProcessingUtils.analyzeEdgeBorders(sourceBitmap, stripDepthPx = 8)
-                !stats.isUniformOrGradient(18.0)
-            }
-        }
+        return InpaintingEngine.inspectExtenderRoute(
+            sourceBitmap = sourceBitmap,
+            config = config
+        ).usesOnnxModel != null
     }
 
     /**
-     * Extends borders around [sourceBitmap] using the active [ExtenderFillMode]:
-     * - AUTO: exact trimmed-median edge color / gradient match when border stdDev < 18, otherwise MI-GAN.
-     * - SAME_COLOR: exact edge color/gradient (or eyedropper custom color) + cosine seam feather.
-     * - BLUR_EDGE: softly blurred mirrored edge continuation + cosine seam feather.
-     * - AI_SCENE: mirror-padded 512x512 MI-GAN v2 outpainting compositing ONLY extended regions
-     *   back over untouched original pixels with smooth cosine seam blending.
+     * Extends borders around [sourceBitmap] using the smart multi-route [InpaintingEngine]
+     * (`AUTO` -> Studio Gradient / Texture Match / LaMa HD / MI-GAN v2, 2-stage progressive
+     * expansion for >35% growth, and Post-AI Vignette Guard).
      */
     suspend fun extendPhoto(
         context: Context,
         sourceBitmap: Bitmap,
         config: ExtenderConfig
-    ): Bitmap = withContext(Dispatchers.Default) {
-        val (outW, outH) = config.targetCanvasSize()
-
-        val photoRectF = computePhotoRect(
-            canvasW = outW.toFloat(),
-            canvasH = outH.toFloat(),
-            photoW = sourceBitmap.width.toFloat(),
-            photoH = sourceBitmap.height.toFloat(),
-            placement = config.placement
-        )
-
-        val photoLeft = photoRectF.left.roundToInt()
-        val photoTop = photoRectF.top.roundToInt()
-        val photoRight = photoRectF.right.roundToInt()
-        val photoBottom = photoRectF.bottom.roundToInt()
-
-        val visLeft = photoLeft.coerceIn(0, outW)
-        val visTop = photoTop.coerceIn(0, outH)
-        val visRight = photoRight.coerceIn(0, outW)
-        val visBottom = photoBottom.coerceIn(0, outH)
-
-        val extendLeft = visLeft > 0
-        val extendTop = visTop > 0
-        val extendRight = visRight < outW
-        val extendBottom = visBottom < outH
-
-        // If the photo already covers 100% of the canvas with no extended sides, render directly
-        if (!extendLeft && !extendTop && !extendRight && !extendBottom) {
-            val direct = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(direct)
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-            canvas.drawBitmap(sourceBitmap, null, Rect(photoLeft, photoTop, photoRight, photoBottom), paint)
-            return@withContext direct
-        }
-
-        val effectiveMode = when (config.fillMode) {
-            ExtenderFillMode.SAME_COLOR -> ExtenderFillMode.SAME_COLOR
-            ExtenderFillMode.BLUR_EDGE -> ExtenderFillMode.BLUR_EDGE
-            ExtenderFillMode.AI_SCENE -> ExtenderFillMode.AI_SCENE
-            ExtenderFillMode.AUTO -> {
-                if (config.customPickedColorArgb != null) {
-                    ExtenderFillMode.SAME_COLOR
-                } else {
-                    val stats = PhotoProcessingUtils.analyzeEdgeBorders(sourceBitmap, stripDepthPx = 8)
-                    if (stats.isUniformOrGradient(18.0)) ExtenderFillMode.SAME_COLOR else ExtenderFillMode.AI_SCENE
-                }
-            }
-        }
-
-        when (effectiveMode) {
-            ExtenderFillMode.SAME_COLOR -> {
-                return@withContext PhotoProcessingUtils.renderEdgeColorOrGradientCanvas(
-                    sourceBitmap = sourceBitmap,
-                    outW = outW,
-                    outH = outH,
-                    photoRect = photoRectF,
-                    overrideColor = config.customPickedColorArgb
-                )
-            }
-
-            ExtenderFillMode.BLUR_EDGE -> {
-                return@withContext PhotoProcessingUtils.renderBlurEdgeCanvas(
-                    sourceBitmap = sourceBitmap,
-                    outW = outW,
-                    outH = outH,
-                    photoRect = photoRectF,
-                    blurRadiusPx = max(12, min(outW, outH) / 48)
-                )
-            }
-
-            ExtenderFillMode.AI_SCENE, ExtenderFillMode.AUTO -> {
-                currentCoroutineContext().ensureActive()
-
-                // 1. Build crisp full-res mirror-padded base at target (outW x outH)
-                val (fullMirroredPx, visRect) = PhotoProcessingUtils.buildMirrorPaddedPixels(
-                    sourceBitmap = sourceBitmap,
-                    outW = outW,
-                    outH = outH,
-                    photoRect = photoRectF
-                )
-
-                // 2. Render exact crisp original photo layer at (outW x outH) so kept pixels stay sharp
-                val crispCanvas = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-                val canvas = Canvas(crispCanvas)
-                canvas.drawColor(PhotoProcessingUtils.analyzeEdgeBorders(sourceBitmap, 6).overallColor)
-                val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-                canvas.drawBitmap(sourceBitmap, null, Rect(photoLeft, photoTop, photoRight, photoBottom), paint)
-
-                // 3. Downscale mirror-padded canvas into MI-GAN's native 512x512 square context
-                val mirrorBmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888).apply {
-                    setPixels(fullMirroredPx, 0, outW, 0, 0, outW, outH)
-                }
-                val scaled512 = if (outW == MIGAN_PATCH_SIZE && outH == MIGAN_PATCH_SIZE) {
-                    mirrorBmp
-                } else {
-                    Bitmap.createScaledBitmap(mirrorBmp, MIGAN_PATCH_SIZE, MIGAN_PATCH_SIZE, true)
-                }
-                if (scaled512 !== mirrorBmp && !mirrorBmp.isRecycled) {
-                    mirrorBmp.recycle()
-                }
-
-                val patchPlane = MIGAN_PATCH_SIZE * MIGAN_PATCH_SIZE
-                val rgb512 = IntArray(patchPlane)
-                scaled512.getPixels(rgb512, 0, MIGAN_PATCH_SIZE, 0, 0, MIGAN_PATCH_SIZE, MIGAN_PATCH_SIZE)
-                if (!scaled512.isRecycled) scaled512.recycle()
-
-                // Compute 512x512 keep bounds (255 = keep original, 0 = AI fills), inset slightly on extended edges
-                val sx = MIGAN_PATCH_SIZE.toFloat() / outW.toFloat()
-                val sy = MIGAN_PATCH_SIZE.toFloat() / outH.toFloat()
-                val keepLeft512 = if (extendLeft) ((visRect.left * sx).roundToInt() + 2).coerceIn(0, MIGAN_PATCH_SIZE) else 0
-                val keepTop512 = if (extendTop) ((visRect.top * sy).roundToInt() + 2).coerceIn(0, MIGAN_PATCH_SIZE) else 0
-                val keepRight512 = if (extendRight) ((visRect.right * sx).roundToInt() - 2).coerceIn(keepLeft512, MIGAN_PATCH_SIZE) else MIGAN_PATCH_SIZE
-                val keepBottom512 = if (extendBottom) ((visRect.bottom * sy).roundToInt() - 2).coerceIn(keepTop512, MIGAN_PATCH_SIZE) else MIGAN_PATCH_SIZE
-
-                val mask512 = ByteArray(patchPlane)
-                var hasFill = false
-                for (y in 0 until MIGAN_PATCH_SIZE) {
-                    val rowBase = y * MIGAN_PATCH_SIZE
-                    val yKeep = y in keepTop512 until keepBottom512
-                    for (x in 0 until MIGAN_PATCH_SIZE) {
-                        if (yKeep && x in keepLeft512 until keepRight512) {
-                            mask512[rowBase + x] = 0xFF.toByte()
-                        } else {
-                            mask512[rowBase + x] = 0x00.toByte()
-                            hasFill = true
-                        }
-                    }
-                }
-
-                if (!hasFill) {
-                    return@withContext crispCanvas
-                }
-
-                currentCoroutineContext().ensureActive()
-                val (env, session) = MiganModelManager.getOrCreateSession(context)
-                val out512 = PhotoProcessingUtils.runMiganInpainting(
-                    env = env,
-                    session = session,
-                    rgbPixels = rgb512,
-                    maskKeep255Fill0 = mask512,
-                    w = MIGAN_PATCH_SIZE,
-                    h = MIGAN_PATCH_SIZE,
-                    preserveKeepPixels = false
-                )
-
-                val gen512Bmp = Bitmap.createBitmap(MIGAN_PATCH_SIZE, MIGAN_PATCH_SIZE, Bitmap.Config.ARGB_8888).apply {
-                    setPixels(out512, 0, MIGAN_PATCH_SIZE, 0, 0, MIGAN_PATCH_SIZE, MIGAN_PATCH_SIZE)
-                }
-                val genFullBmp = if (outW == MIGAN_PATCH_SIZE && outH == MIGAN_PATCH_SIZE) {
-                    gen512Bmp
-                } else {
-                    Bitmap.createScaledBitmap(gen512Bmp, outW, outH, true).also {
-                        if (!gen512Bmp.isRecycled) gen512Bmp.recycle()
-                    }
-                }
-
-                val genPixels = IntArray(outW * outH)
-                genFullBmp.getPixels(genPixels, 0, outW, 0, 0, outW, outH)
-                if (!genFullBmp.isRecycled) genFullBmp.recycle()
-
-                val crispPixels = IntArray(outW * outH)
-                crispCanvas.getPixels(crispPixels, 0, outW, 0, 0, outW, outH)
-                if (!crispCanvas.isRecycled) crispCanvas.recycle()
-
-                // 4. Composite filled regions back onto crisp untouched originals with cosine seam blend
-                val seamPx = 12
-                val outPixels = IntArray(outW * outH)
-                for (y in 0 until outH) {
-                    val row = y * outW
-                    for (x in 0 until outW) {
-                        val idx = row + x
-                        val inside = x in visRect.left until visRect.right && y in visRect.top until visRect.bottom
-                        if (!inside) {
-                            outPixels[idx] = genPixels[idx]
-                        } else {
-                            val dL = if (extendLeft) x - visRect.left else Int.MAX_VALUE
-                            val dR = if (extendRight) visRect.right - 1 - x else Int.MAX_VALUE
-                            val dT = if (extendTop) y - visRect.top else Int.MAX_VALUE
-                            val dB = if (extendBottom) visRect.bottom - 1 - y else Int.MAX_VALUE
-                            val minDist = min(min(dL, dR), min(dT, dB))
-                            if (minDist < seamPx) {
-                                val t = PhotoProcessingUtils.cosineFeather((minDist + 1f) / seamPx.toFloat())
-                                outPixels[idx] = PhotoProcessingUtils.lerpRgb(genPixels[idx], crispPixels[idx], t)
-                            } else {
-                                outPixels[idx] = crispPixels[idx]
-                            }
-                        }
-                    }
-                }
-
-                return@withContext Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888).apply {
-                    setPixels(outPixels, 0, outW, 0, 0, outW, outH)
-                }
-            }
-        }
+    ): Bitmap {
+        return InpaintingEngine.extendPhotoWithRoute(
+            context = context,
+            sourceBitmap = sourceBitmap,
+            config = config
+        ).bitmap
     }
 }
 

@@ -56,8 +56,11 @@ import com.glassfinderpro.aakif.ui.*
 import com.glassfinderpro.aakif.ui.theme.AccentEmerald
 import com.glassfinderpro.aakif.ui.theme.NeoTextStyles
 import com.glassfinderpro.aakif.ui.theme.NeoTheme
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -71,8 +74,6 @@ fun MagicEraserScreen(
     showSnackbar: (String) -> Unit,
     onBackClick: () -> Unit
 ) {
-    BackHandler { onBackClick() }
-
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
@@ -81,15 +82,18 @@ fun MagicEraserScreen(
 
     val modelState by OnDeviceAiModelManager.observeState(OnDeviceAiModel.MIGAN_EXTENDER)
         .collectAsStateWithLifecycle()
+    val registryState by OfflineModelManager.registryState.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         OnDeviceAiModelManager.initStatusOnceAsync(context)
+        OfflineModelManager.initOnceAsync(context)
         MiganModelManager.warmupSessionInBackground(context)
     }
 
     var originalBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var workingBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var resultBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var lastEngineBadge by remember { mutableStateOf("") }
 
     var strokes by remember { mutableStateOf<List<EraserBrushStroke>>(emptyList()) }
     var redoStack by remember { mutableStateOf<List<EraserBrushStroke>>(emptyList()) }
@@ -103,8 +107,27 @@ fun MagicEraserScreen(
     var isProcessing by remember { mutableStateOf(false) }
     var processingLabel by remember { mutableStateOf("") }
     var isComparingOriginal by remember { mutableStateOf(false) }
+    var activeEraseJob by remember { mutableStateOf<Job?>(null) }
+    var activeEraseCancelFlag by remember { mutableStateOf<AtomicBoolean?>(null) }
 
     val isResultMode = resultBitmap != null
+
+    fun cancelActiveErase(showNotice: Boolean = true) {
+        activeEraseCancelFlag?.set(true)
+        activeEraseCancelFlag = null
+        activeEraseJob?.cancel()
+        activeEraseJob = null
+        isProcessing = false
+        if (showNotice) showSnackbar("Erase cancelled")
+    }
+
+    BackHandler {
+        when {
+            isProcessing -> cancelActiveErase(showNotice = true)
+            isResultMode -> resultBitmap = null
+            else -> onBackClick()
+        }
+    }
 
     val displayBitmap: Bitmap? = remember(originalBitmap, workingBitmap, resultBitmap, isComparingOriginal) {
         when {
@@ -134,10 +157,11 @@ fun MagicEraserScreen(
     }
 
     fun loadPhotoUri(uri: Uri) {
+        cancelActiveErase(showNotice = false)
         scope.launch(safeHandler) {
             isProcessing = true
             processingLabel = "Loading photo..."
-            val decoded = PhotoExtenderStorageHelper.decodeBitmapFromUri(context, uri, maxDimension = 2048)
+            val decoded = PhotoExtenderStorageHelper.decodeBitmapFromUri(context, uri, maxDimension = 1080)
             isProcessing = false
             if (decoded != null) {
                 val oldOrig = originalBitmap
@@ -177,36 +201,46 @@ fun MagicEraserScreen(
         if (strokes.isEmpty() || isProcessing) return
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
 
-        scope.launch(safeHandler) {
-            if (eraseMode == EraserFillMode.AI_INPAINT && !MiganModelManager.isModelReadyCached()) {
-                val dl = MiganModelManager.ensureModelDownloaded(context)
-                if (dl.isFailure) {
-                    showSnackbar(dl.exceptionOrNull()?.message ?: "MI-GAN v2 download failed.")
-                    return@launch
-                }
-            }
+        val flag = AtomicBoolean(false)
+        activeEraseCancelFlag = flag
+        val readyNeural = OfflineModelManager.bestReadyInpaintModelCached()
+        isProcessing = true
+        processingLabel = when {
+            eraseMode == EraserFillMode.SMART_PATCH -> "Applying Smart Color Patch..."
+            eraseMode == EraserFillMode.TEXTURE_MATCH || readyNeural == null -> "Erasing with Texture Match (Offline)..."
+            else -> "Erasing object with ${readyNeural.displayName}..."
+        }
 
-            isProcessing = true
-            processingLabel = if (eraseMode == EraserFillMode.SMART_PATCH) {
-                "Applying Smart Color Patch..."
-            } else {
-                "Erasing object with MI-GAN..."
-            }
+        activeEraseJob = scope.launch(safeHandler) {
             try {
-                val erased = MagicEraserEngine.eraseObjects(
+                val (erased, engineUsed) = InpaintingEngine.eraseObjectsWithRouter(
                     context = context,
                     sourceBitmap = src,
                     strokes = strokes,
-                    mode = eraseMode
+                    mode = eraseMode,
+                    cancelFlag = flag
                 )
+                if (flag.get()) {
+                    if (!erased.isRecycled) erased.recycle()
+                    return@launch
+                }
                 val oldRes = resultBitmap
                 resultBitmap = erased
+                lastEngineBadge = engineUsed
                 isComparingOriginal = false
                 safeRecycleAll(oldRes, keep = setOf(originalBitmap, workingBitmap, erased))
+            } catch (_: CancellationException) {
+                // Cancelled cleanly
             } catch (e: Exception) {
-                showSnackbar("Erase failed: ${e.localizedMessage ?: "Unknown error"}")
+                if (!flag.get()) {
+                    showSnackbar("Erase failed: ${e.localizedMessage ?: "Unknown error"}")
+                }
             } finally {
-                isProcessing = false
+                if (activeEraseCancelFlag === flag) {
+                    isProcessing = false
+                    activeEraseJob = null
+                    activeEraseCancelFlag = null
+                }
             }
         }
     }
@@ -257,11 +291,21 @@ fun MagicEraserScreen(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                val bestModel = remember(registryState) {
+                    OfflineModelManager.bestReadyInpaintModelCached()
+                }
+                val engineSubtitle = when {
+                    bestModel == OfflineModelId.LAMA_FP32 -> "LaMa FP32 Ultra · Offline"
+                    bestModel == OfflineModelId.LAMA_INT8 -> "LaMa 512 HD · Offline"
+                    bestModel == OfflineModelId.MIGAN_512 || modelState is OnDeviceModelState.Ready -> "MI-GAN v2 · Offline"
+                    else -> "PatchMatch Offline · Download LaMa HD optional"
+                }
                 Text(
-                    text = "0 MB extra • Offline MI-GAN v2",
+                    text = engineSubtitle,
                     style = NeoTextStyles.MonoSmall.copy(fontSize = 11.sp),
                     color = colors.textSecondary,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
@@ -280,8 +324,9 @@ fun MagicEraserScreen(
 
         NeoDivider()
 
-        // 2. Shared MI-GAN Model Download Prompt Card (shown only when AI Erase is selected & model not downloaded)
-        if (eraseMode == EraserFillMode.AI_INPAINT && modelState !is OnDeviceModelState.Ready) {
+        // 2. Shared Neural Model Download Prompt Card (non-blocking: PatchMatch offline still works anytime)
+        val hasNeuralInpaint = OfflineModelManager.bestReadyInpaintModelCached() != null || modelState is OnDeviceModelState.Ready
+        if (eraseMode == EraserFillMode.AI_INPAINT && !hasNeuralInpaint) {
             MagicEraserModelBanner(
                 state = modelState,
                 onDownload = {
@@ -392,8 +437,13 @@ fun MagicEraserScreen(
                             .align(Alignment.TopStart)
                             .padding(12.dp)
                     ) {
+                        val label = when {
+                            isComparingOriginal -> "ORIGINAL"
+                            lastEngineBadge.isNotBlank() -> "ERASED · ${lastEngineBadge.uppercase()}"
+                            else -> "ERASED"
+                        }
                         Text(
-                            text = if (isComparingOriginal) "ORIGINAL" else "ERASED",
+                            text = label,
                             style = NeoTextStyles.MonoSmall.copy(
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Bold
@@ -419,20 +469,32 @@ fun MagicEraserScreen(
                         color = colors.card,
                         border = BorderStroke(1.dp, colors.border)
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(22.dp),
-                                strokeWidth = 2.5.dp,
-                                color = colors.accent
-                            )
-                            Text(
-                                text = processingLabel.ifBlank { "Processing..." },
-                                style = NeoTextStyles.RowTitle,
-                                color = colors.textPrimary
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(22.dp),
+                                    strokeWidth = 2.5.dp,
+                                    color = colors.accent
+                                )
+                                Text(
+                                    text = processingLabel.ifBlank { "Processing..." },
+                                    style = NeoTextStyles.RowTitle,
+                                    color = colors.textPrimary
+                                )
+                            }
+                            NeoSecondaryButton(
+                                text = "Cancel",
+                                leadingIcon = Icons.Default.Close,
+                                backgroundColor = colors.secondaryCard,
+                                onClick = { cancelActiveErase(showNotice = true) },
+                                modifier = Modifier.testTag("magic_eraser_cancel_processing_button")
                             )
                         }
                     }
@@ -455,16 +517,17 @@ fun MagicEraserScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     if (!isResultMode) {
-                        // Erase Mode Toggle: AI Erase vs Smart Color Patch
+                        // Erase Mode Toggle: AI Erase | Texture Match | Smart Patch
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             EraserFillMode.entries.forEach { mode ->
                                 NeoChip(
                                     label = mode.label,
                                     selected = eraseMode == mode,
                                     onClick = { eraseMode = mode },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .testTag("magic_eraser_mode_${mode.id}")

@@ -60,10 +60,15 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.glassfinderpro.aakif.ui.*
 import com.glassfinderpro.aakif.ui.theme.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -86,26 +91,50 @@ fun AiPhotoExtenderScreen(
     val colors = NeoTheme.colors
 
     val modelState by MiganModelManager.state.collectAsState()
+    val registryState by OfflineModelManager.registryState.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         OnDeviceAiModelManager.initStatusOnceAsync(context)
+        OfflineModelManager.initOnceAsync(context)
         MiganModelManager.warmupSessionInBackground(context)
     }
 
     var sourceUri by remember { mutableStateOf<Uri?>(null) }
     var sourceBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var resultBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var resultRouteBadge by remember { mutableStateOf("") }
     var isResultMode by remember { mutableStateOf(false) }
     var undoStack by remember { mutableStateOf<List<ExtenderHistorySnapshot>>(emptyList()) }
 
     var config by remember { mutableStateOf(ExtenderConfig()) }
     var isProcessing by remember { mutableStateOf(false) }
     var processingLabel by remember { mutableStateOf("") }
+    var activeExtendJob by remember { mutableStateOf<Job?>(null) }
+    var activeCancelFlag by remember { mutableStateOf<AtomicBoolean?>(null) }
     var showOutputOptionsDialog by remember { mutableStateOf(false) }
     var showCustomRatioDialog by remember { mutableStateOf(false) }
     var isComparingOriginal by remember { mutableStateOf(false) }
     var isEyedropperActive by remember { mutableStateOf(false) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+
+    val liveRouteSummary = remember(sourceBitmap, config, registryState) {
+        InpaintingEngine.inspectExtenderRoute(sourceBitmap, config, registryState)
+    }
+
+    fun cancelActiveExtension(showNotice: Boolean = true) {
+        activeCancelFlag?.set(true)
+        activeCancelFlag = null
+        activeExtendJob?.cancel()
+        activeExtendJob = null
+        OfflineModelManager.cancelDownload(context, OfflineModelId.LAMA_INT8)
+        OfflineModelManager.cancelDownload(context, OfflineModelId.LAMA_FP32)
+        OfflineModelManager.cancelDownload(context, OfflineModelId.MIGAN_512)
+        MiganModelManager.cancelDownload()
+        isProcessing = false
+        if (showNotice) {
+            showSnackbar("Extension cancelled")
+        }
+    }
 
     val sourceImageBitmap: ImageBitmap? = remember(sourceBitmap) {
         sourceBitmap?.takeIf { !it.isRecycled }?.asImageBitmap()
@@ -137,11 +166,12 @@ fun AiPhotoExtenderScreen(
     }
 
     fun loadPickedUri(uri: Uri) {
+        cancelActiveExtension(showNotice = false)
         scope.launch {
             isProcessing = true
             processingLabel = "LOADING PHOTO..."
-            // Load downsampled ~1500px photo for smooth interactive preview
-            val decoded = PhotoExtenderStorageHelper.decodeBitmapFromUri(context, uri, maxDimension = 1500)
+            // Load downsampled 1080px photo for smooth interactive preview
+            val decoded = PhotoExtenderStorageHelper.decodeBitmapFromUri(context, uri, maxDimension = 1080)
             isProcessing = false
             if (decoded != null) {
                 val oldSource = sourceBitmap
@@ -227,29 +257,17 @@ fun AiPhotoExtenderScreen(
         isEyedropperActive = false
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
 
-        scope.launch {
-            val needsMigan = MiganPhotoExtenderEngine.requiresMiganModel(src, config)
-            if (needsMigan && !MiganModelManager.isModelReadyCached()) {
-                val dlResult = MiganModelManager.ensureModelDownloaded(context)
-                if (dlResult.isFailure) {
-                    val err = dlResult.exceptionOrNull()?.message ?: "Model download failed."
-                    showSnackbar(err)
-                    return@launch
-                }
-            }
+        val flag = AtomicBoolean(false)
+        activeCancelFlag = flag
+        isProcessing = true
+        processingLabel = liveRouteSummary.routeBadge.uppercase()
 
-            isProcessing = true
-            processingLabel = when (config.fillMode) {
-                ExtenderFillMode.SAME_COLOR -> "MATCHING EDGE COLOR..."
-                ExtenderFillMode.BLUR_EDGE -> "BLURRING EDGES..."
-                ExtenderFillMode.AI_SCENE -> "EXTENDING WITH MI-GAN..."
-                ExtenderFillMode.AUTO -> if (needsMigan) "EXTENDING WITH MI-GAN..." else "AUTO-MATCHING BACKDROP..."
-            }
+        activeExtendJob = scope.launch {
             var fullResTemp: Bitmap? = null
             try {
-                // Decode full-size source only for final AI output when target maxLongSidePx > preview (1500px)
+                // Decode full-size source only for final AI output when target maxLongSidePx > preview (1080px)
                 val uriForFull = sourceUri
-                val inputForAi = if (uriForFull != null && config.maxLongSidePx > 1500) {
+                val inputForAi = if (uriForFull != null && config.maxLongSidePx > 1080) {
                     PhotoExtenderStorageHelper.decodeBitmapFromUri(
                         context = context,
                         uri = uriForFull,
@@ -259,14 +277,24 @@ fun AiPhotoExtenderScreen(
                     src
                 }
 
-                val extended = MiganPhotoExtenderEngine.extendPhoto(
+                val extResult = InpaintingEngine.extendPhotoWithRoute(
                     context = context,
                     sourceBitmap = inputForAi,
-                    config = config
+                    config = config,
+                    cancelFlag = flag,
+                    onStageUpdate = { stage ->
+                        if (!flag.get()) processingLabel = stage
+                    }
                 )
+                if (flag.get()) {
+                    if (!extResult.bitmap.isRecycled) extResult.bitmap.recycle()
+                    return@launch
+                }
+                val extended = extResult.bitmap
                 val previousResult = resultBitmap
                 undoStack = undoStack + ExtenderHistorySnapshot(sourceBitmap = src, config = config)
                 resultBitmap = extended
+                resultRouteBadge = extResult.routeBadge
                 isResultMode = true
                 isComparingOriginal = false
                 if (previousResult != null && previousResult !== src && previousResult !== extended &&
@@ -274,21 +302,37 @@ fun AiPhotoExtenderScreen(
                 ) {
                     previousResult.recycle()
                 }
+            } catch (_: CancellationException) {
+                // Cancelled cleanly by user
             } catch (e: Exception) {
-                showSnackbar("Extension failed: ${e.localizedMessage ?: "Unknown error"}")
+                if (!flag.get()) {
+                    showSnackbar("Extension failed: ${e.localizedMessage ?: "Unknown error"}")
+                }
             } finally {
                 if (fullResTemp != null && fullResTemp !== src && !fullResTemp!!.isRecycled) {
                     fullResTemp!!.recycle()
                 }
-                isProcessing = false
+                if (activeCancelFlag === flag) {
+                    isProcessing = false
+                    activeExtendJob = null
+                    activeCancelFlag = null
+                }
             }
         }
     }
 
+    val activeOfflineDlEntry = remember(registryState) {
+        listOf(OfflineModelId.LAMA_FP32, OfflineModelId.LAMA_INT8, OfflineModelId.MIGAN_512)
+            .firstNotNullOfOrNull { id ->
+                (registryState.statusOf(id) as? OfflineModelStatus.Downloading)?.let { id to it }
+            }
+    }
+
     BackHandler {
         when {
-            isProcessing -> { /* wait for active inference */ }
-            modelState is MiganModelState.Downloading -> MiganModelManager.cancelDownload()
+            isProcessing || modelState is MiganModelState.Downloading || activeOfflineDlEntry != null -> {
+                cancelActiveExtension(showNotice = true)
+            }
             isResultMode -> isResultMode = false
             else -> onBackClick()
         }
@@ -339,17 +383,25 @@ fun AiPhotoExtenderScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    val subtitleText = when (val st = modelState) {
-                        is MiganModelState.Ready -> "MI-GAN OFFLINE READY"
-                        is MiganModelState.Downloading -> "DOWNLOADING ${(st.progress * 100).roundToInt()}%"
-                        is MiganModelState.Error -> "MODEL DOWNLOAD NEEDED"
-                        MiganModelState.NotDownloaded -> "ON-DEVICE MI-GAN V2"
+                    val subtitleText = when {
+                        activeOfflineDlEntry != null -> {
+                            val pct = (activeOfflineDlEntry.second.progress * 100f).roundToInt().coerceIn(0, 100)
+                            "DOWNLOADING ${activeOfflineDlEntry.first.displayName.uppercase()} $pct%"
+                        }
+                        modelState is MiganModelState.Downloading -> {
+                            "DOWNLOADING ${((modelState as MiganModelState.Downloading).progress * 100).roundToInt()}%"
+                        }
+                        sourceBitmap != null -> liveRouteSummary.routeBadge.uppercase()
+                        OfflineModelManager.bestReadyInpaintModelCached() != null ->
+                            "OFFLINE ${OfflineModelManager.bestReadyInpaintModelCached()!!.displayName.uppercase()}"
+                        else -> "SMART OFFLINE ROUTER · 100% ON-DEVICE"
                     }
                     Text(
                         text = subtitleText,
-                        style = NeoTextStyles.MonoSmall.copy(fontSize = 9.sp, letterSpacing = 1.1.sp),
+                        style = NeoTextStyles.MonoSmall.copy(fontSize = 9.sp, letterSpacing = 0.8.sp),
                         color = colors.textSecondary,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
@@ -432,6 +484,18 @@ fun AiPhotoExtenderScreen(
                                     .align(Alignment.TopStart)
                                     .padding(10.dp)
                             )
+
+                            if (!isComparingOriginal && resultRouteBadge.isNotBlank()) {
+                                NeoStickerLabel(
+                                    text = resultRouteBadge.uppercase(),
+                                    rotationDegrees = 1.2f,
+                                    backgroundColor = colors.card,
+                                    textColor = colors.textPrimary,
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(10.dp)
+                                )
+                            }
 
                             // Bottom-right toggle compare button
                             NeoChip(
@@ -782,16 +846,37 @@ fun AiPhotoExtenderScreen(
 
                     Spacer(modifier = Modifier.height(6.dp))
 
-                    // 4. Fill Mode Pills: Auto, Same Color, Blur Edge, AI Scene
-                    Row(
+                    // 4. Fill Mode Pills: Auto, Same Color, Texture, Blur Edge, LaMa HD, MI-GAN
+                    LazyRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        ExtenderFillMode.entries.forEach { mode ->
+                        items(
+                            items = ExtenderFillMode.entries,
+                            key = { it.id },
+                            contentType = { "fill_mode_pill" }
+                        ) { mode ->
                             val selected = config.fillMode == mode
+                            val pillLabel = when (mode) {
+                                ExtenderFillMode.LAMA_HD -> {
+                                    if (registryState.isReady(OfflineModelId.LAMA_INT8) || registryState.isReady(OfflineModelId.LAMA_FP32)) {
+                                        "LAMA HD"
+                                    } else {
+                                        "LAMA HD · 62MB"
+                                    }
+                                }
+                                ExtenderFillMode.MI_GAN -> {
+                                    if (registryState.isReady(OfflineModelId.MIGAN_512) || MiganModelManager.isModelReadyCached()) {
+                                        "MI-GAN"
+                                    } else {
+                                        "MI-GAN · 27MB"
+                                    }
+                                }
+                                else -> mode.label.uppercase()
+                            }
                             CompactNeoPill(
-                                label = mode.label.uppercase(),
+                                label = pillLabel,
                                 selected = selected,
                                 onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -800,9 +885,7 @@ fun AiPhotoExtenderScreen(
                                     }
                                     config = config.copy(fillMode = mode)
                                 },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("extender_fill_mode_${mode.id}")
+                                modifier = Modifier.testTag("extender_fill_mode_${mode.id}")
                             )
                         }
                     }
@@ -846,7 +929,7 @@ fun AiPhotoExtenderScreen(
         // DOWNLOAD / INFERENCE PROGRESS OVERLAY
         // =====================================================================
         val activeDownload = modelState as? MiganModelState.Downloading
-        if (activeDownload != null || isProcessing) {
+        if (activeOfflineDlEntry != null || activeDownload != null || isProcessing) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -866,7 +949,42 @@ fun AiPhotoExtenderScreen(
                     backgroundColor = colors.card,
                     contentPadding = PaddingValues(20.dp)
                 ) {
-                    if (activeDownload != null) {
+                    if (activeOfflineDlEntry != null) {
+                        val (dlModel, dlStatus) = activeOfflineDlEntry
+                        val pct = (dlStatus.progress * 100f).roundToInt().coerceIn(0, 100)
+                        NeoStickerLabel(
+                            text = "ONE-TIME DOWNLOAD",
+                            rotationDegrees = -2f,
+                            backgroundColor = colors.accent,
+                            textColor = colors.onAccent
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "Downloading ${dlModel.displayName}",
+                            style = NeoTextStyles.CardTitle.copy(fontSize = 17.sp),
+                            color = colors.textPrimary
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "${OfflineModelManager.formatSizeMb(dlStatus.downloadedBytes)} / ${OfflineModelManager.formatSizeMb(dlStatus.totalBytes)} ($pct%)",
+                            style = NeoTextStyles.MonoSmall,
+                            color = colors.textSecondary
+                        )
+                        Spacer(modifier = Modifier.height(14.dp))
+                        NeoProgressSegments(
+                            totalSegments = 10,
+                            filledSegments = ((dlStatus.progress * 10f).roundToInt()).coerceIn(0, 10)
+                        )
+                        Spacer(modifier = Modifier.height(14.dp))
+                        NeoSecondaryButton(
+                            text = "Cancel",
+                            onClick = { cancelActiveExtension(showNotice = true) },
+                            backgroundColor = colors.secondaryCard,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("extender_cancel_processing_button")
+                        )
+                    } else if (activeDownload != null) {
                         val pct = (activeDownload.progress * 100f).roundToInt().coerceIn(0, 100)
                         NeoStickerLabel(
                             text = "ONE-TIME DOWNLOAD",
@@ -892,21 +1010,17 @@ fun AiPhotoExtenderScreen(
                             filledSegments = ((activeDownload.progress * 10f).roundToInt()).coerceIn(0, 10)
                         )
                         Spacer(modifier = Modifier.height(14.dp))
-                        Text(
-                            text = "Saved once in app storage. Works 100% offline afterwards.",
-                            style = NeoTextStyles.Subtitle,
-                            color = colors.textSecondary
-                        )
-                        Spacer(modifier = Modifier.height(14.dp))
                         NeoSecondaryButton(
                             text = "Cancel",
-                            onClick = { MiganModelManager.cancelDownload() },
+                            onClick = { cancelActiveExtension(showNotice = true) },
                             backgroundColor = colors.secondaryCard,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("extender_cancel_processing_button")
                         )
                     } else {
                         NeoStickerLabel(
-                            text = "OFFLINE ONNX RUNTIME",
+                            text = "ON-DEVICE ENGINE",
                             rotationDegrees = 2f,
                             backgroundColor = colors.accent,
                             textColor = colors.onAccent
@@ -926,6 +1040,15 @@ fun AiPhotoExtenderScreen(
                         )
                         Spacer(modifier = Modifier.height(14.dp))
                         NeoProgressSegments(totalSegments = 8, filledSegments = 6)
+                        Spacer(modifier = Modifier.height(14.dp))
+                        NeoSecondaryButton(
+                            text = "Cancel",
+                            onClick = { cancelActiveExtension(showNotice = true) },
+                            backgroundColor = colors.secondaryCard,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("extender_cancel_processing_button")
+                        )
                     }
                 }
             }
@@ -1240,6 +1363,7 @@ private fun CompactNeoPill(
 
     Box(
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .height(34.dp)
             .padding(end = 2.dp, bottom = 2.5.dp)
             .neoHardShadow(
@@ -1258,7 +1382,7 @@ private fun CompactNeoPill(
     ) {
         Text(
             text = label,
-            style = NeoTextStyles.MonoSmall.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Bold),
+            style = NeoTextStyles.MonoSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
             color = fg,
             maxLines = 1
         )

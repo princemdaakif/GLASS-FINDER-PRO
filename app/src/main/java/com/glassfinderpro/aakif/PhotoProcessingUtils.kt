@@ -15,15 +15,18 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
+import ai.onnxruntime.TensorInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
+import java.nio.FloatBuffer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.Random
 import java.util.zip.CRC32
 import kotlin.math.PI
 import kotlin.math.abs
@@ -612,6 +615,725 @@ object PhotoProcessingUtils {
                 }
             }
         }
+    }
+
+    enum class BorderSide { TOP, BOTTOM, LEFT, RIGHT }
+
+    enum class BorderSceneRoute {
+        STUDIO_GRADIENT,
+        TEXTURE_PATCHMATCH,
+        AI_INPAINT
+    }
+
+    data class SideEdgeAnalysis(
+        val side: BorderSide,
+        val localGradEnergy: Float,
+        val p90Grad: Float,
+        val rowUniformity: Float,
+        val stripStdDev: Float,
+        val colProfile: IntArray, // Gaussian-smoothed RGB profile along the strip length
+        val medianColor: Int,
+        val recommendedRoute: BorderSceneRoute
+    )
+
+    data class EdgeSidesReport(
+        val top: SideEdgeAnalysis,
+        val bottom: SideEdgeAnalysis,
+        val left: SideEdgeAnalysis,
+        val right: SideEdgeAnalysis
+    ) {
+        fun forSide(side: BorderSide): SideEdgeAnalysis = when (side) {
+            BorderSide.TOP -> top
+            BorderSide.BOTTOM -> bottom
+            BorderSide.LEFT -> left
+            BorderSide.RIGHT -> right
+        }
+
+        fun worstRoute(): BorderSceneRoute {
+            val all = listOf(top.recommendedRoute, bottom.recommendedRoute, left.recommendedRoute, right.recommendedRoute)
+            return when {
+                BorderSceneRoute.AI_INPAINT in all -> BorderSceneRoute.AI_INPAINT
+                BorderSceneRoute.TEXTURE_PATCHMATCH in all -> BorderSceneRoute.TEXTURE_PATCHMATCH
+                else -> BorderSceneRoute.STUDIO_GRADIENT
+            }
+        }
+    }
+
+    /**
+     * Per-side independent border analyzer (16–24px strip, foreground-mask aware).
+     * Uses 1px adjacent local gradient energy (`|L(x+1,y)-L(x,y)|`) instead of global stdDev
+     * so smooth studio backdrops & dark-corner vignettes are routed to `STUDIO_GRADIENT`
+     * instead of hallucinating blobs in MI-GAN.
+     */
+    fun analyzeAllSides(
+        bitmap: Bitmap,
+        stripDepthPx: Int = 20,
+        foregroundMask: FloatArray? = null
+    ): EdgeSidesReport {
+        val w = bitmap.width
+        val h = bitmap.height
+        val px = IntArray(max(1, w * h))
+        if (w > 0 && h > 0) {
+            bitmap.getPixels(px, 0, w, 0, 0, w, h)
+        }
+        return EdgeSidesReport(
+            top = analyzeSideBorder(px, w, h, BorderSide.TOP, stripDepthPx, foregroundMask),
+            bottom = analyzeSideBorder(px, w, h, BorderSide.BOTTOM, stripDepthPx, foregroundMask),
+            left = analyzeSideBorder(px, w, h, BorderSide.LEFT, stripDepthPx, foregroundMask),
+            right = analyzeSideBorder(px, w, h, BorderSide.RIGHT, stripDepthPx, foregroundMask)
+        )
+    }
+
+    fun analyzeSideBorder(
+        pixels: IntArray,
+        w: Int,
+        h: Int,
+        side: BorderSide,
+        stripDepthPx: Int = 20,
+        foregroundMask: FloatArray? = null
+    ): SideEdgeAnalysis {
+        if (w <= 2 || h <= 2 || pixels.size < w * h) {
+            val g = 0xFF808080.toInt()
+            return SideEdgeAnalysis(
+                side = side,
+                localGradEnergy = 0f,
+                p90Grad = 0f,
+                rowUniformity = 1f,
+                stripStdDev = 0f,
+                colProfile = IntArray(1) { g },
+                medianColor = g,
+                recommendedRoute = BorderSceneRoute.STUDIO_GRADIENT
+            )
+        }
+
+        val isHoriz = (side == BorderSide.TOP || side == BorderSide.BOTTOM)
+        val span = if (isHoriz) w else h
+        val depth = stripDepthPx.coerceIn(6, max(6, (if (isHoriz) h else w) / 5))
+        val colProfileRaw = IntArray(span)
+        val stripColors = ArrayList<Int>(span * 2)
+        val gradList = ArrayList<Float>(span * depth)
+
+        fun luminance(rgb: Int): Float {
+            val r = (rgb ushr 16) and 0xFF
+            val g = (rgb ushr 8) and 0xFF
+            val b = rgb and 0xFF
+            return 0.299f * r + 0.587f * g + 0.114f * b
+        }
+
+        fun getPxAt(along: Int, d: Int): Pair<Int, Boolean> {
+            val x: Int
+            val y: Int
+            when (side) {
+                BorderSide.TOP -> {
+                    x = along; y = d
+                }
+                BorderSide.BOTTOM -> {
+                    x = along; y = h - 1 - d
+                }
+                BorderSide.LEFT -> {
+                    x = d; y = along
+                }
+                BorderSide.RIGHT -> {
+                    x = w - 1 - d; y = along
+                }
+            }
+            val idx = y * w + x
+            val fg = foregroundMask != null && idx < foregroundMask.size && foregroundMask[idx] > 0.55f
+            return pixels[idx] to fg
+        }
+
+        val rBins = IntArray(depth)
+        val gBins = IntArray(depth)
+        val bBins = IntArray(depth)
+
+        for (i in 0 until span) {
+            var count = 0
+            for (d in 0 until depth) {
+                val (c, isFg) = getPxAt(i, d)
+                if (isFg && count > 0) continue
+                rBins[count] = (c ushr 16) and 0xFF
+                gBins[count] = (c ushr 8) and 0xFF
+                bBins[count] = c and 0xFF
+                count++
+                if (i % 4 == 0 && d % 2 == 0) stripColors.add(c)
+            }
+            if (count == 0) {
+                colProfileRaw[i] = getPxAt(i, 0).first
+            } else {
+                rBins.sort(0, count)
+                gBins.sort(0, count)
+                bBins.sort(0, count)
+                val mid = count / 2
+                colProfileRaw[i] = (0xFF shl 24) or (rBins[mid] shl 16) or (gBins[mid] shl 8) or bBins[mid]
+            }
+        }
+
+        // Compute 1px adjacent gradient magnitudes across the strip (skipping fg pixels if provided)
+        val rowDiffs = ArrayList<Float>(depth)
+        for (d in 0 until depth) {
+            var rowGradSum = 0f
+            var rowGradCnt = 0
+            var prevL = luminance(getPxAt(0, d).first)
+            for (i in 1 until span) {
+                val (c, isFg) = getPxAt(i, d)
+                val curL = luminance(c)
+                if (!isFg) {
+                    val gAlong = abs(curL - prevL)
+                    val gPerp = if (d + 1 < depth) abs(curL - luminance(getPxAt(i, d + 1).first)) else 0f
+                    val mag = max(gAlong, gPerp * 0.85f)
+                    gradList.add(mag)
+                    rowGradSum += mag
+                    rowGradCnt++
+                }
+                prevL = curL
+            }
+            if (rowGradCnt > 0) {
+                rowDiffs.add(rowGradSum / rowGradCnt)
+            }
+        }
+
+        val localGradEnergy: Float
+        val p90Grad: Float
+        if (gradList.isEmpty()) {
+            localGradEnergy = 0f
+            p90Grad = 0f
+        } else {
+            var sum = 0.0
+            for (v in gradList) sum += v
+            localGradEnergy = (sum / gradList.size).toFloat()
+            gradList.sort()
+            p90Grad = gradList[((gradList.size - 1) * 0.90f).roundToInt().coerceIn(0, gradList.lastIndex)]
+        }
+
+        val rowUniformity = if (rowDiffs.size >= 2) {
+            val meanR = rowDiffs.average().toFloat()
+            var maxDev = 0f
+            for (rd in rowDiffs) maxDev = max(maxDev, abs(rd - meanR))
+            (1f - (maxDev / 25f)).coerceIn(0f, 1f)
+        } else {
+            1f
+        }
+
+        // Gaussian-smooth the per-column RGB profile (sigma ~2.5px, radius 5px) so grain never streaks
+        val smoothedProfile = gaussianSmoothRgbProfile(colProfileRaw, radius = 5)
+        val (medColor, stripStdDev) = computeTrimmedMedianAndStdDev(
+            stripColors.ifEmpty { listOf(colProfileRaw[span / 2]) }
+        )
+
+        val route = when {
+            localGradEnergy < 4.5f && p90Grad < 12f -> BorderSceneRoute.STUDIO_GRADIENT
+            localGradEnergy < 10.0f && p90Grad < 25f -> BorderSceneRoute.TEXTURE_PATCHMATCH
+            else -> BorderSceneRoute.AI_INPAINT
+        }
+
+        return SideEdgeAnalysis(
+            side = side,
+            localGradEnergy = localGradEnergy,
+            p90Grad = p90Grad,
+            rowUniformity = rowUniformity,
+            stripStdDev = stripStdDev.toFloat(),
+            colProfile = smoothedProfile,
+            medianColor = medColor,
+            recommendedRoute = route
+        )
+    }
+
+    private fun gaussianSmoothRgbProfile(profile: IntArray, radius: Int): IntArray {
+        val n = profile.size
+        if (n <= 2 || radius <= 0) return profile.copyOf()
+        val out = IntArray(n)
+        val weights = FloatArray(radius * 2 + 1)
+        val sigma = max(1f, radius * 0.55f)
+        var wTotal = 0f
+        for (k in -radius..radius) {
+            val w = kotlin.math.exp(-(k * k) / (2f * sigma * sigma))
+            weights[k + radius] = w
+            wTotal += w
+        }
+        for (i in 0 until n) {
+            var r = 0f
+            var g = 0f
+            var b = 0f
+            for (k in -radius..radius) {
+                val p = profile[(i + k).coerceIn(0, n - 1)]
+                val wt = weights[k + radius]
+                r += ((p ushr 16) and 0xFF) * wt
+                g += ((p ushr 8) and 0xFF) * wt
+                b += (p and 0xFF) * wt
+            }
+            val ir = (r / wTotal).roundToInt().coerceIn(0, 255)
+            val ig = (g / wTotal).roundToInt().coerceIn(0, 255)
+            val ib = (b / wTotal).roundToInt().coerceIn(0, 255)
+            out[i] = (0xFF shl 24) or (ir shl 16) or (ig shl 8) or ib
+        }
+        return out
+    }
+
+    /**
+     * Gaussian-smoothed per-column studio vignette & gradient continuation renderer
+     * with ±0.5 subtle spatial dithering (eliminates 8-bit color banding) and 14–22px
+     * cosine seam feathering. Preserves all interior original photo pixels 100% crisp.
+     */
+    fun renderStudioGradientCanvas(
+        sourceBitmap: Bitmap,
+        outW: Int,
+        outH: Int,
+        photoRect: RectF,
+        report: EdgeSidesReport? = null,
+        overrideColor: Int? = null
+    ): Bitmap {
+        val scaledSrc = scaleBitmapExact(
+            sourceBitmap,
+            max(1, photoRect.width().roundToInt()),
+            max(1, photoRect.height().roundToInt())
+        )
+        val srcW = scaledSrc.width
+        val srcH = scaledSrc.height
+        val srcPixels = IntArray(srcW * srcH)
+        scaledSrc.getPixels(srcPixels, 0, srcW, 0, 0, srcW, srcH)
+
+        val effectiveReport = if (overrideColor == null) {
+            report ?: analyzeAllSides(scaledSrc, stripDepthPx = 20)
+        } else {
+            null
+        }
+        if (scaledSrc !== sourceBitmap && !scaledSrc.isRecycled) {
+            scaledSrc.recycle()
+        }
+
+        val left = photoRect.left.roundToInt()
+        val top = photoRect.top.roundToInt()
+        val right = left + srcW
+        val bottom = top + srcH
+        val seamFeatherPx = 18
+
+        val outPixels = IntArray(outW * outH)
+        val solidColor = (overrideColor ?: 0) or (0xFF shl 24)
+
+        fun sampleProfile(profile: IntArray, frac: Float): Int {
+            if (profile.isEmpty()) return 0xFF808080.toInt()
+            if (profile.size == 1) return profile[0]
+            val f = frac.coerceIn(0f, 1f) * (profile.size - 1)
+            val i0 = f.toInt().coerceIn(0, profile.lastIndex)
+            val i1 = min(i0 + 1, profile.lastIndex)
+            return lerpRgb(profile[i0], profile[i1], f - i0)
+        }
+
+        fun studioPixel(sxRaw: Int, syRaw: Int, canvasX: Int, canvasY: Int): Int {
+            if (overrideColor != null) return solidColor
+            val rep = effectiveReport!!
+            val tx = (sxRaw.toFloat() / max(1, srcW - 1).toFloat()).coerceIn(0f, 1f)
+            val ty = (syRaw.toFloat() / max(1, srcH - 1).toFloat()).coerceIn(0f, 1f)
+
+            val dxOut = when {
+                sxRaw < 0 -> -sxRaw
+                sxRaw >= srcW -> sxRaw - srcW + 1
+                else -> 0
+            }
+            val dyOut = when {
+                syRaw < 0 -> -syRaw
+                syRaw >= srcH -> syRaw - srcH + 1
+                else -> 0
+            }
+
+            val baseColor = when {
+                dxOut > 0 && dyOut > 0 -> {
+                    val hColor = if (syRaw < 0) sampleProfile(rep.top.colProfile, tx) else sampleProfile(rep.bottom.colProfile, tx)
+                    val vColor = if (sxRaw < 0) sampleProfile(rep.left.colProfile, ty) else sampleProfile(rep.right.colProfile, ty)
+                    val blendW = dyOut.toFloat() / (dxOut + dyOut).toFloat().coerceAtLeast(1f)
+                    lerpRgb(vColor, hColor, blendW)
+                }
+                syRaw < 0 -> sampleProfile(rep.top.colProfile, tx)
+                syRaw >= srcH -> sampleProfile(rep.bottom.colProfile, tx)
+                sxRaw < 0 -> sampleProfile(rep.left.colProfile, ty)
+                else -> sampleProfile(rep.right.colProfile, ty)
+            }
+
+            // Very subtle outward falloff toward side median + ±0.5 ordered dither prevents gradient banding
+            val dist = max(dxOut, dyOut)
+            val targetMed = when {
+                syRaw < 0 -> rep.top.medianColor
+                syRaw >= srcH -> rep.bottom.medianColor
+                sxRaw < 0 -> rep.left.medianColor
+                else -> rep.right.medianColor
+            }
+            val mixMed = lerpRgb(baseColor, targetMed, (dist / 240f).coerceIn(0f, 0.28f))
+            val bayer = (((canvasX and 1) shl 1) or (canvasY and 1)) - 1 // -1..2
+            val dither = if (bayer >= 1) 1 else if (bayer == 0) 0 else -1
+            val r = (((mixMed ushr 16) and 0xFF) + dither).coerceIn(0, 255)
+            val g = (((mixMed ushr 8) and 0xFF) + dither).coerceIn(0, 255)
+            val b = ((mixMed and 0xFF) + dither).coerceIn(0, 255)
+            return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
+
+        for (y in 0 until outH) {
+            val syRaw = y - top
+            val sy = syRaw.coerceIn(0, srcH - 1)
+            val rowBase = y * outW
+
+            for (x in 0 until outW) {
+                val sxRaw = x - left
+                val sx = sxRaw.coerceIn(0, srcW - 1)
+                val inside = sxRaw in 0 until srcW && syRaw in 0 until srcH
+                if (inside) {
+                    val orig = srcPixels[sy * srcW + sx]
+                    if (overrideColor != null) {
+                        outPixels[rowBase + x] = orig
+                    } else {
+                        val dL = if (left > 0) sxRaw else Int.MAX_VALUE
+                        val dR = if (right < outW) (srcW - 1 - sxRaw) else Int.MAX_VALUE
+                        val dT = if (top > 0) syRaw else Int.MAX_VALUE
+                        val dB = if (bottom < outH) (srcH - 1 - syRaw) else Int.MAX_VALUE
+                        val minD = min(min(dL, dR), min(dT, dB))
+                        if (minD < seamFeatherPx) {
+                            val ext = studioPixel(sxRaw, syRaw, x, y)
+                            val w = cosineFeather((minD + 1f) / seamFeatherPx.toFloat())
+                            outPixels[rowBase + x] = lerpRgb(ext, orig, w)
+                        } else {
+                            outPixels[rowBase + x] = orig
+                        }
+                    }
+                } else {
+                    outPixels[rowBase + x] = studioPixel(sxRaw, syRaw, x, y)
+                }
+            }
+        }
+
+        return Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888).apply {
+            setPixels(outPixels, 0, outW, 0, 0, outW, outH)
+        }
+    }
+
+    /**
+     * Multi-scale pure-Kotlin PatchMatch texture synthesis / inpainting (`5x5` patches).
+     * Operates strictly on unmasked source regions (`isHole[i] == false`), ideal for stone, grass,
+     * fabric, foliage, sky, and wooden tables without blurry smearing or ONNX hallucinations.
+     */
+    fun runPatchMatchInpaint(
+        pixels: IntArray,
+        isHole: BooleanArray,
+        w: Int,
+        h: Int,
+        iterations: Int = 4
+    ): IntArray {
+        val count = w * h
+        if (count == 0 || isHole.none { it }) return pixels.copyOf()
+
+        // Scale down to <= 320px for fast multi-scale PatchMatch NNF, then refine/reconstruct at working resolution
+        val maxDim = max(w, h)
+        val scale = if (maxDim > 320) 320f / maxDim.toFloat() else 1f
+        val sw = max(24, (w * scale).roundToInt())
+        val sh = max(24, (h * scale).roundToInt())
+
+        val sPixels = IntArray(sw * sh)
+        val sHole = BooleanArray(sw * sh)
+        for (y in 0 until sh) {
+            val oy = ((y.toFloat() / sh) * h).toInt().coerceIn(0, h - 1)
+            for (x in 0 until sw) {
+                val ox = ((x.toFloat() / sw) * w).toInt().coerceIn(0, w - 1)
+                sPixels[y * sw + x] = pixels[oy * w + ox]
+                sHole[y * sw + x] = isHole[oy * w + ox]
+            }
+        }
+
+        val validCoords = ArrayList<Int>(sw * sh)
+        for (i in 0 until sw * sh) {
+            if (!sHole[i]) validCoords.add(i)
+        }
+        if (validCoords.isEmpty()) return pixels.copyOf()
+
+        val rng = Random(42L)
+        val nnfX = IntArray(sw * sh)
+        val nnfY = IntArray(sw * sh)
+        val patchRadius = 2 // 5x5 patch
+
+        // Initialize hole pixels with nearest valid coordinates / random valid samples
+        val work = sPixels.copyOf()
+        for (y in 0 until sh) {
+            for (x in 0 until sw) {
+                val idx = y * sw + x
+                if (!sHole[idx]) {
+                    nnfX[idx] = x
+                    nnfY[idx] = y
+                } else {
+                    val sampleIdx = validCoords[rng.nextInt(validCoords.size)]
+                    nnfX[idx] = sampleIdx % sw
+                    nnfY[idx] = sampleIdx / sw
+                    work[idx] = sPixels[sampleIdx]
+                }
+            }
+        }
+
+        fun patchCost(ax: Int, ay: Int, bx: Int, by: Int): Long {
+            var cost = 0L
+            for (dy in -patchRadius..patchRadius) {
+                val ayC = (ay + dy).coerceIn(0, sh - 1)
+                val byC = (by + dy).coerceIn(0, sh - 1)
+                if (sHole[byC * sw + bx]) return 999_999_999L
+                for (dx in -patchRadius..patchRadius) {
+                    val axC = (ax + dx).coerceIn(0, sw - 1)
+                    val bxC = (bx + dx).coerceIn(0, sw - 1)
+                    val bIdx = byC * sw + bxC
+                    if (sHole[bIdx]) {
+                        cost += 25_000L
+                    } else {
+                        val pa = work[ayC * sw + axC]
+                        val pb = sPixels[bIdx]
+                        val dr = ((pa ushr 16) and 0xFF) - ((pb ushr 16) and 0xFF)
+                        val dg = ((pa ushr 8) and 0xFF) - ((pb ushr 8) and 0xFF)
+                        val db = (pa and 0xFF) - (pb and 0xFF)
+                        cost += (dr * dr + dg * dg + db * db).toLong()
+                    }
+                }
+            }
+            return cost
+        }
+
+        val maxRadius = max(sw, sh) / 2
+        for (iter in 0 until iterations) {
+            val forward = (iter % 2 == 0)
+            val yRange = if (forward) 0 until sh else (sh - 1) downTo 0
+            val xRange = if (forward) 0 until sw else (sw - 1) downTo 0
+            val step = if (forward) -1 else 1
+
+            for (y in yRange) {
+                for (x in xRange) {
+                    val idx = y * sw + x
+                    if (!sHole[idx]) continue
+
+                    var bestX = nnfX[idx]
+                    var bestY = nnfY[idx]
+                    var bestCost = patchCost(x, y, bestX, bestY)
+
+                    // Spatial propagation
+                    val nx = x + step
+                    if (nx in 0 until sw) {
+                        val candX = (nnfX[y * sw + nx] - step).coerceIn(0, sw - 1)
+                        val candY = nnfY[y * sw + nx]
+                        if (!sHole[candY * sw + candX]) {
+                            val c = patchCost(x, y, candX, candY)
+                            if (c < bestCost) {
+                                bestCost = c; bestX = candX; bestY = candY
+                            }
+                        }
+                    }
+                    val ny = y + step
+                    if (ny in 0 until sh) {
+                        val candX = nnfX[ny * sw + x]
+                        val candY = (nnfY[ny * sw + x] - step).coerceIn(0, sh - 1)
+                        if (!sHole[candY * sw + candX]) {
+                            val c = patchCost(x, y, candX, candY)
+                            if (c < bestCost) {
+                                bestCost = c; bestX = candX; bestY = candY
+                            }
+                        }
+                    }
+
+                    // Decreasing-radius random search
+                    var r = maxRadius
+                    while (r >= 2) {
+                        val rx = (bestX + rng.nextInt(r * 2 + 1) - r).coerceIn(0, sw - 1)
+                        val ry = (bestY + rng.nextInt(r * 2 + 1) - r).coerceIn(0, sh - 1)
+                        if (!sHole[ry * sw + rx]) {
+                            val c = patchCost(x, y, rx, ry)
+                            if (c < bestCost) {
+                                bestCost = c; bestX = rx; bestY = ry
+                            }
+                        }
+                        r /= 2
+                    }
+
+                    nnfX[idx] = bestX
+                    nnfY[idx] = bestY
+                    work[idx] = sPixels[bestY * sw + bestX]
+                }
+            }
+        }
+
+        // Bilinearly lift synthesized hole regions back to full resolution with crisp preservation of keep pixels
+        val out = pixels.copyOf()
+        for (y in 0 until h) {
+            val fy = ((y.toFloat() / h) * (sh - 1)).coerceIn(0f, (sh - 1).toFloat())
+            val y0 = fy.toInt()
+            val y1 = min(y0 + 1, sh - 1)
+            val wy = fy - y0
+            val row = y * w
+            for (x in 0 until w) {
+                val idx = row + x
+                if (!isHole[idx]) continue
+                val fx = ((x.toFloat() / w) * (sw - 1)).coerceIn(0f, (sw - 1).toFloat())
+                val x0 = fx.toInt()
+                val x1 = min(x0 + 1, sw - 1)
+                val wx = fx - x0
+                val top = lerpRgb(work[y0 * sw + x0], work[y0 * sw + x1], wx)
+                val bot = lerpRgb(work[y1 * sw + x0], work[y1 * sw + x1], wx)
+                out[idx] = lerpRgb(top, bot, wy)
+            }
+        }
+        return out
+    }
+
+    /**
+     * Executes LaMa 512x512 ONNX inpainting (both `lama_512_int8.onnx` 4-channel concatenated
+     * `[1, 4, 512, 512]` and `lama_fp32.onnx` separate `image` `[1,3,512,512]` + `mask` `[1,1,512,512]`
+     * inspected dynamically from [InspectedOrtSession]).
+     *
+     * Mask contract: `maskFill1Keep0[i] == 1f` means fill/extend/erase; `0f` means keep original.
+     */
+    fun runLamaInpainting(
+        inspected: InspectedOrtSession,
+        rgbPixels: IntArray,
+        maskFill1Keep0: FloatArray,
+        w: Int = 512,
+        h: Int = 512
+    ): IntArray {
+        val planeSize = w * h
+        require(rgbPixels.size == planeSize && maskFill1Keep0.size == planeSize)
+
+        val session = inspected.session
+        val env = inspected.env
+        val inputNames = session.inputNames.toList()
+        val inputs = mutableMapOf<String, OnnxTensor>()
+
+        try {
+            if (inputNames.size == 1) {
+                // Single 4-channel tensor [1, 4, H, W]: ch 0..2 zeroed-in-hole RGB [0..1], ch 3 binary mask (1=fill)
+                val inName = inputNames[0]
+                val data = FloatArray(4 * planeSize)
+                val gOff = planeSize
+                val bOff = 2 * planeSize
+                val mOff = 3 * planeSize
+                for (i in 0 until planeSize) {
+                    val m = if (maskFill1Keep0[i] > 0.5f) 1f else 0f
+                    val keep = 1f - m
+                    val px = rgbPixels[i]
+                    data[i] = (((px ushr 16) and 0xFF) / 255f) * keep
+                    data[gOff + i] = (((px ushr 8) and 0xFF) / 255f) * keep
+                    data[bOff + i] = ((px and 0xFF) / 255f) * keep
+                    data[mOff + i] = m
+                }
+                val shape = longArrayOf(1L, 4L, h.toLong(), w.toLong())
+                inputs[inName] = OnnxTensor.createTensor(env, FloatBuffer.wrap(data), shape)
+            } else {
+                // Dual input (`image` [1,3,H,W] + `mask` [1,1,H,W])
+                val imageName = inputNames.firstOrNull {
+                    it.contains("img", ignoreCase = true) || it.contains("image", ignoreCase = true)
+                } ?: inputNames[0]
+                val maskName = inputNames.firstOrNull {
+                    it.contains("mask", ignoreCase = true)
+                } ?: inputNames[1]
+
+                val imgData = FloatArray(3 * planeSize)
+                val mskData = FloatArray(planeSize)
+                val gOff = planeSize
+                val bOff = 2 * planeSize
+                for (i in 0 until planeSize) {
+                    val m = if (maskFill1Keep0[i] > 0.5f) 1f else 0f
+                    val px = rgbPixels[i]
+                    imgData[i] = ((px ushr 16) and 0xFF) / 255f
+                    imgData[gOff + i] = ((px ushr 8) and 0xFF) / 255f
+                    imgData[bOff + i] = (px and 0xFF) / 255f
+                    mskData[i] = m
+                }
+                inputs[imageName] = OnnxTensor.createTensor(
+                    env, FloatBuffer.wrap(imgData), longArrayOf(1L, 3L, h.toLong(), w.toLong())
+                )
+                inputs[maskName] = OnnxTensor.createTensor(
+                    env, FloatBuffer.wrap(mskData), longArrayOf(1L, 1L, h.toLong(), w.toLong())
+                )
+            }
+
+            session.run(inputs).use { results ->
+                val outTensor = results[0] as OnnxTensor
+                val fb = outTensor.floatBuffer
+                val flat = FloatArray(3 * planeSize)
+                if (fb != null && fb.remaining() >= 3 * planeSize) {
+                    fb.get(flat, 0, 3 * planeSize)
+                } else {
+                    @Suppress("UNCHECKED_CAST")
+                    val nested = outTensor.value as Array<Array<Array<FloatArray>>>
+                    var idx = 0
+                    for (c in 0 until 3) {
+                        for (y in 0 until h) {
+                            System.arraycopy(nested[0][c][y], 0, flat, idx, w)
+                            idx += w
+                        }
+                    }
+                }
+
+                // Detect [0..1] vs [0..255] dynamic output range
+                var maxSample = 0f
+                val step = max(1, flat.size / 128)
+                var k = 0
+                while (k < flat.size) {
+                    if (flat[k] > maxSample) maxSample = flat[k]
+                    k += step
+                }
+                val mult = if (maxSample > 2.0f) 1f else 255f
+
+                val outPixels = IntArray(planeSize)
+                val gOff = planeSize
+                val bOff = 2 * planeSize
+                for (i in 0 until planeSize) {
+                    val r = (flat[i] * mult).roundToInt().coerceIn(0, 255)
+                    val g = (flat[gOff + i] * mult).roundToInt().coerceIn(0, 255)
+                    val b = (flat[bOff + i] * mult).roundToInt().coerceIn(0, 255)
+                    outPixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                }
+                return outPixels
+            }
+        } finally {
+            inputs.values.forEach { tensor ->
+                try {
+                    tensor.close()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
+    /**
+     * Post-AI Anti-Hallucination & Vignette Guard:
+     * When AI extends an image that has a smooth border strip, detects sudden unnatural
+     * floating high-contrast artifacts far from the photo edge and blends those regions cleanly
+     * back to the smooth studio gradient baseline.
+     */
+    fun applyPostAiVignetteGuard(
+        aiPixels: IntArray,
+        gradientBaselinePixels: IntArray,
+        visRect: Rect,
+        outW: Int,
+        outH: Int,
+        sideReport: EdgeSidesReport
+    ): IntArray {
+        val out = aiPixels.copyOf()
+        for (y in 0 until outH) {
+            val row = y * outW
+            for (x in 0 until outW) {
+                if (x in visRect.left until visRect.right && y in visRect.top until visRect.bottom) continue
+                val idx = row + x
+                val side = when {
+                    y < visRect.top -> BorderSide.TOP
+                    y >= visRect.bottom -> BorderSide.BOTTOM
+                    x < visRect.left -> BorderSide.LEFT
+                    else -> BorderSide.RIGHT
+                }
+                val info = sideReport.forSide(side)
+                if (info.stripStdDev < 22f) {
+                    val aiP = out[idx]
+                    val baseP = gradientBaselinePixels[idx]
+                    val dr = abs(((aiP ushr 16) and 0xFF) - ((baseP ushr 16) and 0xFF))
+                    val dg = abs(((aiP ushr 8) and 0xFF) - ((baseP ushr 8) and 0xFF))
+                    val db = abs((aiP and 0xFF) - (baseP and 0xFF))
+                    val diff = (dr + dg + db) / 3f
+                    if (diff > 24f) {
+                        val t = ((diff - 24f) / 32f).coerceIn(0f, 1f)
+                        out[idx] = lerpRgb(aiP, baseP, t)
+                    }
+                }
+            }
+        }
+        return out
     }
 
     /**

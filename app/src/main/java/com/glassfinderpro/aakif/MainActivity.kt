@@ -863,68 +863,84 @@ class MainActivity : ComponentActivity() {
                                             openedToolFromHub = false
                                         }
                                     }
-                                    when (currentTool) {
-                                        AppToolId.PHOTO_STUDIO_HUB -> {
-                                            PhotoStudioHubScreen(
-                                                onOpenTool = { target ->
-                                                    openedToolFromHub = true
-                                                    activeToolArg = target.launchArg
-                                                    activeTool = target.toolId
-                                                },
-                                                onBackClick = {
-                                                    activeTool = null
-                                                    activeToolArg = null
-                                                    openedToolFromHub = false
-                                                }
-                                            )
-                                        }
-                                        AppToolId.PASSPORT_PHOTO_STUDIO -> {
-                                            PassportPhotoStudioScreen(
-                                                initialMode = PassportStudioLaunchMode.fromArg(activeToolArg),
-                                                showSnackbar = { msg ->
-                                                    scope.launch { snackbarHostState.showSnackbar(msg) }
-                                                },
-                                                onBackClick = closeToolOrReturnToHub
-                                            )
-                                        }
-                                        AppToolId.AI_PHOTO_EXTENDER -> {
-                                            AiPhotoExtenderScreen(
-                                                showSnackbar = { msg ->
-                                                    scope.launch { snackbarHostState.showSnackbar(msg) }
-                                                },
-                                                onBackClick = closeToolOrReturnToHub
-                                            )
-                                        }
-                                        AppToolId.MAGIC_ERASER -> {
-                                            MagicEraserScreen(
-                                                showSnackbar = { msg ->
-                                                    scope.launch { snackbarHostState.showSnackbar(msg) }
-                                                },
-                                                onBackClick = closeToolOrReturnToHub
-                                            )
-                                        }
-                                        AppToolId.BLUR_BACKGROUND -> {
-                                            val isColorChanger = activeToolArg.equals("color", ignoreCase = true)
-                                            BlurBackgroundScreen(
-                                                showSnackbar = { msg ->
-                                                    scope.launch { snackbarHostState.showSnackbar(msg) }
-                                                },
-                                                onBackClick = closeToolOrReturnToHub,
-                                                initialBackgroundMode = if (isColorChanger) {
-                                                    BlurBackgroundMode.COLOUR
-                                                } else {
-                                                    BlurBackgroundMode.BLUR_PHOTO
-                                                },
-                                                initialFocusBackgroundTab = isColorChanger
-                                            )
-                                        }
-                                        AppToolId.IMAGE_UPSCALER -> {
-                                            ImageUpscalerScreen(
-                                                showSnackbar = { msg ->
-                                                    scope.launch { snackbarHostState.showSnackbar(msg) }
-                                                },
-                                                onBackClick = closeToolOrReturnToHub
-                                            )
+                                    AnimatedContent(
+                                        targetState = currentTool,
+                                        transitionSpec = {
+                                            if (reduceAnimations) {
+                                                EnterTransition.None togetherWith ExitTransition.None
+                                            } else {
+                                                (fadeIn(tween(180)) + slideInHorizontally(tween(180)) { it / 18 }) togetherWith
+                                                    fadeOut(tween(130))
+                                            }
+                                        },
+                                        label = "photo_studio_tool_transition"
+                                    ) { tool ->
+                                        when (tool) {
+                                            AppToolId.PHOTO_STUDIO_HUB -> {
+                                                PhotoStudioHubScreen(
+                                                    onOpenTool = { target ->
+                                                        openedToolFromHub = true
+                                                        activeToolArg = target.launchArg
+                                                        activeTool = target.toolId
+                                                    },
+                                                    onBackClick = {
+                                                        activeTool = null
+                                                        activeToolArg = null
+                                                        openedToolFromHub = false
+                                                    },
+                                                    showSnackbar = { msg ->
+                                                        scope.launch { snackbarHostState.showSnackbar(msg) }
+                                                    }
+                                                )
+                                            }
+                                            AppToolId.PASSPORT_PHOTO_STUDIO -> {
+                                                PassportPhotoStudioScreen(
+                                                    initialMode = PassportStudioLaunchMode.fromArg(activeToolArg),
+                                                    showSnackbar = { msg ->
+                                                        scope.launch { snackbarHostState.showSnackbar(msg) }
+                                                    },
+                                                    onBackClick = closeToolOrReturnToHub
+                                                )
+                                            }
+                                            AppToolId.AI_PHOTO_EXTENDER -> {
+                                                AiPhotoExtenderScreen(
+                                                    showSnackbar = { msg ->
+                                                        scope.launch { snackbarHostState.showSnackbar(msg) }
+                                                    },
+                                                    onBackClick = closeToolOrReturnToHub
+                                                )
+                                            }
+                                            AppToolId.MAGIC_ERASER -> {
+                                                MagicEraserScreen(
+                                                    showSnackbar = { msg ->
+                                                        scope.launch { snackbarHostState.showSnackbar(msg) }
+                                                    },
+                                                    onBackClick = closeToolOrReturnToHub
+                                                )
+                                            }
+                                            AppToolId.BLUR_BACKGROUND -> {
+                                                val isColorChanger = activeToolArg.equals("color", ignoreCase = true)
+                                                BlurBackgroundScreen(
+                                                    showSnackbar = { msg ->
+                                                        scope.launch { snackbarHostState.showSnackbar(msg) }
+                                                    },
+                                                    onBackClick = closeToolOrReturnToHub,
+                                                    initialBackgroundMode = if (isColorChanger) {
+                                                        BlurBackgroundMode.COLOUR
+                                                    } else {
+                                                        BlurBackgroundMode.BLUR_PHOTO
+                                                    },
+                                                    initialFocusBackgroundTab = isColorChanger
+                                                )
+                                            }
+                                            AppToolId.IMAGE_UPSCALER -> {
+                                                ImageUpscalerScreen(
+                                                    showSnackbar = { msg ->
+                                                        scope.launch { snackbarHostState.showSnackbar(msg) }
+                                                    },
+                                                    onBackClick = closeToolOrReturnToHub
+                                                )
+                                            }
                                         }
                                     }
                                 } else if (showSettings) {
