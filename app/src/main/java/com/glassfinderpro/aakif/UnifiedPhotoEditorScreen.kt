@@ -1,5 +1,7 @@
 package com.glassfinderpro.aakif
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color as AndroidColor
@@ -8,6 +10,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
@@ -513,6 +516,38 @@ fun UnifiedPhotoEditorScreen(
         }
     }
 
+    fun launchCameraCapture() {
+        try {
+            val uri = PhotoExtenderStorageHelper.createTempCameraUri(context)
+            pendingCameraUri = uri
+            cameraLauncher.launch(uri)
+        } catch (_: Exception) {
+            showSnackbar("Could not open camera.")
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            launchCameraCapture()
+        } else {
+            showSnackbar("Camera permission is required to take a photo.")
+        }
+    }
+
+    fun requestCameraPhoto() {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            launchCameraCapture()
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
     fun requestClose() {
         if (workingBitmap != null && hasUnsavedChanges) {
             showExitConfirm = true
@@ -968,11 +1003,7 @@ fun UnifiedPhotoEditorScreen(
                                     }
                                 }
                                 Surface(
-                                    onClick = {
-                                        val uri = PhotoExtenderStorageHelper.createTempCameraUri(context)
-                                        pendingCameraUri = uri
-                                        cameraLauncher.launch(uri)
-                                    },
+                                    onClick = ::requestCameraPhoto,
                                     shape = CircleShape,
                                     color = palette.pillBg,
                                     border = BorderStroke(0.5.dp, palette.hairline),

@@ -1,0 +1,79 @@
+package com.glassfinderpro.aakif
+
+import androidx.room.Dao
+import androidx.room.Entity
+import androidx.room.Index
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
+
+/**
+ * Offline Room cache entry for automated in-app Google AI Mode display combo lookups.
+ * Primary key combines normalized model key and part type (e.g. `"OPPO A3X::DISPLAY_COMBO"`).
+ */
+@Entity(
+    tableName = "display_combo_cache",
+    indices = [
+        Index(value = ["modelKey"]),
+        Index(value = ["updatedAtMs"])
+    ]
+)
+data class DisplayComboEntity(
+    @PrimaryKey val cacheKey: String,
+    val modelKey: String,
+    val displayModel: String,
+    val partType: String,
+    val panelSummary: String,
+    val compatibleModelsJson: String,
+    val notes: String,
+    val rawExcerpt: String,
+    val sourceUrl: String,
+    val updatedAtMs: Long
+)
+
+@Dao
+interface DisplayComboDao {
+    @Query("SELECT * FROM display_combo_cache WHERE cacheKey = :cacheKey LIMIT 1")
+    suspend fun getByCacheKey(cacheKey: String): DisplayComboEntity?
+
+    @Query("SELECT * FROM display_combo_cache ORDER BY updatedAtMs DESC LIMIT :limit")
+    fun observeRecent(limit: Int = 25): Flow<List<DisplayComboEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: DisplayComboEntity)
+
+    @Query("DELETE FROM display_combo_cache WHERE cacheKey = :cacheKey")
+    suspend fun deleteByCacheKey(cacheKey: String)
+
+    @Query("DELETE FROM display_combo_cache")
+    suspend fun clearAll()
+}
+
+/**
+ * Repository abstracting offline Room persistence for [DisplayComboResult].
+ */
+class DisplayComboRepository(private val dao: DisplayComboDao) {
+
+    fun observeRecent(limit: Int = 25): Flow<List<DisplayComboEntity>> = dao.observeRecent(limit)
+
+    suspend fun getCached(modelKey: String, partType: ComboPartType): DisplayComboResult? {
+        val key = DisplayComboEngine.buildCacheKey(modelKey, partType)
+        val entity = dao.getByCacheKey(key) ?: return null
+        return DisplayComboEngine.entityToResult(entity, fromCache = true)
+    }
+
+    suspend fun saveResult(result: DisplayComboResult) {
+        val entity = DisplayComboEngine.resultToEntity(result)
+        dao.upsert(entity)
+    }
+
+    suspend fun delete(modelKey: String, partType: ComboPartType) {
+        dao.deleteByCacheKey(DisplayComboEngine.buildCacheKey(modelKey, partType))
+    }
+
+    suspend fun clearAll() {
+        dao.clearAll()
+    }
+}

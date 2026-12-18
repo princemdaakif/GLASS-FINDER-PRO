@@ -15,9 +15,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MeiboProductEntity::class,
         MeiboCategoryEntity::class,
         NeMinuteCatalogEntity::class,
-        CatalogSyncMetaEntity::class
+        CatalogSyncMetaEntity::class,
+        DisplayComboEntity::class
     ],
-    version = 10,
+    version = 11,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -25,6 +26,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun deviceSpecDao(): DeviceSpecDao
     abstract fun gsmArenaModelCardDao(): GsmArenaModelCardDao
     abstract fun catalogDao(): CatalogDao
+    abstract fun displayComboDao(): DisplayComboDao
 
     companion object {
         @Volatile
@@ -257,6 +259,34 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `display_combo_cache` (
+                        `cacheKey` TEXT NOT NULL,
+                        `modelKey` TEXT NOT NULL,
+                        `displayModel` TEXT NOT NULL,
+                        `partType` TEXT NOT NULL,
+                        `panelSummary` TEXT NOT NULL,
+                        `compatibleModelsJson` TEXT NOT NULL,
+                        `notes` TEXT NOT NULL,
+                        `rawExcerpt` TEXT NOT NULL,
+                        `sourceUrl` TEXT NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`cacheKey`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_display_combo_cache_modelKey` ON `display_combo_cache` (`modelKey`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_display_combo_cache_updatedAtMs` ON `display_combo_cache` (`updatedAtMs`)"
+                )
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -273,7 +303,8 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_6_7,
                         MIGRATION_7_8,
                         MIGRATION_8_9,
-                        MIGRATION_9_10
+                        MIGRATION_9_10,
+                        MIGRATION_10_11
                     )
                     // Note: in Room 2.7.0, fallbackToDestructiveMigration(dropAllTables = true)
                     // covers BOTH upgrades and downgrades; calling fallbackToDestructiveMigrationOnDowngrade

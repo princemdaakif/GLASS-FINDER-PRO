@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PhonelinkSetup
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -61,6 +62,7 @@ import kotlinx.coroutines.launch
  */
 enum class AppToolId {
     PHOTO_STUDIO_HUB,
+    DISPLAY_COMBO,
     PASSPORT_PHOTO_STUDIO,
     AI_PHOTO_EXTENDER,
     MAGIC_ERASER,
@@ -106,6 +108,15 @@ object AppToolsRegistry {
             icon = Icons.Default.AutoFixHigh,
             category = ToolCategory.PHOTO,
             action = ToolAction.OpenToolScreen(AppToolId.PHOTO_STUDIO_HUB),
+            model = null
+        ),
+        ToolMenuItem(
+            id = "display_combo",
+            title = "AI Display Combo",
+            subtitle = "Auto AI Mode lookup • Cross-compatible LCD/OLED list",
+            icon = Icons.Default.PhonelinkSetup,
+            category = ToolCategory.PHOTO,
+            action = ToolAction.OpenToolScreen(AppToolId.DISPLAY_COMBO),
             model = null
         ),
         ToolMenuItem(
@@ -314,6 +325,96 @@ internal fun ToolkitSheetContent(
                         Icon(
                             imageVector = Icons.Default.ChevronRight,
                             contentDescription = "Open AI Photo Shop Tools",
+                            tint = colors.accent,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+
+                // AI Display Combo — directly after AI Photo Shop Tools
+                Surface(
+                    onClick = {
+                        performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
+                        onActionSelected(ToolAction.OpenToolScreen(AppToolId.DISPLAY_COMBO))
+                    },
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("tool_item_display_combo")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        NeoLeadingIconSquare(
+                            icon = Icons.Default.PhonelinkSetup,
+                            contentDescription = "AI Display Combo",
+                            size = 44.dp,
+                            iconSize = 22.dp,
+                            tintColor = colors.accent.copy(alpha = 0.14f),
+                            iconColor = colors.accent
+                        )
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "AI Display Combo",
+                                    style = TextStyle(
+                                        fontFamily = FontFamily.SansSerif,
+                                        fontSize = 15.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.sp
+                                    ),
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = colors.accent.copy(alpha = 0.16f)
+                                ) {
+                                    Text(
+                                        text = "AUTO",
+                                        style = TextStyle(
+                                            fontFamily = FontFamily.SansSerif,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = 0.sp
+                                        ),
+                                        color = colors.accent,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "Auto AI Mode lookup • Cross-compatible LCD/OLED list",
+                                style = TextStyle(
+                                    fontFamily = FontFamily.SansSerif,
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 17.sp,
+                                    letterSpacing = 0.sp
+                                ),
+                                color = colors.textSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Icon(
+                            imageVector = Icons.Default.ChevronRight,
+                            contentDescription = "Open AI Display Combo",
                             tint = colors.accent,
                             modifier = Modifier.size(22.dp)
                         )

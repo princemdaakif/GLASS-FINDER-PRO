@@ -918,6 +918,14 @@ class MainActivity : ComponentActivity() {
                                                     }
                                                 )
                                             }
+                                            AppToolId.DISPLAY_COMBO -> {
+                                                DisplayComboScreen(
+                                                    showSnackbar = { msg ->
+                                                        scope.launch { snackbarHostState.showSnackbar(msg) }
+                                                    },
+                                                    onBackClick = closeToolOrReturnToHub
+                                                )
+                                            }
                                             AppToolId.PASSPORT_PHOTO_STUDIO -> {
                                                 PassportPhotoStudioScreen(
                                                     initialMode = PassportStudioLaunchMode.fromArg(activeToolArg),
