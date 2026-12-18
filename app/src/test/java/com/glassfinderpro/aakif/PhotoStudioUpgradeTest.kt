@@ -274,7 +274,7 @@ class PhotoStudioUpgradeTest {
     }
 
     @Test
-    fun passportStudioScreen_rendersTabsPresetsAndActionsCleanly() {
+    fun passportStudioScreen_rendersTabsPresetsAndActionsCleanly_andA4QuickPillWorks() {
         composeRule.setContent {
             MyApplicationTheme(themeMode = AppThemeMode.PRO_DARK.key) {
                 PassportPhotoStudioScreen(
@@ -290,11 +290,83 @@ class PhotoStudioUpgradeTest {
         composeRule.onNodeWithTag("passport_tab_crop_size").assertIsDisplayed()
         composeRule.onNodeWithTag("passport_tab_bg_suit").assertIsDisplayed()
         composeRule.onNodeWithTag("passport_tab_retouch").assertIsDisplayed()
-        composeRule.onNodeWithTag("passport_tab_print_sheet").performClick()
+        composeRule.onNodeWithTag("passport_quick_a4_sheet_pill").assertIsDisplayed()
+
+        // Tap "A4 Sheet" quick pill under SIZE & ALIGN -> jumps straight to PRINT SHEET with A4 selected
+        composeRule.onNodeWithTag("passport_quick_a4_sheet_pill").performClick()
         composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("passport_paper_paper_4x6").assertIsDisplayed()
+        composeRule.onNodeWithTag("passport_paper_paper_5x7").assertIsDisplayed()
+        composeRule.onNodeWithTag("passport_paper_paper_a4").assertIsDisplayed()
+        composeRule.onNodeWithTag("passport_paper_custom_grid").assertIsDisplayed()
+        composeRule.onNodeWithText("2480×3508 px · Fits 30").assertIsDisplayed()
+        composeRule.onNodeWithTag("passport_sheet_gap_slider").assertIsDisplayed()
         composeRule.onNodeWithTag("passport_add_customer_button").assertIsDisplayed()
         composeRule.onNodeWithTag("passport_export_pdf_button").assertIsDisplayed()
         composeRule.onNodeWithTag("passport_print_button").assertIsDisplayed()
+    }
+
+    @Test
+    fun passportStudioScreen_customColorCancelPreservesPreviousBlueColor() {
+        composeRule.setContent {
+            MyApplicationTheme(themeMode = AppThemeMode.PRO_DARK.key) {
+                PassportPhotoStudioScreen(
+                    initialMode = PassportStudioLaunchMode.PASSPORT,
+                    showSnackbar = {},
+                    onBackClick = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Switch to BG & Suit tab and select Blue (#93C5FD)
+        composeRule.onNodeWithTag("passport_tab_bg_suit").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("passport_bg_passport_blue").performClick()
+        composeRule.waitForIdle()
+
+        // Open Custom Pick Colour dialog -> must initialize to active Blue (#93C5FD), NOT #FFFFFF
+        composeRule.onNodeWithTag("passport_bg_swatch_row")
+            .performScrollToNode(hasTestTag("passport_bg_custom"))
+        composeRule.onNodeWithTag("passport_bg_custom").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Pick Colour").assertIsDisplayed()
+        composeRule.onNodeWithText("#93C5FD").assertIsDisplayed()
+
+        // Tap Cancel -> must dismiss without resetting to White
+        composeRule.onNodeWithTag("passport_color_picker_cancel").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Pick Colour").assertDoesNotExist()
+
+        // Reopen Custom -> still initialized to Blue (#93C5FD), proving Cancel left Blue untouched!
+        composeRule.onNodeWithTag("passport_bg_swatch_row")
+            .performScrollToNode(hasTestTag("passport_bg_custom"))
+        composeRule.onNodeWithTag("passport_bg_custom").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("#93C5FD").assertIsDisplayed()
+    }
+
+    @Test
+    fun passportSheetRenderer_a4And5x7PrintSheetsFitExpected300DpiCounts() = runBlocking {
+        val samplePhoto = Bitmap.createBitmap(413, 531, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.CYAN)
+        }
+        val a4Res = PassportSheetRenderer.renderPrintSheet(
+            customers = listOf(PassportCustomerSlot("c1", "Customer 1", samplePhoto, copies = 35)),
+            sheetConfig = PrintSheetConfig(paperPreset = PrintPaperPreset.PAPER_A4, drawCutGuides = true)
+        )
+        assertEquals(2480, a4Res.bitmap.width)
+        assertEquals(3508, a4Res.bitmap.height)
+        assertEquals(30, a4Res.placedCount)
+
+        val fiveBySevenRes = PassportSheetRenderer.renderPrintSheet(
+            customers = listOf(PassportCustomerSlot("c1", "Customer 1", samplePhoto, copies = 12)),
+            sheetConfig = PrintSheetConfig(paperPreset = PrintPaperPreset.PAPER_5X7, drawCutGuides = true)
+        )
+        assertEquals(1500, fiveBySevenRes.bitmap.width)
+        assertEquals(2100, fiveBySevenRes.bitmap.height)
+        assertEquals(9, fiveBySevenRes.placedCount)
     }
 
     @Test

@@ -1,13 +1,14 @@
 package com.glassfinderpro.aakif
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -21,46 +22,35 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoFixHigh
-import androidx.compose.material.icons.filled.AutoFixNormal
 import androidx.compose.material.icons.filled.Badge
-import androidx.compose.material.icons.filled.BlurOn
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.HighQuality
-import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.glassfinderpro.aakif.ui.NeoDivider
 import com.glassfinderpro.aakif.ui.NeoIconButton
 import com.glassfinderpro.aakif.ui.NeoLeadingIconSquare
@@ -68,7 +58,6 @@ import com.glassfinderpro.aakif.ui.theme.NeoTextStyles
 import com.glassfinderpro.aakif.ui.theme.NeoTheme
 import com.glassfinderpro.aakif.ui.theme.performConfiguredHaptic
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
 /**
  * Full-screen tool identifiers hosted by MainActivity.
@@ -91,7 +80,7 @@ enum class ToolCategory(val label: String) {
 }
 
 /**
- * Navigation or screen action triggered when tapping a ready tool row.
+ * Navigation or screen action triggered when tapping a tool entry.
  */
 sealed class ToolAction {
     data object OpenSettings : ToolAction()
@@ -113,23 +102,25 @@ data class ToolMenuItem(
 
 object AppToolsRegistry {
     val items: List<ToolMenuItem> = listOf(
-        // Photo
         ToolMenuItem(
             id = "photo_studio_hub",
-            title = "Photo Studio Hub",
-            subtitle = "Passport, IDs, print sheets & tools",
-            icon = Icons.Default.PhotoLibrary,
+            title = "AI Photo Shop Tools",
+            subtitle = "Passport, IDs, Extender, Eraser, Upscaler & Print Sheets",
+            icon = Icons.Default.AutoFixHigh,
             category = ToolCategory.PHOTO,
             action = ToolAction.OpenToolScreen(AppToolId.PHOTO_STUDIO_HUB),
             model = null
         ),
         ToolMenuItem(
-            id = "passport_photo_studio",
-            title = "Passport Photo Studio",
-            subtitle = "35×45 mm, BG swap, suits & print sheets",
+            id = "passport_maker",
+            title = "Passport Maker",
+            subtitle = "35×45 mm, BG swap & 4×6 / A4 sheets",
             icon = Icons.Default.Badge,
             category = ToolCategory.PHOTO,
-            action = ToolAction.OpenToolScreen(AppToolId.PASSPORT_PHOTO_STUDIO),
+            action = ToolAction.OpenToolScreen(
+                toolId = AppToolId.PASSPORT_PHOTO_STUDIO,
+                launchArg = PassportStudioLaunchMode.PASSPORT.id
+            ),
             model = null
         ),
         ToolMenuItem(
@@ -139,36 +130,8 @@ object AppToolsRegistry {
             icon = Icons.Default.AutoFixHigh,
             category = ToolCategory.PHOTO,
             action = ToolAction.OpenToolScreen(AppToolId.AI_PHOTO_EXTENDER),
-            model = OnDeviceAiModel.MIGAN_EXTENDER
+            model = null
         ),
-        ToolMenuItem(
-            id = "ai_magic_eraser",
-            title = "AI Magic Eraser",
-            subtitle = "Remove dust, labels & objects",
-            icon = Icons.Default.AutoFixNormal,
-            category = ToolCategory.PHOTO,
-            action = ToolAction.OpenToolScreen(AppToolId.MAGIC_ERASER),
-            model = OnDeviceAiModel.MIGAN_EXTENDER
-        ),
-        ToolMenuItem(
-            id = "blur_background",
-            title = "Blur Background",
-            subtitle = "Portrait blur & subject cutouts",
-            icon = Icons.Default.BlurOn,
-            category = ToolCategory.PHOTO,
-            action = ToolAction.OpenToolScreen(AppToolId.BLUR_BACKGROUND),
-            model = OnDeviceAiModel.MODNET_PERSON
-        ),
-        ToolMenuItem(
-            id = "image_upscaler",
-            title = "Image Upscaler",
-            subtitle = "Sharpen photos 2x or 4x",
-            icon = Icons.Default.HighQuality,
-            category = ToolCategory.PHOTO,
-            action = ToolAction.OpenToolScreen(AppToolId.IMAGE_UPSCALER),
-            model = OnDeviceAiModel.REALESRGAN_X4
-        ),
-        // App
         ToolMenuItem(
             id = "settings",
             title = "Settings",
@@ -182,11 +145,10 @@ object AppToolsRegistry {
 }
 
 /**
- * Simplified Material 3 Toolkit Bottom Sheet:
- * - Clean header ("Toolkit" + close button)
- * - Grouped compact rows under Scan, Photo, App
- * - One-tap background downloads with inline progress/cancel/retry and >50 MB mobile-data warning
- * - Re-verifies saved model files on every open so downloaded tools open immediately offline
+ * Clean Material 3 Toolkit Bottom Sheet matching PhotoStudioHubScreen:
+ * - Title "Toolkit" + Close button
+ * - Photo section: One prominent "AI Photo Shop Tools" card + "Passport Maker" & "AI Photo Extender" shortcut chips
+ * - App section: Settings
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -235,33 +197,9 @@ internal fun ToolkitSheetContent(
     onCloseClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     val colors = NeoTheme.colors
     val uiConfig = NeoTheme.uiConfig
     val view = LocalView.current
-
-    // Always re-check saved files & active WorkManager jobs when Toolkit opens
-    LaunchedEffect(Unit) {
-        OnDeviceAiModelManager.refreshAllStatusesAsync(context)
-    }
-
-    var mobileDataWarningTarget by remember { mutableStateOf<ToolMenuItem?>(null) }
-
-    val groupedCategories = remember {
-        val groupedMap = AppToolsRegistry.items.groupBy { it.category }
-        ToolCategory.entries.mapNotNull { cat ->
-            groupedMap[cat]?.takeIf { it.isNotEmpty() }?.let { cat to it }
-        }
-    }
-
-    fun requestModelDownload(item: ToolMenuItem) {
-        val model = item.model ?: return
-        if (model.requiresMobileDataWarning && NetworkMonitor.isOnMobileData(context)) {
-            mobileDataWarningTarget = item
-        } else {
-            OnDeviceAiModelManager.startBackgroundDownload(context, model)
-        }
-    }
 
     Column(
         modifier = modifier
@@ -269,7 +207,7 @@ internal fun ToolkitSheetContent(
             .widthIn(max = 600.dp)
             .testTag("tools_bottom_sheet")
     ) {
-        // Clean compact header: Title "Toolkit" + Close button only
+        // Header: Title "Toolkit" + Close button
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -280,8 +218,10 @@ internal fun ToolkitSheetContent(
             Text(
                 text = "Toolkit",
                 style = NeoTextStyles.ScreenTitle.copy(
+                    fontFamily = FontFamily.SansSerif,
                     fontSize = 19.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.sp
                 ),
                 color = colors.textPrimary,
                 maxLines = 1,
@@ -307,7 +247,6 @@ internal fun ToolkitSheetContent(
         Spacer(modifier = Modifier.height(6.dp))
         NeoDivider(modifier = Modifier.padding(horizontal = 18.dp))
 
-        // Scrollable compact categorized list
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -317,360 +256,261 @@ internal fun ToolkitSheetContent(
                 .testTag("toolkit_sheet_scroll"),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            groupedCategories.forEach { (category, sectionItems) ->
-                ToolkitCategorySection(
-                    category = category,
-                    items = sectionItems,
-                    onOpenTool = { item ->
-                        item.model?.let { model ->
-                            OnDeviceAiModelManager.warmupSessionInBackground(context, model)
-                        }
-                        onActionSelected(item.action)
-                    },
-                    onDownloadClick = { item ->
-                        performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
-                        requestModelDownload(item)
-                    },
-                    onCancelDownload = { model ->
-                        performConfiguredHaptic(view, uiConfig.hapticStrength)
-                        OnDeviceAiModelManager.cancelDownload(model, context)
-                    }
+            // PHOTO SECTION (Hub Hero Card + 2 Quick Shortcut Chips)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("tools_section_photo"),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = ToolCategory.PHOTO.label,
+                    style = TextStyle(
+                        fontFamily = FontFamily.SansSerif,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.sp
+                    ),
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .padding(horizontal = 4.dp)
+                        .testTag("tools_section_header_photo")
                 )
+
+                // Prominent AI Photo Shop Tools Card opening PhotoStudioHubScreen
+                Surface(
+                    onClick = {
+                        performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
+                        onActionSelected(ToolAction.OpenToolScreen(AppToolId.PHOTO_STUDIO_HUB))
+                    },
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("tool_item_photo_studio_hub")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.app_logo),
+                            contentDescription = "AI Photo Shop Tools",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                        )
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "AI Photo Shop Tools",
+                                style = TextStyle(
+                                    fontFamily = FontFamily.SansSerif,
+                                    fontSize = 15.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.sp
+                                ),
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Passport, IDs, Extender, Eraser, Upscaler & Print Sheets",
+                                style = TextStyle(
+                                    fontFamily = FontFamily.SansSerif,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    letterSpacing = 0.sp
+                                ),
+                                color = colors.textSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Icon(
+                            imageVector = Icons.Default.ChevronRight,
+                            contentDescription = "Open AI Photo Shop Tools",
+                            tint = colors.accent,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+
+                // Quick Shortcut Chips: Passport Maker & AI Photo Extender
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ToolkitShortcutChip(
+                        label = "Passport Maker",
+                        icon = Icons.Default.Badge,
+                        onClick = {
+                            performConfiguredHaptic(view, uiConfig.hapticStrength)
+                            onActionSelected(
+                                ToolAction.OpenToolScreen(
+                                    toolId = AppToolId.PASSPORT_PHOTO_STUDIO,
+                                    launchArg = PassportStudioLaunchMode.PASSPORT.id
+                                )
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("tool_shortcut_passport_maker")
+                    )
+
+                    ToolkitShortcutChip(
+                        label = "AI Photo Extender",
+                        icon = Icons.Default.AutoFixHigh,
+                        onClick = {
+                            performConfiguredHaptic(view, uiConfig.hapticStrength)
+                            onActionSelected(ToolAction.OpenToolScreen(AppToolId.AI_PHOTO_EXTENDER))
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("tool_shortcut_ai_photo_extender")
+                    )
+                }
             }
+
+            // APP SECTION (Settings)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("tools_section_app"),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = ToolCategory.APP.label,
+                    style = TextStyle(
+                        fontFamily = FontFamily.SansSerif,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.sp
+                    ),
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .padding(horizontal = 4.dp)
+                        .testTag("tools_section_header_app")
+                )
+
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.card,
+                    border = BorderStroke(1.dp, colors.border)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 58.dp)
+                            .clickable {
+                                performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                onActionSelected(ToolAction.OpenSettings)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                            .testTag("tool_item_settings"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        NeoLeadingIconSquare(
+                            icon = Icons.Default.Settings,
+                            contentDescription = "Settings",
+                            size = 38.dp,
+                            iconSize = 19.dp,
+                            tintColor = colors.accentContainer,
+                            iconColor = colors.onAccentContainer
+                        )
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                        ) {
+                            Text(
+                                text = "Settings",
+                                style = TextStyle(
+                                    fontFamily = FontFamily.SansSerif,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    lineHeight = 18.sp,
+                                    letterSpacing = 0.sp
+                                ),
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Themes, updates & backup",
+                                style = TextStyle(
+                                    fontFamily = FontFamily.SansSerif,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    letterSpacing = 0.sp
+                                ),
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(6.dp))
         }
     }
+}
 
-    mobileDataWarningTarget?.let { targetItem ->
-        val model = targetItem.model
-        if (model != null) {
-            val sizeLabel = formatModelSizeMb(model.expectedApproxBytes)
-            AlertDialog(
-                onDismissRequest = { mobileDataWarningTarget = null },
-                containerColor = colors.card,
-                titleContentColor = colors.textPrimary,
-                textContentColor = colors.textSecondary,
-                modifier = Modifier.testTag("mobile_data_warning_dialog"),
-                title = {
-                    Text(
-                        text = "Download on mobile data?",
-                        style = NeoTextStyles.RowTitle.copy(fontSize = 17.sp),
-                        color = colors.textPrimary
-                    )
-                },
-                text = {
-                    Text(
-                        text = "${targetItem.title} needs a $sizeLabel file. Continue downloading over mobile data?",
-                        style = NeoTextStyles.Body.copy(fontSize = 14.sp),
-                        color = colors.textSecondary
-                    )
-                },
-                dismissButton = {
-                    TextButton(
-                        onClick = { mobileDataWarningTarget = null },
-                        modifier = Modifier.testTag("mobile_data_warning_cancel")
-                    ) {
-                        Text(
-                            text = "Cancel",
-                            color = colors.textSecondary,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            mobileDataWarningTarget = null
-                            OnDeviceAiModelManager.startBackgroundDownload(context, model)
-                        },
-                        modifier = Modifier.testTag("mobile_data_warning_confirm")
-                    ) {
-                        Text(
-                            text = "Download",
-                            color = colors.accent,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
+@Composable
+private fun ToolkitShortcutChip(
+    label: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = NeoTheme.colors
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = colors.card,
+        contentColor = colors.textPrimary,
+        border = BorderStroke(1.dp, colors.border),
+        modifier = modifier.defaultMinSize(minHeight = 48.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = colors.accent,
+                modifier = Modifier.size(16.dp)
             )
-        }
-    }
-}
-
-@Composable
-private fun ToolkitCategorySection(
-    category: ToolCategory,
-    items: List<ToolMenuItem>,
-    onOpenTool: (ToolMenuItem) -> Unit,
-    onDownloadClick: (ToolMenuItem) -> Unit,
-    onCancelDownload: (OnDeviceAiModel) -> Unit
-) {
-    val colors = NeoTheme.colors
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("tools_section_${category.name.lowercase()}"),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Text(
-            text = category.label,
-            style = NeoTextStyles.MonoSmall.copy(
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.4.sp
-            ),
-            color = colors.textSecondary,
-            maxLines = 1,
-            modifier = Modifier
-                .padding(horizontal = 4.dp)
-                .testTag("tools_section_header_${category.name.lowercase()}")
-        )
-
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            color = colors.card,
-            border = BorderStroke(1.dp, colors.border)
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                items.forEachIndexed { index, item ->
-                    ToolkitCompactRow(
-                        item = item,
-                        onOpenTool = { onOpenTool(item) },
-                        onDownloadClick = { onDownloadClick(item) },
-                        onCancelDownload = {
-                            item.model?.let(onCancelDownload)
-                        }
-                    )
-                    if (index < items.lastIndex) {
-                        HorizontalDivider(
-                            thickness = 0.6.dp,
-                            color = colors.border.copy(alpha = 0.55f),
-                            modifier = Modifier.padding(horizontal = 14.dp)
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ToolkitCompactRow(
-    item: ToolMenuItem,
-    onOpenTool: () -> Unit,
-    onDownloadClick: () -> Unit,
-    onCancelDownload: () -> Unit
-) {
-    val colors = NeoTheme.colors
-    val modelState: OnDeviceModelState? = if (item.model != null) {
-        OnDeviceAiModelManager.observeState(item.model).collectAsStateWithLifecycle().value
-    } else {
-        null
-    }
-
-    val isToolReady = item.model == null || modelState is OnDeviceModelState.Ready
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 58.dp)
-            .clickable {
-                when {
-                    isToolReady -> onOpenTool()
-                    modelState is OnDeviceModelState.Downloading -> Unit
-                    else -> onDownloadClick()
-                }
-            }
-            .padding(horizontal = 12.dp, vertical = 9.dp)
-            .testTag("tool_item_${item.id}"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        NeoLeadingIconSquare(
-            icon = item.icon,
-            contentDescription = item.title,
-            size = 38.dp,
-            iconSize = 19.dp,
-            tintColor = colors.accentContainer,
-            iconColor = colors.onAccentContainer
-        )
-
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(1.dp)
-        ) {
+            Spacer(modifier = Modifier.width(6.dp))
             Text(
-                text = item.title,
-                style = NeoTextStyles.RowTitle.copy(
-                    fontSize = 14.5.sp,
+                text = label,
+                style = TextStyle(
+                    fontFamily = FontFamily.SansSerif,
+                    fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold,
-                    lineHeight = 18.sp
+                    letterSpacing = 0.sp
                 ),
                 color = colors.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(
-                text = item.subtitle,
-                style = NeoTextStyles.Subtitle.copy(
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp
-                ),
-                color = colors.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-
-        if (item.model != null && modelState != null && modelState !is OnDeviceModelState.Ready) {
-            ToolkitModelActionButton(
-                itemId = item.id,
-                model = item.model,
-                state = modelState,
-                onDownloadClick = onDownloadClick,
-                onCancelClick = onCancelDownload
-            )
         }
     }
-}
-
-@Composable
-private fun ToolkitModelActionButton(
-    itemId: String,
-    model: OnDeviceAiModel,
-    state: OnDeviceModelState,
-    onDownloadClick: () -> Unit,
-    onCancelClick: () -> Unit
-) {
-    val colors = NeoTheme.colors
-
-    when (state) {
-        is OnDeviceModelState.NotDownloaded -> {
-            val sizeText = formatModelSizeMb(model.expectedApproxBytes)
-            Surface(
-                onClick = onDownloadClick,
-                shape = RoundedCornerShape(10.dp),
-                color = colors.accentContainer,
-                border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.35f)),
-                modifier = Modifier
-                    .height(34.dp)
-                    .testTag("tool_download_button_$itemId")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Download,
-                        contentDescription = "Download $sizeText",
-                        tint = colors.onAccentContainer,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = sizeText,
-                        style = NeoTextStyles.MonoSmall.copy(
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = colors.onAccentContainer,
-                        maxLines = 1
-                    )
-                }
-            }
-        }
-
-        is OnDeviceModelState.Downloading -> {
-            val pct = (state.progress * 100f).roundToInt().coerceIn(0, 100)
-            Surface(
-                onClick = onCancelClick,
-                shape = RoundedCornerShape(10.dp),
-                color = colors.secondaryCard,
-                border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.45f)),
-                modifier = Modifier
-                    .height(34.dp)
-                    .testTag("tool_download_progress_$itemId")
-            ) {
-                Row(
-                    modifier = Modifier.padding(start = 9.dp, end = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    CircularProgressIndicator(
-                        progress = { state.progress.coerceIn(0.05f, 1f) },
-                        modifier = Modifier.size(14.dp),
-                        color = colors.accent,
-                        trackColor = colors.border,
-                        strokeWidth = 2.dp
-                    )
-                    Text(
-                        text = "$pct%",
-                        style = NeoTextStyles.MonoSmall.copy(
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = colors.textPrimary,
-                        maxLines = 1
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(22.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .testTag("tool_download_cancel_$itemId"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Cancel download",
-                            tint = colors.textSecondary,
-                            modifier = Modifier.size(14.dp)
-                        )
-                    }
-                }
-            }
-        }
-
-        is OnDeviceModelState.Error -> {
-            Surface(
-                onClick = onDownloadClick,
-                shape = RoundedCornerShape(10.dp),
-                color = colors.error.copy(alpha = 0.14f),
-                border = BorderStroke(1.dp, colors.error.copy(alpha = 0.45f)),
-                modifier = Modifier
-                    .height(34.dp)
-                    .testTag("tool_download_retry_$itemId")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = "Retry download",
-                        tint = colors.error,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = "Retry",
-                        style = NeoTextStyles.MonoSmall.copy(
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = colors.error,
-                        maxLines = 1
-                    )
-                }
-            }
-        }
-
-        is OnDeviceModelState.Ready -> Unit
-    }
-}
-
-private fun formatModelSizeMb(bytes: Long): String {
-    val mb = (bytes / 1_000_000.0).roundToInt().coerceAtLeast(1)
-    return "$mb MB"
 }

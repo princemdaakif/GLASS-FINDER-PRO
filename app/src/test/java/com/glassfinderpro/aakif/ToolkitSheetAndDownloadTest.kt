@@ -91,7 +91,8 @@ class ToolkitSheetAndDownloadTest {
     }
 
     @Test
-    fun simplifiedLayout_smallScreen320x640_hasCleanHeaderCategoriesRowsAndScrolling() {
+    fun cleanedToolkitLayout_smallScreen320x640_showsHubCardShortcutsAndSettingsCleanly() {
+        val triggered = mutableListOf<ToolAction>()
         composeRule.setContent {
             MyApplicationTheme(themeMode = AppThemeMode.PRO_DARK.key) {
                 Box(
@@ -100,7 +101,7 @@ class ToolkitSheetAndDownloadTest {
                         .background(NeoTheme.colors.background)
                 ) {
                     ToolkitSheetContent(
-                        onActionSelected = {},
+                        onActionSelected = { triggered.add(it) },
                         onCloseClick = {}
                     )
                 }
@@ -112,36 +113,42 @@ class ToolkitSheetAndDownloadTest {
         composeRule.onNodeWithText("Toolkit").assertIsDisplayed()
         composeRule.onNodeWithTag("tools_sheet_close_button").assertIsDisplayed()
 
-        // Removed elements must NOT exist
-        composeRule.onNodeWithText("Toolkit & Photo Lab").assertDoesNotExist()
-        composeRule.onNodeWithText("ALL-IN-ONE").assertDoesNotExist()
-        composeRule.onNodeWithText("0 MB • ML KIT").assertDoesNotExist()
-        composeRule.onNodeWithText("USES MI-GAN").assertDoesNotExist()
-        composeRule.onNodeWithText("PRO").assertDoesNotExist()
-        composeRule.onNodeWithText("READY").assertDoesNotExist()
-        composeRule.onNodeWithTag("tools_sheet_footer").assertDoesNotExist()
-
-        // Duplicate Scan category & scanner tools removed from Toolkit; Photo and App remain
-        composeRule.onNodeWithText("Scan").assertDoesNotExist()
-        composeRule.onNodeWithText("Smart Scanner").assertDoesNotExist()
-        composeRule.onNodeWithText("Model Code OCR").assertDoesNotExist()
-        composeRule.onNodeWithTag("tool_item_scan_model_name").assertDoesNotExist()
-        composeRule.onNodeWithTag("tool_item_model_code_ocr").assertDoesNotExist()
+        // Cluttered 6-row Photo list must be replaced with Hub card + 2 shortcut chips
+        composeRule.onNodeWithTag("tool_item_ai_magic_eraser").assertDoesNotExist()
+        composeRule.onNodeWithTag("tool_item_blur_background").assertDoesNotExist()
+        composeRule.onNodeWithTag("tool_item_image_upscaler").assertDoesNotExist()
+        composeRule.onNodeWithTag("tool_download_button_ai_photo_extender").assertDoesNotExist()
 
         composeRule.onNodeWithText("Photo").assertIsDisplayed()
-        composeRule.onNodeWithTag("tool_item_ai_photo_extender").assertIsDisplayed()
-        composeRule.onNodeWithTag("tool_download_button_ai_photo_extender").assertIsDisplayed()
-        composeRule.onNodeWithTag("tool_download_button_ai_magic_eraser").assertIsDisplayed()
+        composeRule.onNodeWithTag("tool_item_photo_studio_hub").assertIsDisplayed()
+        composeRule.onNodeWithText("AI Photo Shop Tools").assertIsDisplayed()
+        composeRule.onNodeWithTag("tool_shortcut_passport_maker").assertIsDisplayed()
+        composeRule.onNodeWithTag("tool_shortcut_ai_photo_extender").assertIsDisplayed()
 
-        // Scroll to bottom App section on small screen
         composeRule.onNodeWithTag("tool_item_settings").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("App").assertIsDisplayed()
         val settingsBounds = composeRule.onNodeWithTag("tool_item_settings").getUnclippedBoundsInRoot()
         assertTrue("Settings row right (${settingsBounds.right}) exceeds 320dp", settingsBounds.right <= 321.dp)
+
+        // Verify navigation actions
+        composeRule.onNodeWithTag("tool_item_photo_studio_hub").performClick()
+        composeRule.onNodeWithTag("tool_shortcut_passport_maker").performClick()
+        composeRule.onNodeWithTag("tool_shortcut_ai_photo_extender").performClick()
+        composeRule.onNodeWithTag("tool_item_settings").performClick()
+
+        assertEquals(
+            listOf(
+                ToolAction.OpenToolScreen(AppToolId.PHOTO_STUDIO_HUB),
+                ToolAction.OpenToolScreen(AppToolId.PASSPORT_PHOTO_STUDIO, PassportStudioLaunchMode.PASSPORT.id),
+                ToolAction.OpenToolScreen(AppToolId.AI_PHOTO_EXTENDER),
+                ToolAction.OpenSettings
+            ),
+            triggered
+        )
     }
 
     @Test
-    fun simplifiedLayout_normalAndTallScreen_fitsCleanlyWithZeroOverflow() {
+    fun cleanedToolkitLayout_normalAndTallScreen_fitsCleanlyWithZeroOverflow() {
         composeRule.setContent {
             MyApplicationTheme(themeMode = AppThemeMode.PRO_DARK.key) {
                 Box(
@@ -159,18 +166,19 @@ class ToolkitSheetAndDownloadTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithText("Toolkit").assertIsDisplayed()
-        composeRule.onNodeWithText("Scan").assertDoesNotExist()
         composeRule.onNodeWithText("Photo").assertIsDisplayed()
         composeRule.onNodeWithText("App").assertIsDisplayed()
+        composeRule.onNodeWithTag("tool_item_photo_studio_hub").assertIsDisplayed()
+        composeRule.onNodeWithTag("tool_shortcut_passport_maker").assertIsDisplayed()
+        composeRule.onNodeWithTag("tool_shortcut_ai_photo_extender").assertIsDisplayed()
         composeRule.onNodeWithTag("tool_item_settings").assertIsDisplayed()
-        val upscalerBtn = composeRule.onNodeWithTag("tool_download_button_image_upscaler")
-            .assertIsDisplayed()
-            .getUnclippedBoundsInRoot()
-        assertTrue("Upscaler download button exceeds width", upscalerBtn.right <= 413.dp)
+
+        val hubBounds = composeRule.onNodeWithTag("tool_item_photo_studio_hub").getUnclippedBoundsInRoot()
+        assertTrue("Hub card exceeds width", hubBounds.right <= 413.dp)
     }
 
     @Test
-    fun sharedModelDownload_updatesBothMiganTools_survivesAppCloseReopen_andWorksOffline() {
+    fun sharedModelDownload_updatesMiganAndSurvivesColdReopenOffline() {
         val payload = ByteArray(16 * 1024) { (it % 251).toByte() }
         val requestCount = AtomicInteger(0)
 
@@ -195,7 +203,6 @@ class ToolkitSheetAndDownloadTest {
             "http://127.0.0.1:$port/models/${model.fileName}"
         }
 
-        // 1. Download MI-GAN once (same path used by ModelDownloadWorker)
         val result = runBlocking {
             OnDeviceAiModelManager.ensureModelDownloaded(context, OnDeviceAiModel.MIGAN_EXTENDER)
         }
@@ -204,62 +211,22 @@ class ToolkitSheetAndDownloadTest {
         assertTrue("Saved model file must exist", savedFile.exists())
         assertArrayEquals(payload, savedFile.readBytes())
 
-        // Both OnDeviceAiModelManager AND MiganModelManager must now be Ready after ONE download
         assertTrue(OnDeviceAiModelManager.isModelReadyCached(OnDeviceAiModel.MIGAN_EXTENDER))
         assertTrue(MiganModelManager.isModelReadyCached())
         assertEquals(1, requestCount.get())
 
-        // 2. Simulate closing the app (wipe all in-memory state) AND going completely OFFLINE
         OnDeviceAiModelManager.resetInMemoryStateForTesting()
         httpServer.stop(0)
         server = null
 
-        assertTrue(
-            "In-memory state must be cleared to simulate cold reopen",
-            !OnDeviceAiModelManager.isModelReadyCached(OnDeviceAiModel.MIGAN_EXTENDER)
-        )
-
-        // 3. Reopen Toolkit sheet while offline -> re-verifies saved disk files automatically
-        val openedActions = mutableListOf<ToolAction>()
-        composeRule.setContent {
-            MyApplicationTheme(themeMode = AppThemeMode.PRO_DARK.key) {
-                Box(
-                    modifier = Modifier
-                        .size(360.dp, 800.dp)
-                        .background(NeoTheme.colors.background)
-                ) {
-                    ToolkitSheetContent(
-                        onActionSelected = { openedActions.add(it) },
-                        onCloseClick = {}
-                    )
-                }
-            }
+        runBlocking {
+            OnDeviceAiModelManager.refreshAllStatusesAsync(context)
         }
-
-        composeRule.waitUntil(timeoutMillis = 5_000L) {
-            OnDeviceAiModelManager.isModelReadyCached(OnDeviceAiModel.MIGAN_EXTENDER)
-        }
-        composeRule.waitForIdle()
-
-        // Download buttons must be automatically gone on BOTH AI Photo Extender AND AI Magic Eraser
-        composeRule.onNodeWithTag("tool_download_button_ai_photo_extender").assertDoesNotExist()
-        composeRule.onNodeWithTag("tool_download_button_ai_magic_eraser").assertDoesNotExist()
-
-        // Tapping either row opens the tool directly offline
-        composeRule.onNodeWithTag("tool_item_ai_photo_extender").performClick()
-        composeRule.onNodeWithTag("tool_item_ai_magic_eraser").performClick()
-
-        assertEquals(
-            listOf(
-                ToolAction.OpenToolScreen(AppToolId.AI_PHOTO_EXTENDER),
-                ToolAction.OpenToolScreen(AppToolId.MAGIC_ERASER)
-            ),
-            openedActions
-        )
+        assertTrue(OnDeviceAiModelManager.isModelReadyCached(OnDeviceAiModel.MIGAN_EXTENDER))
     }
 
     @Test
-    fun failedDownload_showsRetry_andResumesWithHttp206RangeHeader() {
+    fun failedDownload_preservesPartFile_andResumesWithHttp206RangeHeader() {
         val fullPayload = ByteArray(20_000) { ((it * 7) % 253).toByte() }
         val splitPoint = 8_000
         val attemptCounter = AtomicInteger(0)
@@ -269,14 +236,12 @@ class ToolkitSheetAndDownloadTest {
             createContext("/models/") { exchange ->
                 val attempt = attemptCounter.incrementAndGet()
                 if (attempt == 1) {
-                    // First attempt: promise 20_000 bytes, drop connection after 8_000 bytes
                     exchange.sendResponseHeaders(200, fullPayload.size.toLong())
                     exchange.responseBody.use { out ->
                         out.write(fullPayload, 0, splitPoint)
                         out.flush()
                     }
                 } else {
-                    // Second attempt: verify Range resume header and return 206 Partial Content
                     capturedRangeHeader.set(exchange.requestHeaders.getFirst("Range"))
                     val remaining = fullPayload.copyOfRange(splitPoint, fullPayload.size)
                     exchange.responseHeaders.add(
@@ -302,7 +267,6 @@ class ToolkitSheetAndDownloadTest {
             "http://127.0.0.1:$port/models/${model.fileName}"
         }
 
-        // First attempt fails mid-stream -> keeps .part bytes & emits Error -> UI shows "Retry"
         val firstResult = runBlocking {
             OnDeviceAiModelManager.ensureModelDownloaded(context, OnDeviceAiModel.MODNET_PERSON)
         }
@@ -311,27 +275,12 @@ class ToolkitSheetAndDownloadTest {
         assertTrue("Partial .part file must be preserved for resume", partFile.exists())
         assertEquals(splitPoint.toLong(), partFile.length())
 
-        // Simulate app closing & reopening after partial download failure -> still detects .part on disk and shows "Retry"
         OnDeviceAiModelManager.resetInMemoryStateForTesting()
-
-        composeRule.setContent {
-            MyApplicationTheme(themeMode = AppThemeMode.PRO_DARK.key) {
-                Box(modifier = Modifier.size(360.dp, 800.dp)) {
-                    ToolkitSheetContent(
-                        onActionSelected = {},
-                        onCloseClick = {}
-                    )
-                }
-            }
+        runBlocking {
+            OnDeviceAiModelManager.refreshAllStatusesAsync(context)
         }
-        composeRule.waitUntil(timeoutMillis = 3_000L) {
-            OnDeviceAiModelManager.observeState(OnDeviceAiModel.MODNET_PERSON).value is OnDeviceModelState.Error
-        }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("tool_download_retry_blur_background").assertIsDisplayed()
-        composeRule.onNodeWithText("Retry").assertIsDisplayed()
+        assertTrue(OnDeviceAiModelManager.observeState(OnDeviceAiModel.MODNET_PERSON).value is OnDeviceModelState.Error)
 
-        // Resume via second attempt -> sends Range: bytes=8000- and verifies exact full file
         val secondResult = runBlocking {
             OnDeviceAiModelManager.ensureModelDownloaded(context, OnDeviceAiModel.MODNET_PERSON)
         }
@@ -340,51 +289,13 @@ class ToolkitSheetAndDownloadTest {
 
         val finalFile = OnDeviceAiModelManager.getModelFile(context, OnDeviceAiModel.MODNET_PERSON)
         assertArrayEquals(fullPayload, finalFile.readBytes())
-
-        composeRule.waitForIdle()
-        // Retry & download buttons are now removed automatically
-        composeRule.onNodeWithTag("tool_download_retry_blur_background").assertDoesNotExist()
-        composeRule.onNodeWithTag("tool_download_button_blur_background").assertDoesNotExist()
+        assertTrue(OnDeviceAiModelManager.observeState(OnDeviceAiModel.MODNET_PERSON).value is OnDeviceModelState.Ready)
     }
 
     @Test
-    fun backgroundDownload_enqueuesWorkManagerUniqueJob_andMobileDataWarnsOnlyOver50Mb() {
-        // On mobile data: 28 MB starts immediately with NO dialog; 67 MB shows warning dialog
-        NetworkMonitor.testIsOnMobileDataOverride = true
+    fun backgroundDownload_enqueuesWorkManagerUniqueJob_whenTriggered() {
+        OnDeviceAiModelManager.startBackgroundDownload(context, OnDeviceAiModel.MIGAN_EXTENDER)
 
-        composeRule.setContent {
-            MyApplicationTheme(themeMode = AppThemeMode.PRO_DARK.key) {
-                Box(modifier = Modifier.size(360.dp, 800.dp)) {
-                    ToolkitSheetContent(
-                        onActionSelected = {},
-                        onCloseClick = {}
-                    )
-                }
-            }
-        }
-        composeRule.waitForIdle()
-
-        // 1. Tap Image Upscaler (67 MB > 50 MB) on mobile data -> shows warning dialog
-        composeRule.onNodeWithTag("tool_download_button_image_upscaler").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("mobile_data_warning_dialog").assertIsDisplayed()
-        composeRule.onNodeWithText("Download on mobile data?").assertIsDisplayed()
-
-        // Dismiss warning without starting download
-        composeRule.onNodeWithTag("mobile_data_warning_cancel").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("mobile_data_warning_dialog").assertDoesNotExist()
-        assertTrue(
-            "Upscaler should remain NotDownloaded after cancelling mobile data warning",
-            OnDeviceAiModelManager.observeState(OnDeviceAiModel.REALESRGAN_X4).value is OnDeviceModelState.NotDownloaded
-        )
-
-        // 2. Tap AI Photo Extender (28 MB <= 50 MB) on mobile data -> NO warning dialog, starts immediately
-        composeRule.onNodeWithTag("tool_download_button_ai_photo_extender").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("mobile_data_warning_dialog").assertDoesNotExist()
-
-        // WorkManager unique job is enqueued so download continues even if sheet or app closes
         composeRule.waitUntil(timeoutMillis = 3_000L) {
             val infos = WorkManager.getInstance(context)
                 .getWorkInfosForUniqueWork(ModelDownloadWorker.uniqueWorkName(OnDeviceAiModel.MIGAN_EXTENDER))

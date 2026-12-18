@@ -173,6 +173,105 @@ object PassportSheetRenderer {
     }
 
     /**
+     * Fast interactive preview builder for `PassportPhotoStudioScreen`:
+     * Applies ONLY background cutout/fill + retouch adjustments on the small (<=700px) preview bitmap.
+     * Crop/zoom/tilt and suit drag/scale are rendered strictly on GPU via `Modifier.graphicsLayer`.
+     */
+    suspend fun renderPreviewSourceWithBgAndRetouch(
+        previewSource: Bitmap,
+        maskBuffer: PortraitMaskBuffer?,
+        bgSwatch: PassportBgSwatch,
+        customBgArgb: Int,
+        bgEdgeSoftness: Float,
+        brightness: Float,
+        contrast: Float,
+        warmth: Float,
+        sharpness: Float,
+        bwSignatureInk: Boolean
+    ): Bitmap = withContext(Dispatchers.Default) {
+        val matchingMask = maskBuffer?.takeIf {
+            it.width == previewSource.width && it.height == previewSource.height
+        }
+        val baseBmp = if (bgSwatch != PassportBgSwatch.ORIGINAL && matchingMask != null && !bwSignatureInk) {
+            val targetBgColor = when (bgSwatch) {
+                PassportBgSwatch.CUSTOM -> customBgArgb or (0xFF shl 24)
+                else -> (bgSwatch.argb ?: Color.WHITE) or (0xFF shl 24)
+            }
+            val blurCfg = BlurBackgroundConfig(
+                subjectMode = BlurSubjectMode.PERSON,
+                edgeDetail = ((1f - bgEdgeSoftness.coerceIn(0f, 1f)) * 75f + 18f).roundToInt().coerceIn(10, 95),
+                backgroundMode = BlurBackgroundMode.COLOUR,
+                backgroundColorArgb = targetBgColor,
+                shadowMode = BlurShadowMode.NONE
+            )
+            val srcPx = IntArray(previewSource.width * previewSource.height)
+            previewSource.getPixels(srcPx, 0, previewSource.width, 0, 0, previewSource.width, previewSource.height)
+            BlurBackgroundEngine.renderComposite(
+                sourceBitmap = previewSource,
+                sourcePixels = srcPx,
+                maskBuffer = matchingMask,
+                config = blurCfg
+            )
+        } else {
+            previewSource.copy(Bitmap.Config.ARGB_8888, true)
+        }
+
+        val needsRetouch = bwSignatureInk ||
+            abs(brightness) > 0.01f ||
+            abs(contrast - 1f) > 0.01f ||
+            abs(warmth) > 0.01f ||
+            sharpness > 0.02f
+
+        if (needsRetouch) {
+            val w = baseBmp.width
+            val h = baseBmp.height
+            val px = IntArray(w * h)
+            baseBmp.getPixels(px, 0, w, 0, 0, w, h)
+            PhotoProcessingUtils.applyRetouchInPlace(
+                pixels = px,
+                w = w,
+                h = h,
+                brightness = brightness,
+                contrast = contrast,
+                warmth = warmth,
+                sharpness = sharpness,
+                bwSignatureMode = bwSignatureInk
+            )
+            baseBmp.setPixels(px, 0, w, 0, 0, w, h)
+        }
+        baseBmp
+    }
+
+    /**
+     * Estimates maximum photos that fit cleanly on the selected paper size at 300 DPI.
+     */
+    fun estimateSheetCapacity(
+        sheetConfig: PrintSheetConfig,
+        photoWidthMm: Float,
+        photoHeightMm: Float
+    ): Int {
+        if (sheetConfig.paperPreset == PrintPaperPreset.CUSTOM_GRID) {
+            return sheetConfig.customCols.coerceIn(1, 10) * sheetConfig.customRows.coerceIn(1, 12)
+        }
+        val dpi = sheetConfig.paperPreset.dpi
+        val sheetW = sheetConfig.paperPreset.widthPx
+        val sheetH = sheetConfig.paperPreset.heightPx
+        val marginPx = ((sheetConfig.marginMm / 25.4f) * dpi).roundToInt().coerceAtLeast(12)
+        val gapPx = ((sheetConfig.gapMm.coerceIn(0f, 10f) / 25.4f) * dpi).roundToInt().coerceAtLeast(0)
+        val usableW = max(100, sheetW - marginPx * 2)
+        val usableH = max(100, sheetH - marginPx * 2)
+        val pw = ((photoWidthMm.coerceAtLeast(5f) / 25.4f) * dpi).roundToInt().coerceIn(48, usableW)
+        val ph = ((photoHeightMm.coerceAtLeast(5f) / 25.4f) * dpi).roundToInt().coerceIn(48, usableH)
+        val normalCap = ((usableW + gapPx) / (pw + gapPx)) * ((usableH + gapPx) / (ph + gapPx))
+        val rotCap = if (ph <= usableW && pw <= usableH) {
+            ((usableW + gapPx) / (ph + gapPx)) * ((usableH + gapPx) / (pw + gapPx))
+        } else {
+            0
+        }
+        return max(normalCap, rotCap).coerceAtLeast(1)
+    }
+
+    /**
      * Renders the complete single passport/ID/signature photo at exact target pixel dimensions.
      */
     suspend fun renderSinglePassportPhoto(
@@ -572,45 +671,56 @@ object PassportSheetRenderer {
     /**
      * Renders a crisp 300 DPI multi-customer print sheet (`4×6 in`, `5×7 in`, `A4`, or `Custom Grid`)
      * placing all requested copies of each customer photo cleanly in physical mm dimensions with cut guides.
+     * Passing [scaleFactor] < 1f creates a fast low-memory live UI preview without changing layout math.
      */
     suspend fun renderPrintSheet(
         customers: List<PassportCustomerSlot>,
-        sheetConfig: PrintSheetConfig
+        sheetConfig: PrintSheetConfig,
+        scaleFactor: Float = 1.0f
     ): PrintSheetRenderResult = withContext(Dispatchers.Default) {
-        val dpi = sheetConfig.paperPreset.dpi
-        val sheetW = sheetConfig.paperPreset.widthPx
-        val sheetH = sheetConfig.paperPreset.heightPx
+        val effScale = scaleFactor.coerceIn(0.25f, 1.0f)
+        val dpi = sheetConfig.paperPreset.dpi * effScale
+        val sheetW = (sheetConfig.paperPreset.widthPx * effScale).roundToInt().coerceAtLeast(200)
+        val sheetH = (sheetConfig.paperPreset.heightPx * effScale).roundToInt().coerceAtLeast(200)
         val outBmp = Bitmap.createBitmap(sheetW, sheetH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(outBmp)
         canvas.drawColor(sheetConfig.backgroundArgb or (0xFF shl 24))
 
-        val marginPx = ((sheetConfig.marginMm / 25.4f) * dpi).roundToInt().coerceAtLeast(12)
-        val gapPx = ((sheetConfig.gapMm / 25.4f) * dpi).roundToInt().coerceAtLeast(6)
+        val marginPx = ((sheetConfig.marginMm / 25.4f) * dpi).roundToInt().coerceAtLeast((12 * effScale).roundToInt())
+        val gapPx = ((sheetConfig.gapMm.coerceIn(0f, 10f) / 25.4f) * dpi).roundToInt().coerceAtLeast(0)
 
-        val usableW = max(100, sheetW - marginPx * 2)
-        val usableH = max(100, sheetH - marginPx * 2)
+        val usableW = max(64, sheetW - marginPx * 2)
+        val usableH = max(64, sheetH - marginPx * 2)
 
-        data class SheetItem(val bmp: Bitmap, val w: Int, val h: Int, val rotated90: Boolean)
+        data class SheetItem(val bmp: Bitmap, val w: Int, val h: Int, val rotated90: Boolean, val slotX: Int = -1, val slotY: Int = -1)
         val expandedQueue = mutableListOf<SheetItem>()
         var requestedTotal = 0
 
         if (sheetConfig.paperPreset == PrintPaperPreset.CUSTOM_GRID) {
             val cols = sheetConfig.customCols.coerceIn(1, 10)
             val rows = sheetConfig.customRows.coerceIn(1, 12)
-            val cellW = max(32, (usableW - gapPx * (cols - 1)) / cols)
-            val cellH = max(32, (usableH - gapPx * (rows - 1)) / rows)
+            val cellW = max(24, (usableW - gapPx * (cols - 1)) / cols)
+            val cellH = max(24, (usableH - gapPx * (rows - 1)) / rows)
             for (slot in customers) {
                 val c = slot.copies.coerceAtLeast(1)
                 requestedTotal += c
+                val aspect = (slot.widthMm.coerceAtLeast(1f) / slot.heightMm.coerceAtLeast(1f))
+                    .let {
+                        val b = slot.photoBitmap
+                        if (!b.isRecycled && b.height > 0) b.width.toFloat() / b.height.toFloat() else it
+                    }
+                val fitScale = min(cellW.toFloat() / max(0.2f, aspect), cellH.toFloat())
+                val drawW = (aspect * fitScale).roundToInt().coerceIn(16, cellW)
+                val drawH = fitScale.roundToInt().coerceIn(16, cellH)
                 repeat(c) {
-                    expandedQueue.add(SheetItem(slot.photoBitmap, cellW, cellH, rotated90 = false))
+                    expandedQueue.add(SheetItem(slot.photoBitmap, drawW, drawH, rotated90 = false, slotX = cellW, slotY = cellH))
                 }
             }
         } else {
             val primarySlot = customers.firstOrNull()
             val shouldRotateAll90 = if (primarySlot != null) {
-                val pw = ((primarySlot.widthMm / 25.4f) * dpi).roundToInt().coerceIn(48, usableW)
-                val ph = ((primarySlot.heightMm / 25.4f) * dpi).roundToInt().coerceIn(48, usableH)
+                val pw = ((primarySlot.widthMm / 25.4f) * dpi).roundToInt().coerceIn(24, usableW)
+                val ph = ((primarySlot.heightMm / 25.4f) * dpi).roundToInt().coerceIn(24, usableH)
                 val normalCap = ((usableW + gapPx) / (pw + gapPx)) * ((usableH + gapPx) / (ph + gapPx))
                 val rotCap = if (ph <= usableW && pw <= usableH) {
                     ((usableW + gapPx) / (ph + gapPx)) * ((usableH + gapPx) / (pw + gapPx))
@@ -622,10 +732,10 @@ object PassportSheetRenderer {
                 false
             }
             for (slot in customers) {
-                val rawW = ((slot.widthMm / 25.4f) * dpi).roundToInt().coerceIn(48, usableW)
-                val rawH = ((slot.heightMm / 25.4f) * dpi).roundToInt().coerceIn(48, usableH)
-                val itemW = if (shouldRotateAll90) rawH.coerceIn(48, usableW) else rawW
-                val itemH = if (shouldRotateAll90) rawW.coerceIn(48, usableH) else rawH
+                val rawW = ((slot.widthMm / 25.4f) * dpi).roundToInt().coerceIn(24, usableW)
+                val rawH = ((slot.heightMm / 25.4f) * dpi).roundToInt().coerceIn(24, usableH)
+                val itemW = if (shouldRotateAll90) rawH.coerceIn(24, usableW) else rawW
+                val itemH = if (shouldRotateAll90) rawW.coerceIn(24, usableH) else rawH
                 val c = slot.copies.coerceAtLeast(1)
                 requestedTotal += c
                 repeat(c) {
@@ -638,7 +748,7 @@ object PassportSheetRenderer {
         val cutGuidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             color = 0xFFCBD5E1.toInt()
-            strokeWidth = 1.5f
+            strokeWidth = max(1f, 1.5f * effScale)
         }
 
         var cursorX = marginPx
@@ -646,34 +756,60 @@ object PassportSheetRenderer {
         var currentRowMaxH = 0
         var placedCount = 0
 
-        for ((bmp, itemW, itemH, rotated90) in expandedQueue) {
-            if (bmp.isRecycled) continue
-            if (cursorX + itemW > sheetW - marginPx) {
-                cursorX = marginPx
-                cursorY += currentRowMaxH + gapPx
-                currentRowMaxH = 0
+        if (sheetConfig.paperPreset == PrintPaperPreset.CUSTOM_GRID) {
+            val cols = sheetConfig.customCols.coerceIn(1, 10)
+            val rows = sheetConfig.customRows.coerceIn(1, 12)
+            val cellW = max(24, (usableW - gapPx * (cols - 1)) / cols)
+            val cellH = max(24, (usableH - gapPx * (rows - 1)) / rows)
+            val maxCells = cols * rows
+            for (item in expandedQueue) {
+                if (item.bmp.isRecycled) continue
+                if (placedCount >= maxCells) break
+                val colIdx = placedCount % cols
+                val rowIdx = placedCount / cols
+                val cellLeft = marginPx + colIdx * (cellW + gapPx)
+                val cellTop = marginPx + rowIdx * (cellH + gapPx)
+                val left = cellLeft + (cellW - item.w) / 2
+                val top = cellTop + (cellH - item.h) / 2
+                val dst = Rect(left, top, left + item.w, top + item.h)
+                canvas.drawBitmap(item.bmp, null, dst, imgPaint)
+                if (sheetConfig.drawCutGuides) {
+                    canvas.drawRect(RectF(dst), cutGuidePaint)
+                    drawCornerTicks(canvas, dst, cutGuidePaint.apply { color = 0xFF64748B.toInt() })
+                    cutGuidePaint.color = 0xFFCBD5E1.toInt()
+                }
+                placedCount++
             }
-            if (cursorY + itemH > sheetH - marginPx) {
-                break
+        } else {
+            for ((bmp, itemW, itemH, rotated90) in expandedQueue) {
+                if (bmp.isRecycled) continue
+                if (cursorX + itemW > sheetW - marginPx) {
+                    cursorX = marginPx
+                    cursorY += currentRowMaxH + gapPx
+                    currentRowMaxH = 0
+                }
+                if (cursorY + itemH > sheetH - marginPx) {
+                    break
+                }
+                val dst = Rect(cursorX, cursorY, cursorX + itemW, cursorY + itemH)
+                if (rotated90) {
+                    canvas.save()
+                    canvas.translate(dst.right.toFloat(), dst.top.toFloat())
+                    canvas.rotate(90f)
+                    canvas.drawBitmap(bmp, null, Rect(0, 0, itemH, itemW), imgPaint)
+                    canvas.restore()
+                } else {
+                    canvas.drawBitmap(bmp, null, dst, imgPaint)
+                }
+                if (sheetConfig.drawCutGuides) {
+                    canvas.drawRect(RectF(dst), cutGuidePaint)
+                    drawCornerTicks(canvas, dst, cutGuidePaint.apply { color = 0xFF64748B.toInt() })
+                    cutGuidePaint.color = 0xFFCBD5E1.toInt()
+                }
+                cursorX += itemW + gapPx
+                currentRowMaxH = max(currentRowMaxH, itemH)
+                placedCount++
             }
-            val dst = Rect(cursorX, cursorY, cursorX + itemW, cursorY + itemH)
-            if (rotated90) {
-                canvas.save()
-                canvas.translate(dst.right.toFloat(), dst.top.toFloat())
-                canvas.rotate(90f)
-                canvas.drawBitmap(bmp, null, Rect(0, 0, itemH, itemW), imgPaint)
-                canvas.restore()
-            } else {
-                canvas.drawBitmap(bmp, null, dst, imgPaint)
-            }
-            if (sheetConfig.drawCutGuides) {
-                canvas.drawRect(RectF(dst), cutGuidePaint)
-                drawCornerTicks(canvas, dst, cutGuidePaint.apply { color = 0xFF64748B.toInt() })
-                cutGuidePaint.color = 0xFFCBD5E1.toInt()
-            }
-            cursorX += itemW + gapPx
-            currentRowMaxH = max(currentRowMaxH, itemH)
-            placedCount++
         }
 
         val note = if (placedCount < requestedTotal) {
