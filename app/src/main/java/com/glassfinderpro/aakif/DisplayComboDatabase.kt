@@ -88,6 +88,10 @@ class DisplayComboRepository(private val dao: DisplayComboDao) {
         dao.deleteByCacheKey(DisplayComboEngine.buildPartCacheKey(modelKey, partType))
     }
 
+    suspend fun deleteByCacheKey(cacheKey: String) {
+        dao.deleteByCacheKey(cacheKey)
+    }
+
     suspend fun clearAll() {
         dao.clearAll()
     }

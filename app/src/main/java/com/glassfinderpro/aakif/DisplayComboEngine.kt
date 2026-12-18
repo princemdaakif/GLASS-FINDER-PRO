@@ -3,7 +3,9 @@ package com.glassfinderpro.aakif
 import androidx.compose.runtime.Immutable
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 import java.net.URLEncoder
+import java.util.Calendar
 import java.util.Locale
 
 /**
@@ -98,17 +100,26 @@ data class AiModeExtractionPayload(
     val status: String,
     val text: String,
     val bullets: List<String> = emptyList(),
+    val sources: List<String> = emptyList(),
+    val hasFeedbackBar: Boolean = false,
+    val blocked: Boolean = false,
+    val blockReason: String = "",
+    val debugCount: Int = 0,
     val isStreaming: Boolean = false
 )
 
 /**
  * Builds the dynamic part-aware Google Search AI Mode (`udm=50`) URL, runs a hardened
- * read-only DOM extraction script (zero `@JavascriptInterface` bridges, strips echoed prompt text),
- * and handles Room entity serialization using `"${partType.name}::${normalizedQuery}"` cache keys.
+ * read-only DOM extraction script (zero `@JavascriptInterface` bridges, per-node echo filter,
+ * inline citation stripping, feedback-bar completion detection), and handles Room entity
+ * serialization using `"${partType.name}::${normalizedQuery}"` cache keys.
  */
 object DisplayComboEngine {
 
     private val MULTI_SPACE = Regex("\\s+")
+
+    const val POLL_INTERVAL_MS = 600L
+    const val HARD_TIMEOUT_MS = 25_000L
 
     fun normalizeModelKey(raw: String): String = DisplayComboParser.normalizeModelKey(raw)
 
@@ -166,39 +177,71 @@ object DisplayComboEngine {
 
     /**
      * Read-only DOM extraction JS (zero `@JavascriptInterface` bridges):
-     * - Detects CAPTCHA/sorry pages & cookie consent gates.
-     * - Detects active AI Mode streaming/thinking indicators so we wait for real output.
-     * - Strips prompt-echo headers, search bars, nav/footer chrome, scripts, and styles.
-     * - Extracts real DOM `<li>` bullets alongside cleaned response text.
+     * - Detects genuine CAPTCHA/sorry/consent blocks ONLY (never pauses on normal "Sign in" button).
+     * - Recursively scans `ul li, ol li, [role="listitem"]` including open `shadowRoot` trees.
+     * - Skips chrome containers (`header`, `nav`, `footer`, `form`, search/navigation/banner roles, inputs).
+     * - Clones each candidate `<li>`, removes citation badge links/superscripts/source buttons while
+     *   preserving dotted-underline inline model spans/links, and harvests domains into `sources[]`.
+     * - Applies per-node prompt echo filtering (never rejects the whole page for an echoed prompt bubble).
+     * - Falls back to main-content bulleted plain lines (`•`, `-`, `*`) if no DOM list items exist.
+     * - Detects AI Mode completion feedback toolbar (`good response`, `bad response`, `thumbs up`,
+     *   `thumbs down`, `copy`, `share`) so Kotlin stops polling immediately when rendering finishes.
      */
     fun buildExtractionJs(): String = """
         (function() {
             try {
                 var href = (window.location.href || '').toLowerCase();
                 var body = document.body;
-                if (!body) return JSON.stringify({ status: 'loading', text: '', bullets: [], streaming: true });
-
-                var rawBody = (body.innerText || '').trim();
-                var lowerBody = rawBody.toLowerCase();
-
-                if (href.indexOf('/sorry/') !== -1 ||
-                    lowerBody.indexOf('unusual traffic') !== -1 ||
-                    lowerBody.indexOf('not a robot') !== -1 ||
-                    document.querySelector('form#captcha-form, iframe[src*="recaptcha"]')) {
-                    return JSON.stringify({ status: 'captcha', text: '', bullets: [], streaming: false });
+                if (!body) {
+                    return JSON.stringify({
+                        items: [],
+                        sources: [],
+                        hasFeedbackBar: false,
+                        blocked: false,
+                        blockReason: '',
+                        debugCount: 0,
+                        text: ''
+                    });
                 }
 
-                if (href.indexOf('consent.google') !== -1 ||
-                    lowerBody.indexOf('before you continue to google') !== -1) {
-                    return JSON.stringify({ status: 'consent', text: '', bullets: [], streaming: false });
+                var rawBody = (body.innerText || '');
+                var lowerBody = rawBody.toLowerCase();
+
+                var blocked = false;
+                var blockReason = '';
+                if (href.indexOf('/sorry/') !== -1 ||
+                    lowerBody.indexOf('unusual traffic') !== -1 ||
+                    lowerBody.indexOf("i'm not a robot") !== -1 ||
+                    lowerBody.indexOf("verify you're human") !== -1 ||
+                    !!document.querySelector('form#captcha-form, iframe[src*="recaptcha"]')) {
+                    blocked = true;
+                    blockReason = 'captcha';
+                } else if (lowerBody.indexOf('before you continue to google') !== -1) {
+                    blocked = true;
+                    blockReason = 'consent';
+                }
+
+                if (blocked) {
+                    return JSON.stringify({
+                        items: [],
+                        sources: [],
+                        hasFeedbackBar: false,
+                        blocked: true,
+                        blockReason: blockReason,
+                        debugCount: 0,
+                        text: ''
+                    });
                 }
 
                 var echoMarkers = [
                     'act as a mobile spare-parts',
                     'indian repair technicians',
-                    'when i send a phone model name',
-                    'output only a clean bulleted list',
-                    'zero introductory text',
+                    'output only',
+                    'zero introductory',
+                    'ai mode reply for',
+                    'ask anything',
+                    'all mode',
+                    'when i send a phone model',
                     'zero explanations',
                     'zero extra messages',
                     'infinix, tecno, itel',
@@ -211,6 +254,7 @@ object DisplayComboEngine {
                     'rear camera lens glass',
                     'power on-off & volume'
                 ];
+
                 function isEcho(s) {
                     var l = (s || '').toLowerCase();
                     for (var k = 0; k < echoMarkers.length; k++) {
@@ -219,118 +263,289 @@ object DisplayComboEngine {
                     return false;
                 }
 
-                var isStreaming = false;
-                if (document.querySelector('[aria-busy="true"], [role="progressbar"]')) {
-                    isStreaming = true;
-                }
-                var statusEls = document.querySelectorAll('[role="status"], .m3-progress, [data-loading="true"]');
-                for (var s = 0; s < statusEls.length; s++) {
-                    var st = (statusEls[s].innerText || '').toLowerCase();
-                    if (st.indexOf('thinking') !== -1 || st.indexOf('searching') !== -1 || st.indexOf('generating') !== -1) {
-                        isStreaming = true;
-                    }
-                }
+                var domainRegex = /^(?:https?:\/\/)?(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*(?:\.(?:in|com|net|org|co\.in|io|tech|info|me|app))(?:\/\S*)?$/i;
+                var trailingDomainRegex = /\s+[a-z0-9.-]+\.(?:in|com|net|org|co\.in)\s*$/i;
+                var leadingBulletRegex = /^[•\-*▪▸→·]\s*/;
+                var phoneBrandHint = /\b(oppo|vivo|realme|redmi|xiaomi|poco|samsung|galaxy|oneplus|iqoo|motorola|moto|infinix|tecno|itel|honor|huawei|nokia|nothing|cmf|lava|pixel|asus|zte|nubia|lenovo|sony|meizu)\b/i;
 
-                var containers = document.querySelectorAll(
-                    '[data-container-id="main-col"], [data-attrid="SGE"], [data-scope-id="turn"], [data-subtree="aimc"], [data-subtree="mfc"], main, #rso, #search'
-                );
-
-                var bullets = [];
-                var seenBullets = {};
-                function collectBullets(root) {
-                    if (!root) return;
-                    var items = root.querySelectorAll('ul li, ol li');
-                    for (var i = 0; i < items.length; i++) {
-                        var li = items[i];
-                        if (li.closest('header, nav, footer, [role="navigation"], [role="search"]')) continue;
-                        var t = (li.innerText || '').replace(/\s+/g, ' ').trim();
-                        if (t.length < 3 || t.length > 180) continue;
-                        if (isEcho(t)) continue;
-                        var key = t.toLowerCase();
-                        if (!seenBullets[key]) {
-                            seenBullets[key] = true;
-                            bullets.push(t);
+                function isInsideChrome(el) {
+                    var cur = el;
+                    while (cur) {
+                        if (cur.nodeType === 1) {
+                            var tag = (cur.tagName || '').toLowerCase();
+                            if (tag === 'header' || tag === 'nav' || tag === 'footer' ||
+                                tag === 'form' || tag === 'input' || tag === 'textarea') {
+                                return true;
+                            }
+                            var role = (cur.getAttribute('role') || '').toLowerCase();
+                            if (role === 'search' || role === 'navigation' || role === 'banner') {
+                                return true;
+                            }
                         }
-                        if (bullets.length >= 40) return;
+                        if (cur.parentNode) {
+                            cur = cur.parentNode;
+                        } else if (cur.host) {
+                            cur = cur.host;
+                        } else {
+                            cur = null;
+                        }
+                    }
+                    return false;
+                }
+
+                function collectAcrossShadows(root, selector, out, seenNodes) {
+                    if (!root || !root.querySelectorAll) return;
+                    var matched = root.querySelectorAll(selector);
+                    for (var i = 0; i < matched.length; i++) {
+                        var node = matched[i];
+                        if (seenNodes.indexOf(node) === -1) {
+                            seenNodes.push(node);
+                            out.push(node);
+                        }
+                    }
+                    var all = root.querySelectorAll('*');
+                    for (var j = 0; j < all.length; j++) {
+                        var sr = all[j].shadowRoot;
+                        if (sr) {
+                            collectAcrossShadows(sr, selector, out, seenNodes);
+                        }
                     }
                 }
 
-                for (var c = 0; c < containers.length; c++) {
-                    collectBullets(containers[c]);
-                    if (bullets.length >= 25) break;
-                }
-                if (bullets.length === 0) {
-                    collectBullets(body);
-                }
+                var items = [];
+                var seenItems = {};
+                var sources = [];
+                var seenSources = {};
 
-                var bestText = '';
-                for (var j = 0; j < containers.length; j++) {
-                    var el = containers[j];
-                    var txt = (el.innerText || '').trim();
-                    if (txt.length === 0) continue;
-                    var lines = txt.split('\n');
-                    var kept = [];
-                    for (var n = 0; n < lines.length; n++) {
-                        var ln = lines[n].trim();
-                        if (ln.length < 3 || isEcho(ln)) continue;
-                        kept.push(ln);
-                    }
-                    var joined = kept.join('\n').trim();
-                    if (joined.length > bestText.length) {
-                        bestText = joined;
+                function pushSource(raw) {
+                    var clean = (raw || '').replace(/\s+/g, ' ').trim();
+                    if (!clean || clean.length < 4 || clean.length > 80) return;
+                    var key = clean.toLowerCase();
+                    if (!seenSources[key] && sources.length < 30) {
+                        seenSources[key] = true;
+                        sources.push(clean);
                     }
                 }
 
-                if (bestText.length < 40) {
-                    var bodyLines = rawBody.split('\n');
-                    var fallback = [];
-                    for (var b = 0; b < bodyLines.length; b++) {
-                        var bl = bodyLines[b].trim();
-                        if (bl.length < 3 || isEcho(bl)) continue;
-                        fallback.push(bl);
-                    }
-                    bestText = fallback.join('\n').trim();
+                function isDomainLikeText(text) {
+                    var t = (text || '').replace(/\s+/g, ' ').trim();
+                    if (!t) return false;
+                    if (phoneBrandHint.test(t) && t.indexOf('.') === -1) return false;
+                    return domainRegex.test(t) || (/\.(?:in|com|net|org|co\.in)\b/i.test(t) && !/\s/.test(t));
                 }
 
-                var trimmed = bestText.slice(0, 12000);
-                var hasUsefulBullets = bullets.length >= 1;
-                var hasUsefulText = trimmed.length >= 45 && !isEcho(trimmed);
-                var status = (hasUsefulBullets || hasUsefulText) ? 'ready' : 'loading';
+                function cleanCandidateText(li) {
+                    var clone = li.cloneNode(true);
+
+                    // Remove superscripts and explicit source/learn-more chrome
+                    var noiseEls = clone.querySelectorAll('sup, [aria-label*="source" i], [aria-label*="Learn more" i]');
+                    for (var n = noiseEls.length - 1; n >= 0; n--) {
+                        var ne = noiseEls[n];
+                        var neText = (ne.textContent || '').trim();
+                        if (isDomainLikeText(neText)) pushSource(neText);
+                        if (ne.parentNode) ne.parentNode.removeChild(ne);
+                    }
+
+                    // Remove trailing citation badge links while preserving dotted-underline inline model spans/links
+                    var links = clone.querySelectorAll('a[href^="http"]');
+                    for (var a = links.length - 1; a >= 0; a--) {
+                        var anchor = links[a];
+                        var aText = (anchor.textContent || '').replace(/\s+/g, ' ').trim();
+                        var aLabel = (anchor.getAttribute('aria-label') || '').toLowerCase();
+                        var looksLikeCitation = isDomainLikeText(aText) ||
+                            aLabel.indexOf('source') !== -1 ||
+                            aLabel.indexOf('learn more') !== -1 ||
+                            (aText.length <= 2 && !phoneBrandHint.test(aText));
+                        if (looksLikeCitation) {
+                            if (isDomainLikeText(aText)) {
+                                pushSource(aText);
+                            } else {
+                                try {
+                                    var parsedUrl = new URL(anchor.getAttribute('href') || '');
+                                    if (parsedUrl.hostname) pushSource(parsedUrl.hostname.replace(/^www\./i, ''));
+                                } catch (_u) {}
+                            }
+                            if (anchor.parentNode) anchor.parentNode.removeChild(anchor);
+                        }
+                    }
+
+                    // Remove source/icon buttons nested inside list items
+                    var btns = clone.querySelectorAll('button');
+                    for (var b = btns.length - 1; b >= 0; b--) {
+                        var btn = btns[b];
+                        var bText = (btn.textContent || '').replace(/\s+/g, ' ').trim();
+                        var bLabel = (btn.getAttribute('aria-label') || '').toLowerCase();
+                        if (!bText || bText.length <= 2 || isDomainLikeText(bText) ||
+                            bLabel.indexOf('source') !== -1 || bLabel.indexOf('learn more') !== -1 ||
+                            bLabel.indexOf('view') !== -1 || bLabel.indexOf('related') !== -1) {
+                            if (isDomainLikeText(bText)) pushSource(bText);
+                            if (btn.parentNode) btn.parentNode.removeChild(btn);
+                        }
+                    }
+
+                    // Read text carefully without mashing adjacent block elements together
+                    var raw = (clone.textContent || '').replace(/[\u00A0\s]+/g, ' ').trim();
+                    raw = raw.replace(leadingBulletRegex, '').trim();
+                    var mDom = raw.match(trailingDomainRegex);
+                    if (mDom && mDom[0]) {
+                        pushSource(mDom[0].trim());
+                        raw = raw.replace(trailingDomainRegex, '').trim();
+                    }
+                    return raw;
+                }
+
+                var listNodes = [];
+                var seenListNodes = [];
+                collectAcrossShadows(document, 'ul li, ol li, [role="listitem"]', listNodes, seenListNodes);
+
+                var debugCount = listNodes.length;
+                for (var i = 0; i < listNodes.length; i++) {
+                    var li = listNodes[i];
+                    if (isInsideChrome(li)) continue;
+                    var text = cleanCandidateText(li);
+                    if (text.length < 3 || text.length > 180) continue;
+                    if (isEcho(text)) continue;
+                    var itemKey = text.toLowerCase();
+                    if (!seenItems[itemKey]) {
+                        seenItems[itemKey] = true;
+                        items.push(text);
+                    }
+                    if (items.length >= 60) break;
+                }
+
+                // Fallback plain-line scan for div-based bullet lists
+                var mainContainer = document.querySelector('main, [data-container-id="main-col"], [data-subtree="aimc"], [data-subtree="mfc"], #rso') || body;
+                var mainLines = (mainContainer.innerText || rawBody).split(/\r?\n/);
+                var keptLines = [];
+                for (var l = 0; l < mainLines.length; l++) {
+                    var ln = (mainLines[l] || '').replace(/\s+/g, ' ').trim();
+                    if (ln.length < 3 || isEcho(ln)) continue;
+                    if (keptLines.length < 180) keptLines.push(ln);
+                    if (items.length === 0 && /^[•\-*▪▸]\s+/.test(ln)) {
+                        var candidate = ln.replace(leadingBulletRegex, '').trim();
+                        var md = candidate.match(trailingDomainRegex);
+                        if (md && md[0]) {
+                            pushSource(md[0].trim());
+                            candidate = candidate.replace(trailingDomainRegex, '').trim();
+                        }
+                        if (candidate.length >= 3 && candidate.length <= 180 && !isEcho(candidate)) {
+                            var ck = candidate.toLowerCase();
+                            if (!seenItems[ck]) {
+                                seenItems[ck] = true;
+                                items.push(candidate);
+                            }
+                        }
+                    }
+                }
+
+                // Completion feedback toolbar detection (below main response)
+                var hasFeedbackBar = false;
+                var actionNodes = [];
+                var seenActionNodes = [];
+                collectAcrossShadows(document, 'button, [role="button"], a[role="button"]', actionNodes, seenActionNodes);
+                for (var f = 0; f < actionNodes.length; f++) {
+                    var ctrl = actionNodes[f];
+                    if (isInsideChrome(ctrl)) continue;
+                    var label = ((ctrl.getAttribute('aria-label') || '') + ' ' + (ctrl.getAttribute('title') || '')).toLowerCase();
+                    if (label.indexOf('good response') !== -1 ||
+                        label.indexOf('bad response') !== -1 ||
+                        label.indexOf('thumbs up') !== -1 ||
+                        label.indexOf('thumbs down') !== -1 ||
+                        label.indexOf('copy') !== -1 ||
+                        label.indexOf('share') !== -1) {
+                        hasFeedbackBar = true;
+                        break;
+                    }
+                }
+
+                var excerpt = keptLines.join('\n').slice(0, 8000);
                 return JSON.stringify({
-                    status: status,
-                    text: trimmed,
-                    bullets: bullets,
-                    streaming: isStreaming
+                    items: items,
+                    sources: sources,
+                    hasFeedbackBar: hasFeedbackBar,
+                    blocked: false,
+                    blockReason: '',
+                    debugCount: debugCount,
+                    text: excerpt
                 });
             } catch (e) {
-                return JSON.stringify({ status: 'loading', text: '', bullets: [], streaming: true });
+                return JSON.stringify({
+                    items: [],
+                    sources: [],
+                    hasFeedbackBar: false,
+                    blocked: false,
+                    blockReason: '',
+                    debugCount: 0,
+                    text: ''
+                });
             }
         })();
     """.trimIndent()
 
+    /**
+     * Decodes the double-encoded JSON string returned by `WebView.evaluateJavascript(...)`
+     * safely using [JSONTokener] before parsing with [JSONObject].
+     */
     fun parseJsPayloadDetailed(evalResult: String?): AiModeExtractionPayload {
-        if (evalResult.isNullOrBlank() || evalResult == "null") {
+        if (evalResult.isNullOrBlank() || evalResult == "null" || evalResult == "undefined") {
             return AiModeExtractionPayload(status = "loading", text = "", bullets = emptyList(), isStreaming = true)
         }
         return try {
-            val unwrapped = if (evalResult.startsWith("\"") && evalResult.endsWith("\"")) {
-                JSONArray("[$evalResult]").getString(0)
-            } else {
-                evalResult
+            val decoded = JSONTokener(evalResult.trim()).nextValue()
+            val jsonString = when (decoded) {
+                is String -> decoded
+                is JSONObject -> decoded.toString()
+                else -> return AiModeExtractionPayload(
+                    status = "loading",
+                    text = "",
+                    bullets = emptyList(),
+                    isStreaming = true
+                )
             }
-            val obj = JSONObject(unwrapped)
-            val status = obj.optString("status", "loading")
+            val obj = JSONObject(jsonString)
+
+            val blocked = obj.optBoolean("blocked", false)
+            val blockReason = obj.optString("blockReason", "")
+            val hasFeedbackBar = obj.optBoolean("hasFeedbackBar", false)
+            val debugCount = obj.optInt("debugCount", 0)
             val text = obj.optString("text", "")
-            val streaming = obj.optBoolean("streaming", false)
-            val bulletsArr = obj.optJSONArray("bullets")
-            val bullets = mutableListOf<String>()
-            if (bulletsArr != null) {
-                for (i in 0 until bulletsArr.length()) {
-                    val item = bulletsArr.optString(i).trim()
-                    if (item.isNotEmpty()) bullets.add(item)
+
+            val itemsArr = obj.optJSONArray("items") ?: obj.optJSONArray("bullets")
+            val items = mutableListOf<String>()
+            if (itemsArr != null) {
+                for (i in 0 until itemsArr.length()) {
+                    val item = itemsArr.optString(i).trim()
+                    if (item.isNotEmpty()) items.add(item)
                 }
             }
-            AiModeExtractionPayload(status = status, text = text, bullets = bullets, isStreaming = streaming)
+
+            val sourcesArr = obj.optJSONArray("sources")
+            val sources = mutableListOf<String>()
+            if (sourcesArr != null) {
+                for (i in 0 until sourcesArr.length()) {
+                    val src = sourcesArr.optString(i).trim()
+                    if (src.isNotEmpty()) sources.add(src)
+                }
+            }
+
+            val status = when {
+                blocked && blockReason == "consent" -> "consent"
+                blocked -> "captcha"
+                items.isNotEmpty() || text.length >= 40 -> "ready"
+                else -> obj.optString("status", "loading")
+            }
+
+            AiModeExtractionPayload(
+                status = status,
+                text = text,
+                bullets = items,
+                sources = sources,
+                hasFeedbackBar = hasFeedbackBar,
+                blocked = blocked,
+                blockReason = blockReason,
+                debugCount = debugCount,
+                isStreaming = !blocked && !hasFeedbackBar && items.isEmpty()
+            )
         } catch (_: Exception) {
             AiModeExtractionPayload(status = "loading", text = "", bullets = emptyList(), isStreaming = true)
         }
@@ -364,6 +579,31 @@ object DisplayComboEngine {
             diffSec < 3600L -> "${diffSec / 60L}m ago"
             diffSec < 86_400L -> "${diffSec / 3600L}h ago"
             diffSec < 86_400L * 30L -> "${diffSec / 86_400L}d ago"
+            else -> "${diffSec / (86_400L * 30L)}mo ago"
+        }
+    }
+
+    fun formatHistoryTimestamp(timestampMs: Long, nowMs: Long = System.currentTimeMillis()): String {
+        val diffSec = ((nowMs - timestampMs).coerceAtLeast(0L)) / 1000L
+        if (diffSec < 60L) return "Just now"
+        if (diffSec < 3600L) return "${diffSec / 60L}m ago"
+
+        val nowCal = Calendar.getInstance().apply { timeInMillis = nowMs }
+        val tsCal = Calendar.getInstance().apply { timeInMillis = timestampMs }
+        val sameYear = nowCal.get(Calendar.YEAR) == tsCal.get(Calendar.YEAR)
+        val sameDay = sameYear && nowCal.get(Calendar.DAY_OF_YEAR) == tsCal.get(Calendar.DAY_OF_YEAR)
+        if (sameDay) return "Today"
+
+        val yesterdayCal = Calendar.getInstance().apply {
+            timeInMillis = nowMs
+            add(Calendar.DAY_OF_YEAR, -1)
+        }
+        val isYesterday = yesterdayCal.get(Calendar.YEAR) == tsCal.get(Calendar.YEAR) &&
+            yesterdayCal.get(Calendar.DAY_OF_YEAR) == tsCal.get(Calendar.DAY_OF_YEAR)
+        if (isYesterday) return "Yesterday"
+
+        return when {
+            diffSec < 86_400L * 30L -> "${(diffSec / 86_400L).coerceAtLeast(2L)}d ago"
             else -> "${diffSec / (86_400L * 30L)}mo ago"
         }
     }

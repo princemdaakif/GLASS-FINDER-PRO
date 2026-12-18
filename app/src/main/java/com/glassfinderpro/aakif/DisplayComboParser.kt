@@ -6,13 +6,17 @@ import java.util.Locale
  * Pure Kotlin parser that extracts clean, deduplicated cross-compatible phone model lists
  * from real Google Search AI Mode (`udm=50`) DOM bullets (`<li>`) and text.
  *
- * Explicitly strips echoed prompt instructions, search chrome, and any placeholder text so
- * callers never mistake the user's own prompt for an AI response.
+ * Strips leading bullet markers, trailing bare domain suffixes (e.g. `universaldisplay.in`),
+ * echoed prompt instructions, and search chrome while preserving legitimate parenthetical tags
+ * such as `(India)`, `(V2338)`, and `(4G / 5G)` as well as exact model casing.
  */
 object DisplayComboParser {
 
     private val NON_ALNUM_SPACE = Regex("[^A-Za-z0-9+()\\-/ ]+")
     private val MULTI_SPACE = Regex("\\s+")
+    private val LEADING_BULLET_REGEX = Regex("""^(?:[•\-*▪▸→·]\s*|\d{1,2}[.)]\s+)+""")
+    private val TRAILING_DOMAIN_REGEX = Regex("""\s+[a-z0-9.-]+\.(?:in|com|net|org|co\.in)\s*$""", RegexOption.IGNORE_CASE)
+    private val BARE_DOMAIN_REGEX = Regex("""^[a-z0-9.-]+\.(?:in|com|net|org|co\.in)$""", RegexOption.IGNORE_CASE)
 
     // Prompt sentences echoed back inside Google AI Mode's query header
     private val PROMPT_ECHO_MARKERS = listOf(
@@ -33,10 +37,13 @@ object DisplayComboParser {
         "power on-off & volume",
         "infinix, tecno, itel",
         "output only a clean bulleted list",
-        "zero introductory text",
+        "output only",
+        "zero introductory",
         "zero explanations",
         "zero extra messages",
-        "ai mode reply for"
+        "ai mode reply for",
+        "ask anything",
+        "all mode"
     )
 
     // Known phone brands for recognizing legitimate cross-compatible models
@@ -91,7 +98,9 @@ object DisplayComboParser {
      * True only when we extracted genuine AI Mode content (never empty, never just prompt echo).
      */
     fun isMeaningfulAnswer(rawText: String, bullets: List<String> = emptyList()): Boolean {
-        val cleanBullets = bullets.map { it.trim() }.filter { it.length in 3..140 && !isPromptEcho(it) && !isUiNoiseLine(it) }
+        val cleanBullets = bullets
+            .map { stripTrailingDomain(cleanBulletPrefix(it)) }
+            .filter { it.length in 3..140 && !isPromptEcho(it) && !isUiNoiseLine(it) }
         if (cleanBullets.any { PHONE_BRAND_REGEX.containsMatchIn(it) }) return true
 
         val nonEchoLines = rawText
@@ -144,21 +153,23 @@ object DisplayComboParser {
             .replace("\r\n", "\n")
             .replace('\r', '\n')
             .lineSequence()
-            .map { it.trim().replace(MULTI_SPACE, " ") }
+            .map { stripTrailingDomain(it.trim().replace(MULTI_SPACE, " ")) }
             .filter { line ->
                 line.length in 3..260 &&
                     !isPromptEcho(line) &&
                     !isUiNoiseLine(line) &&
+                    !BARE_DOMAIN_REGEX.matches(line) &&
                     !line.startsWith("Model:", ignoreCase = true)
             }
             .toList()
 
         val cleanedBullets = bullets
-            .map { it.trim().replace(MULTI_SPACE, " ") }
+            .map { stripTrailingDomain(it.trim().replace(MULTI_SPACE, " ")) }
             .filter { b ->
                 b.length in 3..180 &&
                     !isPromptEcho(b) &&
                     !isUiNoiseLine(b) &&
+                    !BARE_DOMAIN_REGEX.matches(b) &&
                     !b.startsWith("Model:", ignoreCase = true)
             }
 
@@ -190,15 +201,15 @@ object DisplayComboParser {
                 noteLines.add(cleanBulletPrefix(line))
             }
 
-            val stripped = cleanBulletPrefix(line)
+            val stripped = stripTrailingDomain(cleanBulletPrefix(line))
             val isTextBullet = line.startsWith("•") || line.startsWith("-") || line.startsWith("*") ||
                 line.startsWith("▪") || line.startsWith("▸") ||
                 Regex("""^\d{1,2}[.)]\s+""").containsMatchIn(line)
 
             val candidateChunks = mutableListOf<String>()
             when {
-                stripped.contains(" / ") && PHONE_BRAND_REGEX.containsMatchIn(stripped) -> {
-                    candidateChunks.addAll(stripped.split(" / "))
+                hasSlashOutsideParens(stripped) && PHONE_BRAND_REGEX.containsMatchIn(stripped) -> {
+                    candidateChunks.addAll(splitOutsideParens(stripped, " / "))
                 }
                 stripped.contains(",") && (fromDomBullet || isTextBullet) && PHONE_BRAND_REGEX.containsMatchIn(stripped) -> {
                     candidateChunks.addAll(stripped.split(","))
@@ -206,12 +217,12 @@ object DisplayComboParser {
                 (fromDomBullet || isTextBullet) && PHONE_BRAND_REGEX.containsMatchIn(stripped) -> {
                     candidateChunks.add(stripped)
                 }
-                stripped.length <= 68 && PHONE_BRAND_REGEX.containsMatchIn(stripped) -> {
+                stripped.length <= 72 && PHONE_BRAND_REGEX.containsMatchIn(stripped) -> {
                     candidateChunks.add(stripped)
                 }
                 else -> {
                     val inlineRegex = Regex(
-                        """\b((?:OPPO|VIVO|REALME|REDMI|XIAOMI|POCO|SAMSUNG\s+GALAXY|GALAXY|ONEPLUS|IQOO|MOTOROLA|MOTO|INFINIX|TECNO|ITEL|HONOR|NOKIA|NOTHING|CMF|LAVA|GOOGLE\s+PIXEL|PIXEL)\s+[A-Z0-9][A-Za-z0-9+ ]{0,26}?)(?=\s*(?:[,.;:()/\n]|and\b|or\b|is\b|are\b|has\b|with\b|also\b|share|same|combo|folder|display|lcd|oled|screen|touch|battery|charging|$))""",
+                        """\b((?:OPPO|VIVO|REALME|REDMI|XIAOMI|POCO|SAMSUNG\s+GALAXY|GALAXY|ONEPLUS|IQOO|MOTOROLA|MOTO|INFINIX|TECNO|ITEL|HONOR|NOKIA|NOTHING|CMF|LAVA|GOOGLE\s+PIXEL|PIXEL)\s+[A-Z0-9][A-Za-z0-9+ ]{0,26}(?:\s*\([^)]{1,24}\))?)(?=\s*(?:[,.;:/\n]|and\b|or\b|is\b|are\b|has\b|with\b|also\b|share|same|combo|folder|display|lcd|oled|screen|touch|battery|charging|$))""",
                         RegexOption.IGNORE_CASE
                     )
                     inlineRegex.findAll(stripped).forEach { m ->
@@ -230,27 +241,27 @@ object DisplayComboParser {
                 val confidence = inferConfidence(line, fromDomBullet)
                 val note = extractShortNote(line, rawChunk, cand)
                 compatible.add(CompatibleComboModel(cand, confidence, note))
-                if (compatible.size >= 30) return
+                if (compatible.size >= 40) return
             }
         }
 
         // Priority 1: real DOM <li> bullets from Google AI Mode
         for (bullet in cleanedBullets) {
             consumeCandidateLine(bullet, fromDomBullet = true)
-            if (compatible.size >= 30) break
+            if (compatible.size >= 40) break
         }
         // Priority 2: fallback / additional lines from non-echo main content
-        if (compatible.size < 30) {
+        if (compatible.size < 40) {
             for (line in cleanedLines) {
                 consumeCandidateLine(line, fromDomBullet = false)
-                if (compatible.size >= 30) break
+                if (compatible.size >= 40) break
             }
         }
 
         val excerptSource = if (cleanedBullets.isNotEmpty() && compatible.isNotEmpty()) {
-            cleanedBullets.take(24).joinToString("\n") { "• $it" }
+            cleanedBullets.take(30).joinToString("\n") { "• ${cleanBulletPrefix(it)}" }
         } else {
-            cleanedLines.filter { it.length >= 10 }.take(20).joinToString("\n")
+            cleanedLines.filter { it.length >= 10 }.take(24).joinToString("\n")
         }.take(2400)
 
         return DisplayComboResult(
@@ -265,6 +276,52 @@ object DisplayComboParser {
             updatedAtMs = timestampMs,
             fromCache = false
         )
+    }
+
+    private fun hasSlashOutsideParens(s: String): Boolean {
+        var depth = 0
+        var i = 0
+        while (i < s.length) {
+            when (s[i]) {
+                '(' -> depth++
+                ')' -> if (depth > 0) depth--
+                '/' -> if (depth == 0 && i > 0 && i + 1 < s.length && s[i - 1] == ' ' && s[i + 1] == ' ') {
+                    return true
+                }
+            }
+            i++
+        }
+        return false
+    }
+
+    private fun splitOutsideParens(s: String, delimiter: String): List<String> {
+        val out = mutableListOf<String>()
+        var depth = 0
+        var start = 0
+        var i = 0
+        while (i <= s.length - delimiter.length) {
+            when (s[i]) {
+                '(' -> depth++
+                ')' -> if (depth > 0) depth--
+            }
+            if (depth == 0 && s.startsWith(delimiter, i)) {
+                out.add(s.substring(start, i))
+                i += delimiter.length
+                start = i
+                continue
+            }
+            i++
+        }
+        out.add(s.substring(start))
+        return out
+    }
+
+    private fun stripTrailingDomain(input: String): String {
+        var cur = input.trim()
+        while (TRAILING_DOMAIN_REGEX.containsMatchIn(cur)) {
+            cur = cur.replace(TRAILING_DOMAIN_REGEX, "").trim()
+        }
+        return cur
     }
 
     private fun isUiNoiseLine(line: String): Boolean {
@@ -290,21 +347,51 @@ object DisplayComboParser {
 
     private fun cleanBulletPrefix(line: String): String {
         return line
-            .replace(Regex("""^[•\-*▪▸→·]\s*"""), "")
             .replace(Regex("""^\*\*(.*?)\*\*"""), "$1")
-            .replace(Regex("""^\d{1,2}[.)]\s+"""), "")
+            .replace(LEADING_BULLET_REGEX, "")
+            .replace(Regex("""^\*\*(.*?)\*\*"""), "$1")
             .trim()
     }
 
+    /**
+     * Preserves valid parenthetical region/model/network tags such as `(India)`, `(V2338)`,
+     * and `(4G / 5G)` while stripping descriptive note parentheticals (e.g. `(same frame alignment)`).
+     */
+    private fun isPreservedParenTag(inner: String): Boolean {
+        val trimmed = inner.trim()
+        if (trimmed.isEmpty() || trimmed.length > 18) return false
+        val lower = trimmed.lowercase(Locale.US)
+        val regionOrVariantTokens = setOf(
+            "india", "indian", "global", "china", "cn", "in", "eu", "us", "4g", "5g",
+            "4g / 5g", "4g/5g", "5g / 4g", "nfc", "lte", "dual sim", "pro", "plus", "lite", "neo", "se"
+        )
+        if (lower in regionOrVariantTokens) return true
+        // Preserve compact model codes like (V2338), (CPH2603), (RMX3930), (SM-A146B)
+        if (Regex("""^[A-Za-z]{1,4}-?\d{3,5}[A-Za-z0-9]*$""").matches(trimmed)) return true
+        // Preserve compact slash network tags like (4G / 5G)
+        if (Regex("""^(?:4G|5G|LTE)(?:\s*/\s*(?:4G|5G|LTE))+$""", RegexOption.IGNORE_CASE).matches(trimmed)) return true
+        return false
+    }
+
     private fun normalizeCandidateModel(chunk: String): String? {
-        val s = chunk.trim()
-            .replace("**", "")
+        var working = stripTrailingDomain(chunk.trim().replace("**", ""))
             .substringBefore(':')
             .substringBefore('–')
             .substringBefore(" — ")
             .substringBefore(" - ")
-            .substringBefore('(')
             .trim()
+
+        // Extract trailing parenthetical tag if present and preserve only region/code/network tags
+        val preservedTag = Regex("""\s*\(([^()]{1,40})\)\s*$""").find(working)?.let { match ->
+            val inner = match.groupValues[1].trim()
+            working = working.removeRange(match.range).trim()
+            if (isPreservedParenTag(inner)) "($inner)" else null
+        }
+
+        // Remove any remaining inline descriptive parentheticals (e.g. notes)
+        working = working.replace(Regex("""\([^()]*\)"""), " ")
+
+        working = working
             .replace(Regex("""\s+(?:4G|5G)\s+combo$""", RegexOption.IGNORE_CASE), "")
             .replace(
                 Regex(
@@ -316,32 +403,40 @@ object DisplayComboParser {
             .replace(MULTI_SPACE, " ")
             .trim(' ', ',', '.', ';', '-', '/', '*', '•')
 
-        if (s.length !in 4..36) return null
-        if (!PHONE_BRAND_REGEX.containsMatchIn(s)) return null
-        if (s.count { it.isDigit() } == 0 &&
-            !s.contains("Lite", ignoreCase = true) &&
-            !s.contains("Pro", ignoreCase = true) &&
-            !s.contains("Note", ignoreCase = true) &&
-            !s.contains("Plus", ignoreCase = true) &&
-            !s.contains("Ultra", ignoreCase = true) &&
-            !s.contains("Max", ignoreCase = true)
+        working = stripTrailingDomain(working)
+
+        if (working.length !in 4..42) return null
+        if (!PHONE_BRAND_REGEX.containsMatchIn(working)) return null
+        if (working.count { it.isDigit() } == 0 &&
+            !working.contains("Lite", ignoreCase = true) &&
+            !working.contains("Pro", ignoreCase = true) &&
+            !working.contains("Note", ignoreCase = true) &&
+            !working.contains("Plus", ignoreCase = true) &&
+            !working.contains("Ultra", ignoreCase = true) &&
+            !working.contains("Max", ignoreCase = true)
         ) {
             return null
         }
-        val words = s.split(' ')
+        val words = working.split(' ').filter { it.isNotBlank() }
         if (words.size > 6) return null
         // Reject generic brand-only prose fragments like "Vivo iQOO Oppo Realme"
         val brandWordCount = words.count { PHONE_BRAND_REGEX.matches(it) }
         if (brandWordCount >= 2 && words.size >= 3) return null
 
-        return words.joinToString(" ") { w ->
+        val formattedWords = words.joinToString(" ") { w ->
+            val upper = w.uppercase(Locale.US)
             when {
-                w.uppercase(Locale.US) in setOf("OPPO", "VIVO", "IQOO", "CMF", "ZTE", "LG", "SE", "FE", "GT", "4G", "5G", "HD", "FHD", "NFC") ->
-                    w.uppercase(Locale.US)
-                w.any { it.isDigit() } && w.length <= 5 -> w.uppercase(Locale.US)
-                else -> w.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.US) else it.toString() }
+                upper in setOf("OPPO", "VIVO", "IQOO", "CMF", "ZTE", "LG", "SE", "FE", "GT", "4G", "5G", "HD", "FHD", "NFC") ->
+                    if (w == "iQOO") "iQOO" else if (w == "Vivo") "Vivo" else upper
+                // Preserve intentional mixed model casing such as A6x, A6s, A6t, 15x, 90x, Narzo, Realme
+                w.any { it.isLowerCase() } && w.any { it.isUpperCase() || it.isDigit() } -> w
+                w.any { it.isDigit() } && w.length <= 5 -> w
+                w.all { it.isLowerCase() } -> w.replaceFirstChar { it.titlecase(Locale.US) }
+                else -> w
             }
         }
+
+        return if (preservedTag != null) "$formattedWords $preservedTag" else formattedWords
     }
 
     private fun inferConfidence(contextLine: String, fromDomBullet: Boolean): ComboConfidence {
@@ -363,7 +458,11 @@ object DisplayComboParser {
         } else if (line.contains('(') && line.contains(')')) {
             line.substringAfter('(').substringBefore(')').trim()
         } else ""
-        if (paren.length in 3..48 && !paren.equals(modelName, ignoreCase = true)) {
+        if (paren.length in 3..48 &&
+            !paren.equals(modelName, ignoreCase = true) &&
+            !isPreservedParenTag(paren) &&
+            !modelName.contains("($paren)", ignoreCase = true)
+        ) {
             return paren
         }
         val modelCode = MODEL_CODE_REGEX.find(line)?.groupValues?.getOrNull(1).orEmpty()
@@ -377,8 +476,12 @@ object DisplayComboParser {
             line.contains('–') -> line.substringAfter('–').trim()
             else -> ""
         }
-        if (after.length in 3..72 && !after.equals(modelName, ignoreCase = true) && !isPromptEcho(after)) {
-            return after
+        if (after.length in 3..72 &&
+            !after.equals(modelName, ignoreCase = true) &&
+            !isPromptEcho(after) &&
+            !BARE_DOMAIN_REGEX.matches(after)
+        ) {
+            return stripTrailingDomain(after)
         }
         return ""
     }

@@ -1,8 +1,11 @@
 package com.glassfinderpro.aakif
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.view.MotionEvent
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
@@ -11,11 +14,13 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -46,11 +51,10 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.History
@@ -62,6 +66,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -86,17 +91,20 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -112,6 +120,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.SubcomposeAsyncImage
 import coil.request.CachePolicy
@@ -136,6 +145,43 @@ private val QUICK_MODELS = listOf(
     "SAMSUNG A14 5G"
 )
 
+private enum class DisplayComboTab {
+    SEARCH,
+    HISTORY
+}
+
+private enum class HistoryPartFilter(val id: String, val label: String) {
+    ALL("ALL", "All"),
+    DISPLAY("DISPLAY", "Display"),
+    TOUCH_FOLDER("TOUCH_GLASS", "Touch / Folder"),
+    BATTERY("BATTERY", "Battery"),
+    CC_BOARD("CC_BOARD", "CC Board"),
+    MIDDLE_FRAME("MIDDLE_FRAME", "Middle Frame"),
+    SIM_TRAY("SIM_TRAY", "SIM Tray"),
+    RINGER("RINGER", "Ringer"),
+    SPEAKER("SPEAKER", "Speaker"),
+    BACK_PANEL("BACK_PANEL", "Back Panel"),
+    CAMERA_GLASS("CAMERA_GLASS", "Cam Glass"),
+    POWER_FLEX("POWER_FLEX", "Flex");
+
+    fun matches(entity: DisplayComboEntity): Boolean {
+        val raw = entity.partType.trim().uppercase(Locale.US)
+        return when (this) {
+            ALL -> true
+            DISPLAY -> raw == "DISPLAY" || raw == "DISPLAY_COMBO"
+            TOUCH_FOLDER -> raw == "TOUCH_GLASS"
+            CC_BOARD -> raw == "CC_BOARD" || raw == "CHARGING_BOARD"
+            else -> raw == id
+        }
+    }
+}
+
+private fun historyPartBadgeLabel(entity: DisplayComboEntity): String {
+    val raw = entity.partType.trim().uppercase(Locale.US)
+    if (raw == "TOUCH_GLASS") return "Touch / Folder"
+    return SparePartType.fromStoredKey(raw).label
+}
+
 private fun partsTextStyle(
     sizeSp: Float,
     weight: FontWeight = FontWeight.Normal,
@@ -151,14 +197,33 @@ private fun partsTextStyle(
 )
 
 /**
+ * Full-size persistent `WebView` subclass that stays laid out & active for Google AI Mode
+ * DOM rendering while ignoring touch input whenever hidden behind Compose UI.
+ */
+private class TouchGatedAiModeWebView(
+    context: Context,
+    private val isInteractive: () -> Boolean
+) : WebView(context) {
+    override fun onInterceptTouchEvent(ev: MotionEvent?): Boolean {
+        return if (isInteractive()) super.onInterceptTouchEvent(ev) else false
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(event: MotionEvent?): Boolean {
+        return if (isInteractive()) super.onTouchEvent(event) else false
+    }
+}
+
+/**
  * **Parts & Display Combo** — complete Spare Parts Compatibility Finder for Glass Finder by AAKIF.
  *
- * - Visual horizontal selector for 10 spare-part types (`Display`, `Battery`, `CC Board`,
- *   `Middle Frame`, `SIM Tray`, `Ringer`, `Speaker`, `Back Panel`, `Cam Glass`, `Flex`).
- * - Dynamic part-aware Google Search AI Mode (`udm=50`) lookup inside a hardened in-app `WebView`.
- * - Real phone photos & specs for BOTH the Master Model Card and EVERY matching compatible device
- *   card fetched strictly from the app's existing `GsmArenaRepository` + Room `DeviceSpecDao` +
- *   `LruCache` + Coil headers (zero new photo APIs, zero API keys, zero fake data).
+ * - Clean 2-tab segmented switcher: **`Search`** (zero history clutter while typing/searching)
+ *   and **`History ({count})`** (complete Room-backed saved lookup history with filters & clear all).
+ * - Single persistent full-size hardened in-app `WebView` (`zIndex` / `alpha` toggle, never `0.dp`
+ *   and never detached on `Live Page` toggle).
+ * - Fast `600ms` polling (`25s` hard timeout) with instant auto-stop on feedback toolbar or 2
+ *   consecutive matching polls (`1.2s`).
+ * - Real phone photos & specs fetched via the existing `GsmArenaRepository` + Room cache + Coil headers.
  */
 @Composable
 fun DisplayComboScreen(
@@ -170,20 +235,29 @@ fun DisplayComboScreen(
     val haptic = LocalHapticFeedback.current
     val clipboard = LocalClipboardManager.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
 
     val repository = remember {
         DisplayComboRepository(AppDatabase.getDatabase(context).displayComboDao())
     }
     val gsmRepo = remember { GsmArenaRepository.getInstance(context) }
-    val recentEntities by repository.observeRecent(20).collectAsStateWithLifecycle(initialValue = emptyList())
+    val savedHistoryEntities by repository.observeRecent(500).collectAsStateWithLifecycle(initialValue = emptyList())
 
+    var activeTab by remember { mutableStateOf(DisplayComboTab.SEARCH) }
     var queryText by remember { mutableStateOf("") }
+    var isInputFocused by remember { mutableStateOf(false) }
     var selectedPart by remember { mutableStateOf(SparePartType.DISPLAY) }
     var activeResult by remember { mutableStateOf<DisplayComboResult?>(null) }
+    var activeSources by remember { mutableStateOf<List<String>>(emptyList()) }
     var activeLookupUrl by remember { mutableStateOf<String?>(null) }
     var activeLookupModel by remember { mutableStateOf("") }
     var activeLookupPart by remember { mutableStateOf(SparePartType.DISPLAY) }
+
+    // History tab state
+    var historyQuery by remember { mutableStateOf("") }
+    var historyFilter by remember { mutableStateOf(HistoryPartFilter.ALL) }
+    var showClearAllDialog by remember { mutableStateOf(false) }
 
     // Real device specs & photos fetched via existing GsmArenaRepository (keyed by normalized model)
     val deviceSpecs = remember { mutableStateMapOf<String, DeviceSpecEntity?>() }
@@ -191,7 +265,7 @@ fun DisplayComboScreen(
 
     // Real-time progress state
     var isSearching by remember { mutableStateOf(false) }
-    var progressStep by remember { mutableIntStateOf(0) } // 1=AI Mode, 2=Reading, 3=Extracting, 4=Photos
+    var progressStep by remember { mutableIntStateOf(0) } // 1=AI Mode, 2=Reading, 3=Extracting, 4=Done
     var statusText by remember { mutableStateOf("Opening AI Mode...") }
     var needsUserAction by remember { mutableStateOf(false) }
     var userActionBanner by remember { mutableStateOf("") }
@@ -204,6 +278,9 @@ fun DisplayComboScreen(
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var webSessionId by remember { mutableIntStateOf(0) }
+
+    val latestShowLiveWebView by rememberUpdatedState(showLiveWebView)
+    val latestIsSearching by rememberUpdatedState(isSearching)
 
     // Bound parallel photo/spec fetches to avoid overwhelming network/CPU
     LaunchedEffect(activeResult?.modelKey, activeResult?.compatibleModels) {
@@ -229,7 +306,11 @@ fun DisplayComboScreen(
     }
 
     BackHandler(enabled = true) {
-        if (showLiveWebView) showLiveWebView = false else onBackClick()
+        when {
+            showLiveWebView -> showLiveWebView = false
+            activeTab == DisplayComboTab.HISTORY -> activeTab = DisplayComboTab.SEARCH
+            else -> onBackClick()
+        }
     }
 
     fun stopActiveLookup(message: String? = null) {
@@ -267,14 +348,19 @@ fun DisplayComboScreen(
             return false
         }
 
+        webSessionId++ // immediately stop any active poll loop & timer
         progressStep = 4
         activeResult = parsed
+        activeSources = payload.sources
         isSearching = false
         needsUserAction = false
         userActionBanner = ""
         showLiveWebView = false
+        activeTab = DisplayComboTab.SEARCH
         errorBanner = null
         showRawExcerpt = !hasRealModels && parsed.rawExcerpt.isNotBlank()
+        focusManager.clearFocus()
+        keyboard?.hide()
 
         if (hasRealModels) {
             scope.launch {
@@ -283,7 +369,7 @@ fun DisplayComboScreen(
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             showSnackbar("Found ${parsed.compatibleModels.size} matching ${targetPart.label.lowercase(Locale.US)} models")
         } else {
-            showSnackbar("No distinct models parsed — open excerpt or Live Page to verify.")
+            showSnackbar("No distinct models parsed — inspect excerpt or Live Page.")
         }
         return true
     }
@@ -292,6 +378,13 @@ fun DisplayComboScreen(
         val normalized = DisplayComboEngine.normalizeModelKey(rawModel)
         if (normalized.length < 2) return
         val url = DisplayComboEngine.buildPartAiModeUrl(normalized, partType)
+        activeTab = DisplayComboTab.SEARCH
+        activeResult = null
+        activeSources = emptyList()
+        showRawExcerpt = false
+        focusManager.clearFocus()
+        keyboard?.hide()
+
         activeLookupModel = normalized
         activeLookupPart = partType
         activeLookupUrl = url
@@ -316,8 +409,10 @@ fun DisplayComboScreen(
         }
         queryText = normalized
         selectedPart = partOverride
+        focusManager.clearFocus()
         keyboard?.hide()
         errorBanner = null
+        activeTab = DisplayComboTab.SEARCH
 
         scope.launch {
             if (!forceLive) {
@@ -325,6 +420,7 @@ fun DisplayComboScreen(
                 if (cached != null) {
                     stopActiveLookup()
                     activeResult = cached
+                    activeSources = emptyList()
                     activeLookupUrl = cached.sourceUrl.ifBlank {
                         DisplayComboEngine.buildPartAiModeUrl(normalized, partOverride)
                     }
@@ -355,26 +451,27 @@ fun DisplayComboScreen(
             )
             if (!accepted) {
                 showSnackbar(
-                    if (payload.isStreaming) "AI Mode is still generating — wait a few seconds."
-                    else "No AI Mode reply found yet — scroll or wait on Live Page."
+                    if (payload.isStreaming) "AI Mode is still generating — wait a moment."
+                    else "No matching models found yet — scroll or wait on Live Page."
                 )
             }
         }
     }
 
-    // Automated DOM polling loop waiting for real non-echo bullets/models
+    // Fast 600ms polling loop (hard timeout 25s) with instant auto-stop on feedback bar or 2 stable polls (1.2s)
     LaunchedEffect(webSessionId, isSearching, activeLookupUrl) {
         if (!isSearching || activeLookupUrl.isNullOrBlank()) return@LaunchedEffect
         val mySession = webSessionId
         var lastSignature = ""
         var lastPayload: AiModeExtractionPayload? = null
         var stableHits = 0
-        var tick = 0
 
-        delay(2200L)
-        while (isSearching && mySession == webSessionId && tick < 28) {
-            tick++
-            lookupElapsedSec = ((System.currentTimeMillis() - lookupStartedAtMs) / 1000L).toInt()
+        delay(DisplayComboEngine.POLL_INTERVAL_MS)
+        while (isSearching && mySession == webSessionId) {
+            val elapsedMs = (System.currentTimeMillis() - lookupStartedAtMs).coerceAtLeast(0L)
+            lookupElapsedSec = (elapsedMs / 1000L).toInt()
+            if (elapsedMs >= DisplayComboEngine.HARD_TIMEOUT_MS) break
+
             val wv = webViewRef
             if (wv != null) {
                 var evalDone = false
@@ -384,22 +481,14 @@ fun DisplayComboScreen(
                     evalDone = true
                 }
                 var waitMs = 0L
-                while (!evalDone && waitMs < 900L) {
-                    delay(50L)
-                    waitMs += 50L
+                while (!evalDone && waitMs < 550L) {
+                    delay(40L)
+                    waitMs += 40L
                 }
                 if (mySession != webSessionId || !isSearching) break
 
-                when (payload.status) {
-                    "captcha" -> {
-                        needsUserAction = true
-                        showLiveWebView = true
-                        userActionBanner = "Complete Google verification below, then tap Extract Now."
-                        statusText = "Waiting for verification..."
-                        progressStep = 2
-                        stableHits = 0
-                    }
-                    "consent" -> {
+                when {
+                    payload.blocked && payload.blockReason == "consent" -> {
                         needsUserAction = true
                         showLiveWebView = true
                         userActionBanner = "Accept or continue below, then tap Extract Now."
@@ -407,55 +496,65 @@ fun DisplayComboScreen(
                         progressStep = 2
                         stableHits = 0
                     }
-                    "ready" -> {
-                        val isReal = DisplayComboParser.isMeaningfulAnswer(payload.text, payload.bullets)
-                        if (!isReal || payload.isStreaming) {
-                            progressStep = 2
-                            statusText = if (payload.isStreaming) "AI Mode is generating list..." else "Waiting for real AI reply..."
-                            stableHits = 0
-                        } else {
-                            needsUserAction = false
-                            userActionBanner = ""
-                            progressStep = 3
-                            statusText = "Extracting matching ${activeLookupPart.label} models..."
-                            val sig = "${payload.bullets.size}|${payload.text.length}|${payload.bullets.firstOrNull().orEmpty()}"
-                            val previewParsed = DisplayComboParser.extractComboResultForPart(
-                                rawText = payload.text,
-                                queryModel = activeLookupModel,
-                                sparePart = activeLookupPart,
-                                sourceUrl = wv.url ?: activeLookupUrl.orEmpty(),
-                                bullets = payload.bullets
-                            )
+                    payload.blocked -> {
+                        needsUserAction = true
+                        showLiveWebView = true
+                        userActionBanner = "Complete Google verification below, then tap Extract Now."
+                        statusText = "Waiting for verification..."
+                        progressStep = 2
+                        stableHits = 0
+                    }
+                    else -> {
+                        needsUserAction = false
+                        userActionBanner = ""
+                        val currentUrl = wv.url ?: activeLookupUrl.orEmpty()
+                        val previewParsed = DisplayComboParser.extractComboResultForPart(
+                            rawText = payload.text,
+                            queryModel = activeLookupModel,
+                            sparePart = activeLookupPart,
+                            sourceUrl = currentUrl,
+                            bullets = payload.bullets
+                        )
+                        val count = previewParsed.compatibleModels.size
+                        if (count >= 1) {
                             lastPayload = payload
-                            if (sig == lastSignature && previewParsed.compatibleModels.isNotEmpty()) {
+                            progressStep = 3
+                            webProgress = webProgress.coerceAtLeast(88)
+                            statusText = "Extracted $count models..."
+                            val sig = previewParsed.compatibleModels.joinToString("|") { it.name.lowercase(Locale.US) }
+                            if (sig == lastSignature) {
                                 stableHits++
                             } else {
-                                stableHits = if (previewParsed.compatibleModels.isNotEmpty() && payload.bullets.size >= 2) 1 else 0
+                                lastSignature = sig
+                                stableHits = 1
                             }
-                            lastSignature = sig
-                            if (stableHits >= 2) {
+
+                            if (payload.hasFeedbackBar || stableHits >= 2) {
                                 finalizeExtractedPayload(
                                     payload = payload,
                                     targetModel = activeLookupModel,
                                     targetPart = activeLookupPart,
-                                    url = wv.url ?: activeLookupUrl.orEmpty(),
+                                    url = currentUrl,
                                     allowPartialSave = false
                                 )
                                 break
                             }
-                        }
-                    }
-                    else -> {
-                        progressStep = if (tick < 5) 1 else 2
-                        statusText = when {
-                            tick < 5 -> "Loading Google AI Mode..."
-                            tick < 12 -> "Waiting for AI response..."
-                            else -> "Still waiting on Google..."
+                        } else {
+                            stableHits = 0
+                            progressStep = if (elapsedMs < 3_000L) 1 else 2
+                            statusText = when {
+                                elapsedMs < 3_000L -> "Opening AI Mode..."
+                                elapsedMs < 10_000L -> "AI Mode is generating list..."
+                                else -> "Reading response..."
+                            }
+                            if (elapsedMs > 2_500L) {
+                                webProgress = webProgress.coerceAtLeast(52)
+                            }
                         }
                     }
                 }
             }
-            delay(1200L)
+            delay(DisplayComboEngine.POLL_INTERVAL_MS)
         }
 
         if (isSearching && mySession == webSessionId) {
@@ -496,6 +595,11 @@ fun DisplayComboScreen(
     }
 
     val masterSpec = activeResult?.let { deviceSpecs[DisplayComboEngine.normalizeModelKey(it.displayModel)] }
+    val normalizedInput = remember(queryText) { DisplayComboEngine.normalizeModelKey(queryText) }
+    val showResultCard = !isSearching && !isInputFocused && activeResult != null &&
+        normalizedInput == activeResult?.modelKey && selectedPart == activeResult?.sparePart
+    val showQuickExamples = activeResult == null && !isSearching && !isInputFocused &&
+        queryText.isBlank() && errorBanner.isNullOrBlank()
 
     Column(
         modifier = Modifier
@@ -515,7 +619,13 @@ fun DisplayComboScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(
-                onClick = { if (showLiveWebView) showLiveWebView = false else onBackClick() },
+                onClick = {
+                    when {
+                        showLiveWebView -> showLiveWebView = false
+                        activeTab == DisplayComboTab.HISTORY -> activeTab = DisplayComboTab.SEARCH
+                        else -> onBackClick()
+                    }
+                },
                 modifier = Modifier.testTag("display_combo_back")
             ) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = colors.textPrimary)
@@ -544,7 +654,7 @@ fun DisplayComboScreen(
                     }
                 }
                 Text(
-                    text = "${selectedPart.groupTitle} • In-app AI Mode",
+                    text = "${if (isSearching) activeLookupPart.groupTitle else selectedPart.groupTitle} • In-app AI Mode",
                     style = partsTextStyle(11.5f, color = colors.textSecondary),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -562,464 +672,31 @@ fun DisplayComboScreen(
                 )
             }
         }
+
+        // Clean 2-Tab Segmented Switcher: Search | History ({savedCount})
+        DisplayComboSegmentedTabs(
+            activeTab = activeTab,
+            savedCount = savedHistoryEntities.size,
+            onSelectTab = { tab ->
+                showLiveWebView = false
+                if (tab == DisplayComboTab.HISTORY) {
+                    focusManager.clearFocus()
+                    keyboard?.hide()
+                }
+                activeTab = tab
+            }
+        )
         NeoDivider()
 
-        // Main UI + Hardened In-App WebView Host
+        // Main Area: Single Persistent Full-Size WebView behind opaque Compose tabs (never 0.dp or detached)
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            LazyColumn(
+            // Persistent WebView Layer (ALWAYS full-size in layout hierarchy)
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .alpha(if (showLiveWebView) 0f else 1f),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                // Search Box + Visual 10-Part Selector
-                item(key = "search_and_parts") {
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, colors.border),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .widthIn(max = 600.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            OutlinedTextField(
-                                value = queryText,
-                                onValueChange = { queryText = it.uppercase(Locale.US) },
-                                placeholder = {
-                                    Text(
-                                        text = selectedPart.placeholderText(),
-                                        style = partsTextStyle(13.5f, color = colors.textSecondary),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                },
-                                leadingIcon = {
-                                    SparePartArtwork(
-                                        partType = selectedPart,
-                                        size = 32.dp,
-                                        backingColor = if (colors.isDark) Color(0xFFEFF3F9) else Color(0xFFF3F6FB),
-                                        modifier = Modifier.padding(start = 6.dp)
-                                    )
-                                },
-                                trailingIcon = {
-                                    if (queryText.isNotEmpty()) {
-                                        IconButton(onClick = { queryText = "" }) {
-                                            Icon(Icons.Default.Close, contentDescription = "Clear", tint = colors.textSecondary)
-                                        }
-                                    }
-                                },
-                                singleLine = true,
-                                textStyle = partsTextStyle(15f, FontWeight.SemiBold, colors.textPrimary),
-                                keyboardOptions = KeyboardOptions(
-                                    capitalization = KeyboardCapitalization.Characters,
-                                    imeAction = ImeAction.Search
-                                ),
-                                keyboardActions = KeyboardActions(
-                                    onSearch = { submitSearch(queryText, selectedPart, forceLive = false) }
-                                ),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = colors.accent,
-                                    unfocusedBorderColor = colors.border,
-                                    focusedContainerColor = colors.card,
-                                    unfocusedContainerColor = colors.card
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("display_combo_input")
-                            )
-
-                            // Visual Spare-Part Selector Cards (76.dp x 84.dp)
-                            LazyRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                contentPadding = PaddingValues(horizontal = 2.dp)
-                            ) {
-                                items(SparePartType.entries, key = { it.name }) { part ->
-                                    val isSelected = part == selectedPart
-                                    val cardBg by animateColorAsState(
-                                        if (isSelected) colors.accent.copy(alpha = 0.14f) else colors.card,
-                                        tween(160),
-                                        label = "part_bg"
-                                    )
-                                    val borderCol by animateColorAsState(
-                                        if (isSelected) colors.accent else colors.border,
-                                        tween(160),
-                                        label = "part_border"
-                                    )
-                                    Surface(
-                                        onClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            selectedPart = part
-                                            if (queryText.trim().length >= 2 && activeResult != null) {
-                                                submitSearch(queryText, partOverride = part, forceLive = false)
-                                            }
-                                        },
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = cardBg,
-                                        border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderCol),
-                                        modifier = Modifier
-                                            .size(width = 76.dp, height = 84.dp)
-                                            .testTag("spare_part_card_${part.name}")
-                                    ) {
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .padding(horizontal = 4.dp, vertical = 6.dp),
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            SparePartArtwork(
-                                                partType = part,
-                                                size = 44.dp,
-                                                backingColor = if (colors.isDark) Color(0xFFF1F5F9) else Color(0xFFF4F6FB)
-                                            )
-                                            Text(
-                                                text = part.label,
-                                                style = partsTextStyle(
-                                                    10.5f,
-                                                    if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                                    if (isSelected) colors.accent else colors.textPrimary
-                                                ),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                textAlign = TextAlign.Center
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            Button(
-                                onClick = { submitSearch(queryText, selectedPart, forceLive = false) },
-                                enabled = queryText.trim().length >= 2 && !isSearching,
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = colors.accent,
-                                    contentColor = colors.onAccent
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 50.dp)
-                                    .testTag("display_combo_search_btn")
-                            ) {
-                                Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = "Find Compatible ${selectedPart.label}",
-                                    style = partsTextStyle(14.5f, FontWeight.Bold, colors.onAccent)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Real-time Progress Stepper Card
-                item(key = "progress_stepper") {
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = isSearching,
-                        enter = fadeIn(tween(180)),
-                        exit = fadeOut(tween(140))
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = colors.card,
-                            border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.45f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("display_combo_loading")
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    CircularProgressIndicator(strokeWidth = 2.2.dp, color = colors.accent, modifier = Modifier.size(20.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = statusText,
-                                            style = partsTextStyle(13.5f, FontWeight.SemiBold, colors.textPrimary),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "${activeLookupPart.groupTitle} • ${lookupElapsedSec}s",
-                                            style = partsTextStyle(11.5f, color = colors.textSecondary, tabular = true)
-                                        )
-                                    }
-                                    TextButton(onClick = { stopActiveLookup("Lookup cancelled") }) {
-                                        Text("Cancel", style = partsTextStyle(12f, FontWeight.SemiBold, colors.error))
-                                    }
-                                }
-
-                                // 3-step live visual stepper
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    ProgressStepChip("1. AI Mode", progressStep >= 1, progressStep > 1, Modifier.weight(1f))
-                                    ProgressStepChip("2. Reading", progressStep >= 2, progressStep > 2, Modifier.weight(1f))
-                                    ProgressStepChip("3. Parsing", progressStep >= 3, progressStep > 3, Modifier.weight(1f))
-                                }
-
-                                LinearProgressIndicator(
-                                    progress = { (webProgress.coerceIn(10, 95) / 100f) },
-                                    color = colors.accent,
-                                    trackColor = colors.secondaryCard,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(4.dp)
-                                        .clip(CircleShape)
-                                )
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    OutlinedButton(
-                                        onClick = { showLiveWebView = true },
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Icon(Icons.Default.Language, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Live Page", style = partsTextStyle(12f, FontWeight.Medium))
-                                    }
-                                    OutlinedButton(
-                                        onClick = ::extractManuallyNow,
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Extract Now", style = partsTextStyle(12f, FontWeight.Medium))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Error notice when auto-extraction found no valid list
-                if (!errorBanner.isNullOrBlank() && !isSearching) {
-                    item(key = "error_banner") {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = colors.error.copy(alpha = 0.1f),
-                            border = BorderStroke(1.dp, colors.error.copy(alpha = 0.35f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(errorBanner!!, style = partsTextStyle(12.5f, FontWeight.Medium, colors.textPrimary))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(onClick = { showLiveWebView = true }) {
-                                        Text("Open Live Page", style = partsTextStyle(12f, FontWeight.SemiBold))
-                                    }
-                                    OutlinedButton(onClick = { submitSearch(queryText, selectedPart, forceLive = true) }) {
-                                        Text("Retry", style = partsTextStyle(12f, FontWeight.SemiBold))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Master Model Card + Matching Compatible Device Cards with real GSMArena photos
-                activeResult?.let { res ->
-                    item(key = "master_result") {
-                        MasterCompatibilityCard(
-                            result = res,
-                            masterSpec = masterSpec,
-                            deviceSpecs = deviceSpecs,
-                            showRawExcerpt = showRawExcerpt,
-                            onToggleExcerpt = { showRawExcerpt = !showRawExcerpt },
-                            onCopyAll = {
-                                clipboard.setText(AnnotatedString(buildShareText(res)))
-                                showSnackbar("Copied matching list")
-                            },
-                            onCopySingle = { name ->
-                                clipboard.setText(AnnotatedString(name))
-                                showSnackbar("Copied: $name")
-                            },
-                            onShare = {
-                                val intent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, buildShareText(res))
-                                }
-                                runCatching {
-                                    context.startActivity(Intent.createChooser(intent, "Share ${res.displayModel} ${res.sparePart.label}"))
-                                }
-                            },
-                            onRecheckLive = { triggerLiveLookup(res.displayModel, res.sparePart) },
-                            onViewSource = { showLiveWebView = true }
-                        )
-                    }
-                }
-
-                // Quick examples when idle
-                if (activeResult == null && !isSearching) {
-                    item(key = "quick_examples") {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = "Quick Lookup Examples",
-                                style = partsTextStyle(12f, FontWeight.SemiBold, colors.textSecondary),
-                                modifier = Modifier.padding(horizontal = 4.dp)
-                            )
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(QUICK_MODELS, key = { it }) { sample ->
-                                    Surface(
-                                        onClick = {
-                                            queryText = sample
-                                            submitSearch(sample, selectedPart, forceLive = false)
-                                        },
-                                        shape = CircleShape,
-                                        color = colors.secondaryCard,
-                                        border = BorderStroke(1.dp, colors.border),
-                                        modifier = Modifier.defaultMinSize(minHeight = 40.dp)
-                                    ) {
-                                        Text(
-                                            text = sample,
-                                            style = partsTextStyle(12f, FontWeight.SemiBold, colors.textPrimary),
-                                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Saved Offline History (Room Flow)
-                if (recentEntities.isNotEmpty()) {
-                    item(key = "recent_header") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 4.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(Icons.Default.History, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(16.dp))
-                                Text(
-                                    text = "Saved offline (${recentEntities.size})",
-                                    style = partsTextStyle(12f, FontWeight.SemiBold, colors.textSecondary, tabular = true)
-                                )
-                            }
-                            TextButton(
-                                onClick = {
-                                    scope.launch {
-                                        repository.clearAll()
-                                        showSnackbar("Cleared cached part lookups")
-                                    }
-                                }
-                            ) {
-                                Text("Clear", style = partsTextStyle(12f, FontWeight.Medium, colors.textSecondary))
-                            }
-                        }
-                    }
-
-                    items(recentEntities, key = { it.cacheKey }) { entity ->
-                        val parsed = remember(entity) { DisplayComboEngine.entityToResult(entity, fromCache = true) }
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = colors.card,
-                            border = BorderStroke(1.dp, colors.border),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    queryText = parsed.displayModel
-                                    selectedPart = parsed.sparePart
-                                    activeResult = parsed
-                                    activeLookupUrl = parsed.sourceUrl.ifBlank {
-                                        DisplayComboEngine.buildPartAiModeUrl(parsed.displayModel, parsed.sparePart)
-                                    }
-                                    showRawExcerpt = false
-                                    showLiveWebView = false
-                                }
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 10.dp, top = 9.dp, bottom = 9.dp, end = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                SparePartArtwork(
-                                    partType = parsed.sparePart,
-                                    size = 40.dp,
-                                    backingColor = if (colors.isDark) Color(0xFFF1F5F9) else Color(0xFFF4F6FB)
-                                )
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = parsed.displayModel,
-                                        style = partsTextStyle(14f, FontWeight.Bold, colors.textPrimary),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "${parsed.sparePart.label} • ${parsed.compatibleModels.size} models • ${DisplayComboEngine.formatRelativeTime(parsed.updatedAtMs)}",
-                                        style = partsTextStyle(11.5f, color = colors.textSecondary, tabular = true),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                IconButton(
-                                    onClick = {
-                                        scope.launch { repository.deleteForPart(parsed.modelKey, parsed.sparePart) }
-                                    }
-                                ) {
-                                    Icon(
-                                        Icons.Default.DeleteOutline,
-                                        contentDescription = "Delete cached lookup",
-                                        tint = colors.textSecondary,
-                                        modifier = Modifier.size(19.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                item(key = "footer_disclaimer") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 6.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.Info,
-                            contentDescription = null,
-                            tint = colors.textSecondary.copy(alpha = 0.8f),
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(
-                            text = "Always verify physical flex connector, IC revision, and screw mounts before fitting.",
-                            style = partsTextStyle(11.5f, color = colors.textSecondary.copy(alpha = 0.85f))
-                        )
-                    }
-                }
-            }
-
-            // Hardened In-App WebView Layer (1.dp transparent when auto-extracting, full-screen on Live View / CAPTCHA)
-            Column(
-                modifier = if (showLiveWebView) {
-                    Modifier.fillMaxSize().background(colors.background)
-                } else {
-                    Modifier.size(1.dp).alpha(0f)
-                }
+                    .zIndex(if (showLiveWebView) 2f else 0f)
+                    .alpha(if (showLiveWebView) 1f else 0f)
+                    .background(colors.background)
             ) {
                 if (showLiveWebView) {
                     Surface(
@@ -1065,24 +742,868 @@ fun DisplayComboScreen(
                     factory = { ctx ->
                         createHardenedAiModeWebView(
                             ctx = ctx,
+                            isInteractive = { latestShowLiveWebView },
                             onProgressChanged = { p -> webProgress = p },
                             onPageStarted = { url ->
-                                if (isSearching && url.contains("google.", ignoreCase = true)) {
+                                if (latestIsSearching && url.contains("google.", ignoreCase = true)) {
                                     statusText = "Connected to Google AI Mode..."
                                 }
                             },
                             onPageFinished = { _ ->
-                                if (isSearching) webProgress = webProgress.coerceAtLeast(65)
+                                if (latestIsSearching) webProgress = webProgress.coerceAtLeast(65)
                             }
                         ).also { created ->
                             webViewRef = created
                             activeLookupUrl?.let { url -> created.loadUrl(url) }
                         }
                     },
+                    update = { view ->
+                        view.importantForAccessibility = if (showLiveWebView) {
+                            View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                        } else {
+                            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                        }
+                    },
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                 )
+            }
+
+            // Foreground Compose UI Layer (Search / History tabs)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(if (showLiveWebView) 0f else 2f)
+                    .alpha(if (showLiveWebView) 0f else 1f)
+                    .background(colors.background)
+            ) {
+                AnimatedContent(
+                    targetState = activeTab,
+                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                    label = "display_combo_tab_content"
+                ) { tab ->
+                    when (tab) {
+                        DisplayComboTab.SEARCH -> {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                // Search Box + Visual 10-Part Selector
+                                item(key = "search_and_parts") {
+                                    Surface(
+                                        shape = RoundedCornerShape(20.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                        border = BorderStroke(1.dp, colors.border),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .widthIn(max = 600.dp)
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(14.dp),
+                                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            OutlinedTextField(
+                                                value = queryText,
+                                                onValueChange = { next ->
+                                                    val upper = next.uppercase(Locale.US)
+                                                    queryText = upper
+                                                    val nextNorm = DisplayComboEngine.normalizeModelKey(upper)
+                                                    if (activeResult != null && nextNorm != activeResult?.modelKey) {
+                                                        activeResult = null
+                                                        activeSources = emptyList()
+                                                        showRawExcerpt = false
+                                                    }
+                                                    errorBanner = null
+                                                },
+                                                placeholder = {
+                                                    Text(
+                                                        text = selectedPart.placeholderText(),
+                                                        style = partsTextStyle(13.5f, color = colors.textSecondary),
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    SparePartArtwork(
+                                                        partType = selectedPart,
+                                                        size = 32.dp,
+                                                        backingColor = if (colors.isDark) Color(0xFFEFF3F9) else Color(0xFFF3F6FB),
+                                                        modifier = Modifier.padding(start = 6.dp)
+                                                    )
+                                                },
+                                                trailingIcon = {
+                                                    if (queryText.isNotEmpty() && !isSearching) {
+                                                        IconButton(
+                                                            onClick = {
+                                                                queryText = ""
+                                                                activeResult = null
+                                                                activeSources = emptyList()
+                                                                errorBanner = null
+                                                                showRawExcerpt = false
+                                                            }
+                                                        ) {
+                                                            Icon(Icons.Default.Close, contentDescription = "Clear", tint = colors.textSecondary)
+                                                        }
+                                                    }
+                                                },
+                                                singleLine = true,
+                                                enabled = !isSearching,
+                                                textStyle = partsTextStyle(15f, FontWeight.SemiBold, colors.textPrimary),
+                                                keyboardOptions = KeyboardOptions(
+                                                    capitalization = KeyboardCapitalization.Characters,
+                                                    imeAction = ImeAction.Search
+                                                ),
+                                                keyboardActions = KeyboardActions(
+                                                    onSearch = { submitSearch(queryText, selectedPart, forceLive = false) }
+                                                ),
+                                                shape = RoundedCornerShape(14.dp),
+                                                colors = OutlinedTextFieldDefaults.colors(
+                                                    focusedBorderColor = colors.accent,
+                                                    unfocusedBorderColor = colors.border,
+                                                    focusedContainerColor = colors.card,
+                                                    unfocusedContainerColor = colors.card,
+                                                    disabledContainerColor = colors.card.copy(alpha = 0.7f),
+                                                    disabledBorderColor = colors.border.copy(alpha = 0.6f)
+                                                ),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .onFocusChanged { focusState ->
+                                                        val gainedFocus = focusState.isFocused
+                                                        isInputFocused = gainedFocus
+                                                        if (gainedFocus && activeResult != null) {
+                                                            activeResult = null
+                                                            activeSources = emptyList()
+                                                            errorBanner = null
+                                                            showRawExcerpt = false
+                                                        }
+                                                    }
+                                                    .testTag("display_combo_input")
+                                            )
+
+                                            // Visual Spare-Part Selector Cards (locked while searching to prevent mismatch)
+                                            LazyRow(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                contentPadding = PaddingValues(horizontal = 2.dp),
+                                                modifier = Modifier.alpha(if (isSearching) 0.55f else 1f)
+                                            ) {
+                                                items(SparePartType.entries, key = { it.name }) { part ->
+                                                    val isSelected = part == selectedPart
+                                                    val cardBg by animateColorAsState(
+                                                        if (isSelected) colors.accent.copy(alpha = 0.14f) else colors.card,
+                                                        tween(160),
+                                                        label = "part_bg"
+                                                    )
+                                                    val borderCol by animateColorAsState(
+                                                        if (isSelected) colors.accent else colors.border,
+                                                        tween(160),
+                                                        label = "part_border"
+                                                    )
+                                                    Surface(
+                                                        enabled = !isSearching,
+                                                        onClick = {
+                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            selectedPart = part
+                                                            if (activeResult != null && activeResult?.sparePart != part) {
+                                                                activeResult = null
+                                                                activeSources = emptyList()
+                                                                errorBanner = null
+                                                                if (normalizedInput.length >= 2) {
+                                                                    submitSearch(normalizedInput, partOverride = part, forceLive = false)
+                                                                }
+                                                            }
+                                                        },
+                                                        shape = RoundedCornerShape(14.dp),
+                                                        color = cardBg,
+                                                        border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderCol),
+                                                        modifier = Modifier
+                                                            .size(width = 76.dp, height = 84.dp)
+                                                            .testTag("spare_part_card_${part.name}")
+                                                    ) {
+                                                        Column(
+                                                            modifier = Modifier
+                                                                .fillMaxSize()
+                                                                .padding(horizontal = 4.dp, vertical = 6.dp),
+                                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                                            verticalArrangement = Arrangement.SpaceBetween
+                                                        ) {
+                                                            SparePartArtwork(
+                                                                partType = part,
+                                                                size = 44.dp,
+                                                                backingColor = if (colors.isDark) Color(0xFFF1F5F9) else Color(0xFFF4F6FB)
+                                                            )
+                                                            Text(
+                                                                text = part.label,
+                                                                style = partsTextStyle(
+                                                                    10.5f,
+                                                                    if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                                    if (isSelected) colors.accent else colors.textPrimary
+                                                                ),
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                textAlign = TextAlign.Center
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            Button(
+                                                onClick = { submitSearch(queryText, selectedPart, forceLive = false) },
+                                                enabled = normalizedInput.length >= 2 && !isSearching,
+                                                shape = RoundedCornerShape(14.dp),
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = colors.accent,
+                                                    contentColor = colors.onAccent
+                                                ),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 50.dp)
+                                                    .testTag("display_combo_search_btn")
+                                            ) {
+                                                Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                Spacer(Modifier.width(8.dp))
+                                                Text(
+                                                    text = "Find Compatible ${if (isSearching) activeLookupPart.label else selectedPart.label}",
+                                                    style = partsTextStyle(14.5f, FontWeight.Bold, colors.onAccent)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Real-time Progress Stepper Card (ONLY card shown while AI Mode is running)
+                                item(key = "progress_stepper") {
+                                    androidx.compose.animation.AnimatedVisibility(
+                                        visible = isSearching,
+                                        enter = fadeIn(tween(180)),
+                                        exit = fadeOut(tween(140))
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(18.dp),
+                                            color = colors.card,
+                                            border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.45f)),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("display_combo_loading")
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(14.dp),
+                                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                ) {
+                                                    CircularProgressIndicator(strokeWidth = 2.2.dp, color = colors.accent, modifier = Modifier.size(20.dp))
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = statusText,
+                                                            style = partsTextStyle(13.5f, FontWeight.SemiBold, colors.textPrimary),
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        Text(
+                                                            text = "${activeLookupPart.groupTitle} • ${lookupElapsedSec}s",
+                                                            style = partsTextStyle(11.5f, color = colors.textSecondary, tabular = true)
+                                                        )
+                                                    }
+                                                    TextButton(
+                                                        onClick = { stopActiveLookup("Lookup cancelled") },
+                                                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                                                    ) {
+                                                        Text("Cancel", style = partsTextStyle(12f, FontWeight.SemiBold, colors.error))
+                                                    }
+                                                }
+
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    ProgressStepChip("1. AI Mode", progressStep >= 1, progressStep > 1, Modifier.weight(1f))
+                                                    ProgressStepChip("2. Reading", progressStep >= 2, progressStep > 2, Modifier.weight(1f))
+                                                    ProgressStepChip("3. Parsing", progressStep >= 3, progressStep > 3, Modifier.weight(1f))
+                                                }
+
+                                                LinearProgressIndicator(
+                                                    progress = { (webProgress.coerceIn(10, 95) / 100f) },
+                                                    color = colors.accent,
+                                                    trackColor = colors.secondaryCard,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(4.dp)
+                                                        .clip(CircleShape)
+                                                )
+
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    OutlinedButton(
+                                                        onClick = { showLiveWebView = true },
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .defaultMinSize(minHeight = 48.dp)
+                                                    ) {
+                                                        Icon(Icons.Default.Language, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                        Spacer(Modifier.width(6.dp))
+                                                        Text("Live Page", style = partsTextStyle(12f, FontWeight.Medium))
+                                                    }
+                                                    OutlinedButton(
+                                                        onClick = ::extractManuallyNow,
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .defaultMinSize(minHeight = 48.dp)
+                                                    ) {
+                                                        Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                        Spacer(Modifier.width(6.dp))
+                                                        Text("Extract Now", style = partsTextStyle(12f, FontWeight.Medium))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Error notice when auto-extraction timed out with no valid list
+                                if (!errorBanner.isNullOrBlank() && !isSearching) {
+                                    item(key = "error_banner") {
+                                        Surface(
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = colors.error.copy(alpha = 0.1f),
+                                            border = BorderStroke(1.dp, colors.error.copy(alpha = 0.35f)),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Text(errorBanner!!, style = partsTextStyle(12.5f, FontWeight.Medium, colors.textPrimary))
+                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    OutlinedButton(
+                                                        onClick = { showLiveWebView = true },
+                                                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                                                    ) {
+                                                        Text("Open Live Page", style = partsTextStyle(12f, FontWeight.SemiBold))
+                                                    }
+                                                    OutlinedButton(
+                                                        onClick = { submitSearch(queryText, selectedPart, forceLive = true) },
+                                                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                                                    ) {
+                                                        Text("Retry", style = partsTextStyle(12f, FontWeight.SemiBold))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Smooth 220ms crossfade into clean matching models list once auto-stopped
+                                item(key = "master_result") {
+                                    androidx.compose.animation.AnimatedVisibility(
+                                        visible = showResultCard,
+                                        enter = fadeIn(tween(220)),
+                                        exit = fadeOut(tween(140))
+                                    ) {
+                                        activeResult?.let { res ->
+                                            MasterCompatibilityCard(
+                                                result = res,
+                                                sources = activeSources,
+                                                masterSpec = masterSpec,
+                                                deviceSpecs = deviceSpecs,
+                                                showRawExcerpt = showRawExcerpt,
+                                                onToggleExcerpt = { showRawExcerpt = !showRawExcerpt },
+                                                onCopyAll = {
+                                                    clipboard.setText(AnnotatedString(buildShareText(res)))
+                                                    showSnackbar("Copied matching list")
+                                                },
+                                                onCopySingle = { name ->
+                                                    clipboard.setText(AnnotatedString(name))
+                                                    showSnackbar("Copied: $name")
+                                                },
+                                                onShare = {
+                                                    val intent = Intent(Intent.ACTION_SEND).apply {
+                                                        type = "text/plain"
+                                                        putExtra(Intent.EXTRA_TEXT, buildShareText(res))
+                                                    }
+                                                    runCatching {
+                                                        context.startActivity(
+                                                            Intent.createChooser(intent, "Share ${res.displayModel} ${res.sparePart.label}")
+                                                        )
+                                                    }
+                                                },
+                                                onRecheckLive = { triggerLiveLookup(res.displayModel, res.sparePart) },
+                                                onViewSource = { showLiveWebView = true }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // Popular model chips ONLY when input is completely empty, unfocused, and idle
+                                if (showQuickExamples) {
+                                    item(key = "quick_examples") {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Text(
+                                                text = "Try a popular model",
+                                                style = partsTextStyle(12f, FontWeight.SemiBold, colors.textSecondary),
+                                                modifier = Modifier.padding(horizontal = 4.dp)
+                                            )
+                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                items(QUICK_MODELS, key = { it }) { sample ->
+                                                    Surface(
+                                                        onClick = {
+                                                            queryText = sample
+                                                            submitSearch(sample, selectedPart, forceLive = false)
+                                                        },
+                                                        shape = CircleShape,
+                                                        color = colors.secondaryCard,
+                                                        border = BorderStroke(1.dp, colors.border),
+                                                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                                                    ) {
+                                                        Box(
+                                                            contentAlignment = Alignment.Center,
+                                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = sample,
+                                                                style = partsTextStyle(12f, FontWeight.SemiBold, colors.textPrimary)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                item(key = "footer_disclaimer") {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Info,
+                                            contentDescription = null,
+                                            tint = colors.textSecondary.copy(alpha = 0.8f),
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Text(
+                                            text = "Always verify physical flex connector, IC revision, and screw mounts before fitting.",
+                                            style = partsTextStyle(11.5f, color = colors.textSecondary.copy(alpha = 0.85f))
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        DisplayComboTab.HISTORY -> {
+                            DisplayComboHistoryTab(
+                                entities = savedHistoryEntities,
+                                filterQuery = historyQuery,
+                                onFilterQueryChange = { historyQuery = it },
+                                activeFilter = historyFilter,
+                                onSelectFilter = { historyFilter = it },
+                                onOpenHistoryItem = { entity ->
+                                    val parsed = DisplayComboEngine.entityToResult(entity, fromCache = true)
+                                    stopActiveLookup()
+                                    queryText = parsed.displayModel
+                                    selectedPart = parsed.sparePart
+                                    activeResult = parsed
+                                    activeSources = emptyList()
+                                    activeLookupUrl = parsed.sourceUrl.ifBlank {
+                                        DisplayComboEngine.buildPartAiModeUrl(parsed.displayModel, parsed.sparePart)
+                                    }
+                                    errorBanner = null
+                                    showRawExcerpt = false
+                                    showLiveWebView = false
+                                    focusManager.clearFocus()
+                                    isInputFocused = false
+                                    activeTab = DisplayComboTab.SEARCH
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                },
+                                onDeleteEntity = { entity ->
+                                    scope.launch {
+                                        repository.deleteByCacheKey(entity.cacheKey)
+                                    }
+                                },
+                                onRequestClearAll = { showClearAllDialog = true }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showClearAllDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearAllDialog = false },
+            containerColor = colors.card,
+            title = {
+                Text(
+                    text = "Clear all history?",
+                    style = partsTextStyle(17f, FontWeight.Bold, colors.textPrimary)
+                )
+            },
+            text = {
+                Text(
+                    text = "Remove all ${savedHistoryEntities.size} saved spare-part lookups from offline history.",
+                    style = partsTextStyle(13.5f, color = colors.textSecondary, tabular = true)
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearAllDialog = false
+                        scope.launch {
+                            repository.clearAll()
+                            showSnackbar("Cleared saved history")
+                        }
+                    },
+                    modifier = Modifier.testTag("history_clear_confirm")
+                ) {
+                    Text("Clear All", style = partsTextStyle(13.5f, FontWeight.Bold, colors.error))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearAllDialog = false }) {
+                    Text("Cancel", style = partsTextStyle(13.5f, FontWeight.SemiBold, colors.textSecondary))
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun DisplayComboSegmentedTabs(
+    activeTab: DisplayComboTab,
+    savedCount: Int,
+    onSelectTab: (DisplayComboTab) -> Unit
+) {
+    val colors = NeoTheme.colors
+    Surface(
+        shape = CircleShape,
+        color = colors.secondaryCard,
+        border = BorderStroke(0.5.dp, colors.border),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            SegmentedTabPill(
+                label = "Search",
+                selected = activeTab == DisplayComboTab.SEARCH,
+                onClick = { onSelectTab(DisplayComboTab.SEARCH) },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("display_combo_tab_search")
+            )
+            SegmentedTabPill(
+                label = "History ($savedCount)",
+                selected = activeTab == DisplayComboTab.HISTORY,
+                onClick = { onSelectTab(DisplayComboTab.HISTORY) },
+                tabular = true,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("display_combo_tab_history")
+            )
+        }
+    }
+}
+
+@Composable
+private fun SegmentedTabPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tabular: Boolean = false
+) {
+    val colors = NeoTheme.colors
+    val bg by animateColorAsState(
+        targetValue = if (selected) colors.accent else Color.Transparent,
+        animationSpec = tween(180),
+        label = "tab_bg"
+    )
+    val fg by animateColorAsState(
+        targetValue = if (selected) colors.onAccent else colors.textSecondary,
+        animationSpec = tween(180),
+        label = "tab_fg"
+    )
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = bg,
+        modifier = modifier.defaultMinSize(minHeight = 44.dp)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            Text(
+                text = label,
+                style = partsTextStyle(
+                    sizeSp = 13f,
+                    weight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                    color = fg,
+                    tabular = tabular
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun DisplayComboHistoryTab(
+    entities: List<DisplayComboEntity>,
+    filterQuery: String,
+    onFilterQueryChange: (String) -> Unit,
+    activeFilter: HistoryPartFilter,
+    onSelectFilter: (HistoryPartFilter) -> Unit,
+    onOpenHistoryItem: (DisplayComboEntity) -> Unit,
+    onDeleteEntity: (DisplayComboEntity) -> Unit,
+    onRequestClearAll: () -> Unit
+) {
+    val colors = NeoTheme.colors
+    val filteredEntities = remember(entities, filterQuery, activeFilter) {
+        val q = filterQuery.trim().lowercase(Locale.US)
+        entities.filter { entity ->
+            if (!activeFilter.matches(entity)) return@filter false
+            if (q.isEmpty()) return@filter true
+            val partLabel = historyPartBadgeLabel(entity).lowercase(Locale.US)
+            entity.displayModel.lowercase(Locale.US).contains(q) ||
+                entity.modelKey.lowercase(Locale.US).contains(q) ||
+                partLabel.contains(q)
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("display_combo_history_list"),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item(key = "history_header") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Default.History, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = "Saved Lookups (${entities.size})",
+                        style = partsTextStyle(14f, FontWeight.Bold, colors.textPrimary, tabular = true)
+                    )
+                }
+                if (entities.isNotEmpty()) {
+                    TextButton(
+                        onClick = onRequestClearAll,
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("history_clear_all_btn")
+                    ) {
+                        Icon(Icons.Default.DeleteSweep, contentDescription = null, tint = colors.error, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Clear All", style = partsTextStyle(12.5f, FontWeight.SemiBold, colors.error))
+                    }
+                }
+            }
+        }
+
+        if (entities.isNotEmpty()) {
+            item(key = "history_search_and_chips") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = filterQuery,
+                        onValueChange = onFilterQueryChange,
+                        placeholder = {
+                            Text(
+                                text = "Filter history...",
+                                style = partsTextStyle(13.5f, color = colors.textSecondary)
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Default.Search, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(18.dp))
+                        },
+                        trailingIcon = {
+                            if (filterQuery.isNotEmpty()) {
+                                IconButton(onClick = { onFilterQueryChange("") }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Clear filter", tint = colors.textSecondary)
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        textStyle = partsTextStyle(14f, FontWeight.Medium, colors.textPrimary),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = colors.accent,
+                            unfocusedBorderColor = colors.border,
+                            focusedContainerColor = colors.card,
+                            unfocusedContainerColor = colors.card
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("history_filter_input")
+                    )
+
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(HistoryPartFilter.entries, key = { it.id }) { filter ->
+                            val selected = filter == activeFilter
+                            Surface(
+                                onClick = { onSelectFilter(filter) },
+                                shape = CircleShape,
+                                color = if (selected) colors.accent.copy(alpha = 0.16f) else colors.secondaryCard,
+                                border = BorderStroke(
+                                    width = if (selected) 1.dp else 0.5.dp,
+                                    color = if (selected) colors.accent else colors.border
+                                ),
+                                modifier = Modifier.defaultMinSize(minHeight = 40.dp)
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp)
+                                ) {
+                                    Text(
+                                        text = filter.label,
+                                        style = partsTextStyle(
+                                            sizeSp = 12f,
+                                            weight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) colors.accent else colors.textPrimary
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (filteredEntities.isEmpty()) {
+            item(key = "history_empty") {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = colors.card,
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 28.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.History,
+                            contentDescription = null,
+                            tint = colors.textSecondary.copy(alpha = 0.6f),
+                            modifier = Modifier.size(34.dp)
+                        )
+                        Text(
+                            text = if (entities.isEmpty()) "No saved history yet" else "No matching history entries",
+                            style = partsTextStyle(14.5f, FontWeight.Bold, colors.textPrimary)
+                        )
+                        Text(
+                            text = if (entities.isEmpty()) {
+                                "Lookups you complete in Search are saved offline automatically."
+                            } else {
+                                "Try clearing the filter text or picking All parts."
+                            },
+                            style = partsTextStyle(12.5f, color = colors.textSecondary),
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            }
+        } else {
+            items(filteredEntities, key = { it.cacheKey }) { entity ->
+                val parsed = remember(entity) { DisplayComboEngine.entityToResult(entity, fromCache = true) }
+                val badgeLabel = remember(entity.partType) { historyPartBadgeLabel(entity) }
+                val timeLabel = remember(entity.updatedAtMs) {
+                    DisplayComboEngine.formatHistoryTimestamp(entity.updatedAtMs)
+                }
+                val matchCount = parsed.compatibleModels.size
+
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.card,
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenHistoryItem(entity) }
+                        .testTag("history_row_${entity.cacheKey}")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 10.dp, top = 10.dp, bottom = 10.dp, end = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        SparePartArtwork(
+                            partType = parsed.sparePart,
+                            size = 42.dp,
+                            backingColor = if (colors.isDark) Color(0xFFF1F5F9) else Color(0xFFF4F6FB)
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = parsed.displayModel,
+                                style = partsTextStyle(14.5f, FontWeight.Bold, colors.textPrimary),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = colors.accent.copy(alpha = 0.14f)
+                                ) {
+                                    Text(
+                                        text = badgeLabel,
+                                        style = partsTextStyle(10.5f, FontWeight.SemiBold, colors.accent),
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                        maxLines = 1
+                                    )
+                                }
+                                Text(
+                                    text = "$matchCount ${if (matchCount == 1) "model" else "models"} • $timeLabel",
+                                    style = partsTextStyle(11.5f, color = colors.textSecondary, tabular = true),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { onDeleteEntity(entity) },
+                            modifier = Modifier.testTag("history_delete_${entity.cacheKey}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Delete saved lookup",
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -1120,6 +1641,7 @@ private fun ProgressStepChip(
 @Composable
 private fun MasterCompatibilityCard(
     result: DisplayComboResult,
+    sources: List<String>,
     masterSpec: DeviceSpecEntity?,
     deviceSpecs: Map<String, DeviceSpecEntity?>,
     showRawExcerpt: Boolean,
@@ -1133,7 +1655,7 @@ private fun MasterCompatibilityCard(
     val colors = NeoTheme.colors
     val hasLiveModels = !result.fromCache && result.compatibleModels.isNotEmpty()
     val statusLabel = when {
-        result.fromCache -> "Cached • ${DisplayComboEngine.formatRelativeTime(result.updatedAtMs)}"
+        result.fromCache -> "Cached • ${DisplayComboEngine.formatHistoryTimestamp(result.updatedAtMs)}"
         hasLiveModels -> "Live • AI Mode"
         else -> "No Models Parsed"
     }
@@ -1220,20 +1742,41 @@ private fun MasterCompatibilityCard(
                 }
             }
 
-            // Action Row
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item {
-                    ComboActionPill(
-                        icon = Icons.Default.Refresh,
-                        label = "Re-Check Live",
-                        tint = colors.accent,
-                        onClick = onRecheckLive,
-                        modifier = Modifier.testTag("display_combo_recheck_live")
-                    )
-                }
-                item { ComboActionPill(Icons.Default.ContentCopy, "Copy List", colors.textPrimary, onCopyAll) }
-                item { ComboActionPill(Icons.Default.Share, "Share", colors.textPrimary, onShare) }
-                item { ComboActionPill(Icons.Default.Language, "View Source", colors.textSecondary, onViewSource) }
+            // 4 compact actions fitting cleanly inside card width (no horizontal clipping)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                ComboActionPill(
+                    icon = Icons.Default.ContentCopy,
+                    label = "Copy",
+                    tint = colors.textPrimary,
+                    onClick = onCopyAll,
+                    modifier = Modifier.weight(1f)
+                )
+                ComboActionPill(
+                    icon = Icons.Default.Refresh,
+                    label = "Re-Check",
+                    tint = colors.accent,
+                    onClick = onRecheckLive,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("display_combo_recheck_live")
+                )
+                ComboActionPill(
+                    icon = Icons.Default.Share,
+                    label = "Share",
+                    tint = colors.textPrimary,
+                    onClick = onShare,
+                    modifier = Modifier.weight(1f)
+                )
+                ComboActionPill(
+                    icon = Icons.Default.Language,
+                    label = "Source",
+                    tint = colors.textSecondary,
+                    onClick = onViewSource,
+                    modifier = Modifier.weight(1f)
+                )
             }
 
             NeoDivider()
@@ -1315,8 +1858,17 @@ private fun MasterCompatibilityCard(
                 }
             } else {
                 Text(
-                    text = "No distinct matching phone models were extracted automatically. Tap View Source or inspect the excerpt below.",
+                    text = "No distinct matching phone models were extracted automatically. Tap Source or inspect the excerpt below.",
                     style = partsTextStyle(12.5f, color = colors.textSecondary)
+                )
+            }
+
+            if (sources.isNotEmpty()) {
+                Text(
+                    text = "Sources: ${sources.take(4).joinToString(" • ")}",
+                    style = partsTextStyle(11f, color = colors.textSecondary),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
@@ -1338,7 +1890,7 @@ private fun MasterCompatibilityCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 44.dp)
+                        .defaultMinSize(minHeight = 48.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .clickable(onClick = onToggleExcerpt)
                         .padding(horizontal = 4.dp, vertical = 6.dp),
@@ -1445,30 +1997,36 @@ private fun ComboActionPill(
     val colors = NeoTheme.colors
     Surface(
         onClick = onClick,
-        shape = CircleShape,
+        shape = RoundedCornerShape(12.dp),
         color = colors.secondaryCard,
         border = BorderStroke(0.5.dp, colors.border),
-        modifier = modifier.defaultMinSize(minHeight = 40.dp)
+        modifier = modifier.defaultMinSize(minHeight = 48.dp)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        Column(
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
         ) {
-            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(15.dp))
-            Text(label, style = partsTextStyle(11.5f, FontWeight.SemiBold, tint))
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
+            Text(
+                text = label,
+                style = partsTextStyle(10.5f, FontWeight.SemiBold, tint),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
 
 @SuppressLint("SetJavaScriptEnabled")
 private fun createHardenedAiModeWebView(
-    ctx: android.content.Context,
+    ctx: Context,
+    isInteractive: () -> Boolean,
     onProgressChanged: (Int) -> Unit,
     onPageStarted: (String) -> Unit,
     onPageFinished: (String) -> Unit
 ): WebView {
-    return WebView(ctx).apply {
+    return TouchGatedAiModeWebView(ctx, isInteractive).apply {
         layoutParams = ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT

@@ -1,5 +1,7 @@
 package com.glassfinderpro.aakif
 
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -29,6 +31,126 @@ class DisplayComboEngineTest {
         assertFalse(DisplayComboEngine.isAllowedAutoNavigationUrl("javascript:alert(1)"))
         assertFalse(DisplayComboEngine.isAllowedAutoNavigationUrl("intent://example.com"))
         assertFalse(DisplayComboEngine.isAllowedAutoNavigationUrl("https://evil.example.com/phish"))
+    }
+
+    @Test
+    fun parseJsPayloadDetailed_decodesDoubleEncodedStringAndFeedbackBar() {
+        val inner = JSONObject().apply {
+            put("items", JSONArray(listOf("OPPO A6x 4G", "Realme C85 5G")))
+            put("sources", JSONArray(listOf("universaldisplay.in")))
+            put("hasFeedbackBar", true)
+            put("blocked", false)
+            put("blockReason", "")
+            put("debugCount", 14)
+        }.toString()
+        val doubleEncoded = JSONObject.quote(inner)
+
+        val payload = DisplayComboEngine.parseJsPayloadDetailed(doubleEncoded)
+        assertEquals("ready", payload.status)
+        assertEquals(listOf("OPPO A6x 4G", "Realme C85 5G"), payload.bullets)
+        assertEquals(listOf("universaldisplay.in"), payload.sources)
+        assertTrue(payload.hasFeedbackBar)
+        assertFalse(payload.blocked)
+        assertEquals(14, payload.debugCount)
+    }
+
+    @Test
+    fun parseJsPayloadDetailed_detectsBlockedOnlyWhenFlagged() {
+        val consentInner = JSONObject().apply {
+            put("items", JSONArray())
+            put("sources", JSONArray())
+            put("hasFeedbackBar", false)
+            put("blocked", true)
+            put("blockReason", "consent")
+            put("debugCount", 0)
+        }.toString()
+        val consentPayload = DisplayComboEngine.parseJsPayloadDetailed(JSONObject.quote(consentInner))
+        assertTrue(consentPayload.blocked)
+        assertEquals("consent", consentPayload.status)
+
+        val normalSignInPage = JSONObject().apply {
+            put("items", JSONArray(listOf("OPPO A6x 4G")))
+            put("sources", JSONArray())
+            put("hasFeedbackBar", false)
+            put("blocked", false)
+            put("blockReason", "")
+            put("debugCount", 1)
+            put("text", "Sign in\nOPPO A6x 4G")
+        }.toString()
+        val signInPayload = DisplayComboEngine.parseJsPayloadDetailed(JSONObject.quote(normalSignInPage))
+        assertFalse(signInPayload.blocked)
+        assertEquals("ready", signInPayload.status)
+    }
+
+    @Test
+    fun extractComboResult_preservesAll14OppoA6xModelsAndStripsDomains() {
+        val bullets = listOf(
+            "• OPPO A6x 4G universaldisplay.in",
+            "OPPO A6x 5G",
+            "- OPPO A6 4G mobilecombo.co.in",
+            "* OPPO A6 5G",
+            "1. OPPO A6s 4G",
+            "2. OPPO A6s 5G sparesindia.com",
+            "OPPO A6t 4G",
+            "OPPO A6t 5G",
+            "OPPO A6t Pro 4G",
+            "OPPO A6 Pro 5G (India) gsmarena.com",
+            "Realme 15x 5G",
+            "Realme Narzo 90x 5G",
+            "Realme C85 4G",
+            "Realme C85 5G example.net",
+            "OPPO A6x 4G", // duplicate should be deduped case-insensitively
+            "Act as a mobile spare-parts compatibility expert for Indian repair technicians"
+        )
+
+        val result = DisplayComboParser.extractComboResultForPart(
+            rawText = "Sign in\nAsk anything\nAll Mode\n" + bullets.joinToString("\n"),
+            queryModel = "OPPO A6X",
+            sparePart = SparePartType.DISPLAY,
+            sourceUrl = "https://www.google.com/search?q=test&udm=50",
+            bullets = bullets
+        )
+
+        val expected = listOf(
+            "OPPO A6x 4G",
+            "OPPO A6x 5G",
+            "OPPO A6 4G",
+            "OPPO A6 5G",
+            "OPPO A6s 4G",
+            "OPPO A6s 5G",
+            "OPPO A6t 4G",
+            "OPPO A6t 5G",
+            "OPPO A6t Pro 4G",
+            "OPPO A6 Pro 5G (India)",
+            "Realme 15x 5G",
+            "Realme Narzo 90x 5G",
+            "Realme C85 4G",
+            "Realme C85 5G"
+        )
+
+        assertEquals(expected, result.compatibleModels.map { it.name })
+    }
+
+    @Test
+    fun extractComboResult_preservesParentheticalCodesAndNetworkTags() {
+        val bullets = listOf(
+            "Vivo Y28s 5G (V2338)",
+            "OPPO A3 (4G / 5G)",
+            "Redmi Note 13 (India) universaldisplay.in"
+        )
+        val result = DisplayComboParser.extractComboResultForPart(
+            rawText = bullets.joinToString("\n"),
+            queryModel = "VIVO T3X",
+            sparePart = SparePartType.DISPLAY,
+            sourceUrl = "https://www.google.com/search?q=test&udm=50",
+            bullets = bullets
+        )
+
+        val names = result.compatibleModels.map { it.name }
+        assertEquals(
+            listOf("Vivo Y28s 5G (V2338)", "OPPO A3 (4G / 5G)", "Redmi Note 13 (India)"),
+            names
+        )
     }
 
     @Test
