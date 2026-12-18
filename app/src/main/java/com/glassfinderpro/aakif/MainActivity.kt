@@ -877,16 +877,41 @@ class MainActivity : ComponentActivity() {
                                     ) { tool ->
                                         when (tool) {
                                             AppToolId.PHOTO_STUDIO_HUB -> {
-                                                PhotoStudioHubScreen(
-                                                    onOpenTool = { target ->
-                                                        openedToolFromHub = true
-                                                        activeToolArg = target.launchArg
-                                                        activeTool = target.toolId
-                                                    },
-                                                    onBackClick = {
+                                                UnifiedPhotoEditorScreen(
+                                                    onBack = {
                                                         activeTool = null
                                                         activeToolArg = null
                                                         openedToolFromHub = false
+                                                    },
+                                                    onOpenPassportStudio = { modeArg ->
+                                                        openedToolFromHub = true
+                                                        activeToolArg = modeArg
+                                                        activeTool = AppToolId.PASSPORT_PHOTO_STUDIO
+                                                    },
+                                                    onOpenLegacyPhotoTool = { toolKey ->
+                                                        openedToolFromHub = true
+                                                        when (toolKey) {
+                                                            "eraser" -> {
+                                                                activeToolArg = null
+                                                                activeTool = AppToolId.MAGIC_ERASER
+                                                            }
+                                                            "blur" -> {
+                                                                activeToolArg = null
+                                                                activeTool = AppToolId.BLUR_BACKGROUND
+                                                            }
+                                                            "upscale" -> {
+                                                                activeToolArg = null
+                                                                activeTool = AppToolId.IMAGE_UPSCALER
+                                                            }
+                                                            "extender" -> {
+                                                                activeToolArg = null
+                                                                activeTool = AppToolId.AI_PHOTO_EXTENDER
+                                                            }
+                                                            else -> {
+                                                                activeToolArg = PassportStudioLaunchMode.PASSPORT.id
+                                                                activeTool = AppToolId.PASSPORT_PHOTO_STUDIO
+                                                            }
+                                                        }
                                                     },
                                                     showSnackbar = { msg ->
                                                         scope.launch { snackbarHostState.showSnackbar(msg) }

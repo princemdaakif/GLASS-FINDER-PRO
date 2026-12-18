@@ -102,7 +102,7 @@ object AppToolsRegistry {
         ToolMenuItem(
             id = "photo_studio_hub",
             title = "AI Photo Shop Tools",
-            subtitle = "Upload a photo to edit with Passport, AI, Retouch & Print tools",
+            subtitle = "Open photo • Passport, AI, Retouch & Print in one editor",
             icon = Icons.Default.AutoFixHigh,
             category = ToolCategory.PHOTO,
             action = ToolAction.OpenToolScreen(AppToolId.PHOTO_STUDIO_HUB),
@@ -298,7 +298,7 @@ internal fun ToolkitSheetContent(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Upload a photo to edit with Passport, AI, Retouch & Print tools",
+                                text = "Open photo • Passport, AI, Retouch & Print in one editor",
                                 style = TextStyle(
                                     fontFamily = FontFamily.SansSerif,
                                     fontSize = 12.5.sp,

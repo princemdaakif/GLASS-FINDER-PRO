@@ -13,17 +13,30 @@ import java.util.UUID
 import kotlin.math.abs
 
 /**
- * Primary 8-category bottom dock for the unified PicsArt-style Photo Editor.
+ * Primary 10-category bottom icon rail for the unified PicsArt / Lightroom-style Photo Editor.
  */
 enum class EditorCategory(val label: String) {
-    AI_TOOLS("AI Tools"),
-    ID_SHOP("ID & Shop"),
-    CROP_FIT("Crop & Fit"),
+    AI("AI"),
+    ID("ID"),
+    CROP("Crop"),
     ADJUST("Adjust"),
     FILTERS("Filters"),
     RETOUCH("Retouch"),
-    TEXT_DRAW("Text & Draw"),
-    LAYERS_BG("Layers & BG")
+    BG("BG"),
+    TEXT("Text"),
+    DRAW("Draw"),
+    FRAMES("Frames")
+}
+
+enum class AiSubMode(val label: String) {
+    EXTEND("Extend"),
+    ERASER("Eraser"),
+    REMOVE_BG("Cutout"),
+    BOKEH("Bokeh"),
+    UPSCALE("Upscale"),
+    AUTO_ENHANCE("Auto"),
+    FACE_RESTORE("Face"),
+    COLORIZE("Colorize")
 }
 
 /**
