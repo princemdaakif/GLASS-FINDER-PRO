@@ -22,10 +22,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.AutoFixNormal
+import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.BlurOn
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -72,6 +74,8 @@ import kotlin.math.roundToInt
  * Full-screen tool identifiers hosted by MainActivity.
  */
 enum class AppToolId {
+    PHOTO_STUDIO_HUB,
+    PASSPORT_PHOTO_STUDIO,
     AI_PHOTO_EXTENDER,
     MAGIC_ERASER,
     BLUR_BACKGROUND,
@@ -91,7 +95,10 @@ enum class ToolCategory(val label: String) {
  */
 sealed class ToolAction {
     data object OpenSettings : ToolAction()
-    data class OpenToolScreen(val toolId: AppToolId) : ToolAction()
+    data class OpenToolScreen(
+        val toolId: AppToolId,
+        val launchArg: String? = null
+    ) : ToolAction()
 }
 
 data class ToolMenuItem(
@@ -107,6 +114,24 @@ data class ToolMenuItem(
 object AppToolsRegistry {
     val items: List<ToolMenuItem> = listOf(
         // Photo
+        ToolMenuItem(
+            id = "photo_studio_hub",
+            title = "Photo Studio Hub",
+            subtitle = "Passport, IDs, print sheets & tools",
+            icon = Icons.Default.PhotoLibrary,
+            category = ToolCategory.PHOTO,
+            action = ToolAction.OpenToolScreen(AppToolId.PHOTO_STUDIO_HUB),
+            model = null
+        ),
+        ToolMenuItem(
+            id = "passport_photo_studio",
+            title = "Passport Photo Studio",
+            subtitle = "35×45 mm, BG swap, suits & print sheets",
+            icon = Icons.Default.Badge,
+            category = ToolCategory.PHOTO,
+            action = ToolAction.OpenToolScreen(AppToolId.PASSPORT_PHOTO_STUDIO),
+            model = null
+        ),
         ToolMenuItem(
             id = "ai_photo_extender",
             title = "AI Photo Extender",

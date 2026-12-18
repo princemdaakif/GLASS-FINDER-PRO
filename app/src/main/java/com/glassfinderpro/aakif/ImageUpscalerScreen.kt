@@ -66,7 +66,7 @@ import kotlin.math.roundToInt
  * - Live per-tile progress: percent, tile count, elapsed, ETA, CPU/GPU, stage name
  * - Instant cancel (button + Back button), 20s slow-phone warning with Fast mode & Cancel
  * - Real error dialog with Retry, never silent
- * - Fast mode (default for 2x): halve photo -> run x4; 4x stays full quality (16 MP cap)
+ * - Fast mode (default for 2x): halve photo -> run x4; 4x stays full quality (4096px max side)
  */
 @Composable
 fun ImageUpscalerScreen(
@@ -231,6 +231,8 @@ fun ImageUpscalerScreen(
                     sourceBitmap = inputForUpscale,
                     scale = overrideConfig.scale,
                     fastModeFor2x = overrideConfig.fastModeFor2x,
+                    enableSharpness = overrideConfig.enableSharpness,
+                    enableDenoise = overrideConfig.enableDenoise,
                     cancelFlag = flag,
                     onProgress = { progress ->
                         if (!flag.get()) {
@@ -503,7 +505,9 @@ fun ImageUpscalerScreen(
                                         context = context,
                                         bitmap = resBmp,
                                         format = config.outputFormat,
-                                        jpgQuality = config.jpgQuality
+                                        jpgQuality = config.jpgQuality,
+                                        dpi = if (config.export300Dpi) 300 else null,
+                                        fileNamePrefix = "GlassFinder_Upscaled"
                                     )
                                     saved.onSuccess { showSnackbar("Saved to Gallery: $it") }
                                         .onFailure { errorMessage = "Save failed: ${it.localizedMessage ?: "Error"}" }
@@ -524,7 +528,9 @@ fun ImageUpscalerScreen(
                                         context = context,
                                         bitmap = resBmp,
                                         format = config.outputFormat,
-                                        jpgQuality = config.jpgQuality
+                                        jpgQuality = config.jpgQuality,
+                                        dpi = if (config.export300Dpi) 300 else null,
+                                        fileNamePrefix = "GlassFinder_Upscaled"
                                     )
                                     shared.onFailure { errorMessage = "Share failed: ${it.localizedMessage ?: "Error"}" }
                                 }
@@ -608,7 +614,7 @@ fun ImageUpscalerScreen(
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
-                                    text = "Sharpen & enlarge photos 2x or 4x offline in 128px feathered tiles (up to 16 MP).",
+                                    text = "Sharpen & enlarge photos 2x or 4x offline in 128px feathered tiles (up to 4096px max side).",
                                     style = NeoTextStyles.Subtitle,
                                     color = colors.textSecondary,
                                     textAlign = TextAlign.Center,
@@ -685,7 +691,7 @@ fun ImageUpscalerScreen(
                                 NeoStickerLabel(
                                     text = String.format(
                                         Locale.US,
-                                        if (targetInfo.wasCappedTo16Mp) "%.1f MP · %d TILES (16MP CAP)" else "%.1f MP · %d TILES",
+                                        if (targetInfo.wasCappedToMaxSide) "%.1f MP · %d TILES (4096PX CAP)" else "%.1f MP · %d TILES",
                                         outMp,
                                         targetInfo.estimatedTiles
                                     ),
@@ -775,7 +781,48 @@ fun ImageUpscalerScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(7.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        NeoChip(
+                            label = "SHARPNESS",
+                            selected = config.enableSharpness,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                config = config.copy(enableSharpness = !config.enableSharpness)
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("upscaler_sharpness_toggle")
+                        )
+                        NeoChip(
+                            label = "DENOISE",
+                            selected = config.enableDenoise,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                config = config.copy(enableDenoise = !config.enableDenoise)
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("upscaler_denoise_toggle")
+                        )
+                        NeoChip(
+                            label = "300 DPI",
+                            selected = config.export300Dpi,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                config = config.copy(export300Dpi = !config.export300Dpi)
+                            },
+                            modifier = Modifier
+                                .weight(0.95f)
+                                .testTag("upscaler_dpi_toggle")
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),

@@ -98,6 +98,7 @@ fun MagicEraserScreen(
     // Normalized brush radius (fraction of image shorter side: 0.015f .. 0.095f)
     var brushNormalizedRadius by remember { mutableFloatStateOf(0.042f) }
     var isAdjustingBrush by remember { mutableStateOf(false) }
+    var eraseMode by remember { mutableStateOf(EraserFillMode.AI_INPAINT) }
 
     var isProcessing by remember { mutableStateOf(false) }
     var processingLabel by remember { mutableStateOf("") }
@@ -177,7 +178,7 @@ fun MagicEraserScreen(
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
 
         scope.launch(safeHandler) {
-            if (!MiganModelManager.isModelReadyCached()) {
+            if (eraseMode == EraserFillMode.AI_INPAINT && !MiganModelManager.isModelReadyCached()) {
                 val dl = MiganModelManager.ensureModelDownloaded(context)
                 if (dl.isFailure) {
                     showSnackbar(dl.exceptionOrNull()?.message ?: "MI-GAN v2 download failed.")
@@ -186,12 +187,17 @@ fun MagicEraserScreen(
             }
 
             isProcessing = true
-            processingLabel = "Erasing object with MI-GAN..."
+            processingLabel = if (eraseMode == EraserFillMode.SMART_PATCH) {
+                "Applying Smart Color Patch..."
+            } else {
+                "Erasing object with MI-GAN..."
+            }
             try {
                 val erased = MagicEraserEngine.eraseObjects(
                     context = context,
                     sourceBitmap = src,
-                    strokes = strokes
+                    strokes = strokes,
+                    mode = eraseMode
                 )
                 val oldRes = resultBitmap
                 resultBitmap = erased
@@ -274,8 +280,8 @@ fun MagicEraserScreen(
 
         NeoDivider()
 
-        // 2. Shared MI-GAN Model Download Prompt Card (shown only if not yet downloaded)
-        if (modelState !is OnDeviceModelState.Ready) {
+        // 2. Shared MI-GAN Model Download Prompt Card (shown only when AI Erase is selected & model not downloaded)
+        if (eraseMode == EraserFillMode.AI_INPAINT && modelState !is OnDeviceModelState.Ready) {
             MagicEraserModelBanner(
                 state = modelState,
                 onDownload = {
@@ -449,6 +455,23 @@ fun MagicEraserScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     if (!isResultMode) {
+                        // Erase Mode Toggle: AI Erase vs Smart Color Patch
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            EraserFillMode.entries.forEach { mode ->
+                                NeoChip(
+                                    label = mode.label,
+                                    selected = eraseMode == mode,
+                                    onClick = { eraseMode = mode },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("magic_eraser_mode_${mode.id}")
+                                )
+                            }
+                        }
+
                         // Brush size slider + Undo / Redo / Clear controls
                         Row(
                             modifier = Modifier.fillMaxWidth(),

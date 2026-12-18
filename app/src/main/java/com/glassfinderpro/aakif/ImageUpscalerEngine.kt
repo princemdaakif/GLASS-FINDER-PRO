@@ -18,7 +18,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sqrt
 
 enum class UpscaleFactor(val factor: Int, val label: String) {
     X2(2, "2X"),
@@ -28,6 +27,9 @@ enum class UpscaleFactor(val factor: Int, val label: String) {
 data class UpscalerConfig(
     val scale: UpscaleFactor = UpscaleFactor.X2,
     val fastModeFor2x: Boolean = true, // Default ON for 2x: halve photo -> run x4
+    val enableSharpness: Boolean = false,
+    val enableDenoise: Boolean = false,
+    val export300Dpi: Boolean = false,
     val outputFormat: ExtenderOutputFormat = ExtenderOutputFormat.PNG,
     val jpgQuality: Int = 92
 )
@@ -38,7 +40,7 @@ data class UpscalerTargetInfo(
     val outputW: Int,
     val outputH: Int,
     val effectiveFast2x: Boolean,
-    val wasCappedTo16Mp: Boolean,
+    val wasCappedToMaxSide: Boolean,
     val estimatedTiles: Int
 )
 
@@ -65,13 +67,13 @@ data class UpscaleProgress(
  */
 object ImageUpscalerEngine {
 
-    const val MAX_OUTPUT_MEGAPIXELS = 16_000_000L
+    const val MAX_OUTPUT_SIDE = 4096
     const val DEFAULT_TILE_SIZE = 128
     const val DEFAULT_TILE_OVERLAP = 16
     private const val MODEL_NATIVE_SCALE = 4
 
     /**
-     * Computes exact working input size, final output size (capped to ~16 MP),
+     * Computes exact working input size, final output size (longest side capped at 4096px),
      * and accurate initial tile count for 128px tiles with 16px overlap.
      */
     fun computeTargetDimensions(
@@ -82,18 +84,18 @@ object ImageUpscalerEngine {
     ): UpscalerTargetInfo {
         val rawOutW = srcW.toLong() * scale.factor
         val rawOutH = srcH.toLong() * scale.factor
-        val rawPixels = rawOutW * rawOutH
+        val rawLongest = max(rawOutW, rawOutH)
 
         val cappedBaseW: Int
         val cappedBaseH: Int
         val wasCapped: Boolean
 
-        if (rawPixels <= MAX_OUTPUT_MEGAPIXELS) {
+        if (rawLongest <= MAX_OUTPUT_SIDE) {
             cappedBaseW = srcW
             cappedBaseH = srcH
             wasCapped = false
         } else {
-            val ratio = sqrt(MAX_OUTPUT_MEGAPIXELS.toDouble() / rawPixels.toDouble())
+            val ratio = MAX_OUTPUT_SIDE.toDouble() / rawLongest.toDouble()
             cappedBaseW = max(32, (srcW * ratio).roundToInt())
             cappedBaseH = max(32, (srcH * ratio).roundToInt())
             wasCapped = true
@@ -117,13 +119,14 @@ object ImageUpscalerEngine {
             outputW = finalOutW,
             outputH = finalOutH,
             effectiveFast2x = effectiveFast2x,
-            wasCappedTo16Mp = wasCapped,
+            wasCappedToMaxSide = wasCapped,
             estimatedTiles = max(1, tilesX * tilesY)
         )
     }
 
     /**
-     * Runs Real-ESRGAN x4 on [sourceBitmap] in 128px tiles with 16px feathered overlap.
+     * Runs Real-ESRGAN x4 on [sourceBitmap] in 128px tiles with 16px feathered overlap,
+     * followed by optional edge-preserving denoise and unsharp mask sharpening.
      * Respects [cancelFlag] immediately between every stage and every tile.
      */
     suspend fun upscaleImage(
@@ -131,6 +134,8 @@ object ImageUpscalerEngine {
         sourceBitmap: Bitmap,
         scale: UpscaleFactor,
         fastModeFor2x: Boolean,
+        enableSharpness: Boolean = false,
+        enableDenoise: Boolean = false,
         cancelFlag: AtomicBoolean,
         onProgress: (UpscaleProgress) -> Unit
     ): Bitmap = withContext(Dispatchers.IO) {
@@ -413,8 +418,45 @@ object ImageUpscalerEngine {
             )
         )
 
-        val resultBitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        var resultBitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         resultBitmap.setPixels(outPixels, 0, outW, 0, 0, outW, outH)
+
+        if (enableDenoise) {
+            checkCancelled()
+            onProgress(
+                UpscaleProgress(
+                    stageName = "DENOISING IMAGE",
+                    completedTiles = totalTiles,
+                    totalTiles = totalTiles,
+                    fraction = 1f,
+                    backendLabel = loaded.backendLabel,
+                    lastTileCompletedAtMs = System.currentTimeMillis(),
+                    etaSeconds = 0L
+                )
+            )
+            val denoised = PhotoProcessingUtils.applyEdgePreservingDenoise(resultBitmap, strength = 0.45f)
+            if (denoised !== resultBitmap && !resultBitmap.isRecycled) resultBitmap.recycle()
+            resultBitmap = denoised
+        }
+
+        if (enableSharpness) {
+            checkCancelled()
+            onProgress(
+                UpscaleProgress(
+                    stageName = "SHARPENING DETAILS",
+                    completedTiles = totalTiles,
+                    totalTiles = totalTiles,
+                    fraction = 1f,
+                    backendLabel = loaded.backendLabel,
+                    lastTileCompletedAtMs = System.currentTimeMillis(),
+                    etaSeconds = 0L
+                )
+            )
+            val sharpened = PhotoProcessingUtils.applyUnsharpMask(resultBitmap, amount = 0.42f)
+            if (sharpened !== resultBitmap && !resultBitmap.isRecycled) resultBitmap.recycle()
+            resultBitmap = sharpened
+        }
+
         resultBitmap
     }
 

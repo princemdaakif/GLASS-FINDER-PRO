@@ -268,6 +268,8 @@ class MainActivity : ComponentActivity() {
                 var activeFeedViewAll by remember { mutableStateOf<HomeFeedViewAll?>(null) }
                 var showToolsMenu by remember { mutableStateOf(false) }
                 var activeTool by remember { mutableStateOf<AppToolId?>(null) }
+    var activeToolArg by remember { mutableStateOf<String?>(null) }
+    var openedToolFromHub by remember { mutableStateOf(false) }
                 var searchInputText by remember { mutableStateOf("") }
 
                 // Launchers for tapping the "Update ready, tap to install" notification directly from foreground Activity
@@ -850,13 +852,47 @@ class MainActivity : ComponentActivity() {
                                 ) {
                                 val currentTool = activeTool
                                 if (currentTool != null) {
+                                    val closeToolOrReturnToHub: () -> Unit = {
+                                        if (openedToolFromHub && currentTool != AppToolId.PHOTO_STUDIO_HUB) {
+                                            activeTool = AppToolId.PHOTO_STUDIO_HUB
+                                            activeToolArg = null
+                                            openedToolFromHub = false
+                                        } else {
+                                            activeTool = null
+                                            activeToolArg = null
+                                            openedToolFromHub = false
+                                        }
+                                    }
                                     when (currentTool) {
+                                        AppToolId.PHOTO_STUDIO_HUB -> {
+                                            PhotoStudioHubScreen(
+                                                onOpenTool = { target ->
+                                                    openedToolFromHub = true
+                                                    activeToolArg = target.launchArg
+                                                    activeTool = target.toolId
+                                                },
+                                                onBackClick = {
+                                                    activeTool = null
+                                                    activeToolArg = null
+                                                    openedToolFromHub = false
+                                                }
+                                            )
+                                        }
+                                        AppToolId.PASSPORT_PHOTO_STUDIO -> {
+                                            PassportPhotoStudioScreen(
+                                                initialMode = PassportStudioLaunchMode.fromArg(activeToolArg),
+                                                showSnackbar = { msg ->
+                                                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                                                },
+                                                onBackClick = closeToolOrReturnToHub
+                                            )
+                                        }
                                         AppToolId.AI_PHOTO_EXTENDER -> {
                                             AiPhotoExtenderScreen(
                                                 showSnackbar = { msg ->
                                                     scope.launch { snackbarHostState.showSnackbar(msg) }
                                                 },
-                                                onBackClick = { activeTool = null }
+                                                onBackClick = closeToolOrReturnToHub
                                             )
                                         }
                                         AppToolId.MAGIC_ERASER -> {
@@ -864,15 +900,22 @@ class MainActivity : ComponentActivity() {
                                                 showSnackbar = { msg ->
                                                     scope.launch { snackbarHostState.showSnackbar(msg) }
                                                 },
-                                                onBackClick = { activeTool = null }
+                                                onBackClick = closeToolOrReturnToHub
                                             )
                                         }
                                         AppToolId.BLUR_BACKGROUND -> {
+                                            val isColorChanger = activeToolArg.equals("color", ignoreCase = true)
                                             BlurBackgroundScreen(
                                                 showSnackbar = { msg ->
                                                     scope.launch { snackbarHostState.showSnackbar(msg) }
                                                 },
-                                                onBackClick = { activeTool = null }
+                                                onBackClick = closeToolOrReturnToHub,
+                                                initialBackgroundMode = if (isColorChanger) {
+                                                    BlurBackgroundMode.COLOUR
+                                                } else {
+                                                    BlurBackgroundMode.BLUR_PHOTO
+                                                },
+                                                initialFocusBackgroundTab = isColorChanger
                                             )
                                         }
                                         AppToolId.IMAGE_UPSCALER -> {
@@ -880,7 +923,7 @@ class MainActivity : ComponentActivity() {
                                                 showSnackbar = { msg ->
                                                     scope.launch { snackbarHostState.showSnackbar(msg) }
                                                 },
-                                                onBackClick = { activeTool = null }
+                                                onBackClick = closeToolOrReturnToHub
                                             )
                                         }
                                     }
@@ -1333,6 +1376,8 @@ class MainActivity : ComponentActivity() {
                                             showSettings = true
                                         }
                                         is ToolAction.OpenToolScreen -> {
+                                            openedToolFromHub = false
+                                            activeToolArg = action.launchArg
                                             activeTool = action.toolId
                                         }
                                     }

@@ -6,13 +6,19 @@ import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.segmentation.Segmentation
+import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.nio.FloatBuffer
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
@@ -20,9 +26,9 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
-enum class BlurSubjectMode(val label: String, val model: OnDeviceAiModel) {
-    PERSON("PERSON", OnDeviceAiModel.MODNET_PERSON),
-    PRODUCT("PRODUCT", OnDeviceAiModel.U2NETP_PRODUCT)
+enum class BlurSubjectMode(val label: String, val model: OnDeviceAiModel, val usesBundledMlKit: Boolean) {
+    PERSON("PERSON", OnDeviceAiModel.MODNET_PERSON, usesBundledMlKit = true),
+    PRODUCT("PRODUCT", OnDeviceAiModel.U2NETP_PRODUCT, usesBundledMlKit = false)
 }
 
 enum class BlurBackgroundMode(val label: String) {
@@ -129,7 +135,18 @@ object BlurBackgroundEngine {
         try {
             checkCancelled()
             val rawMaskPair = when (subjectMode) {
-                BlurSubjectMode.PERSON -> runModNet(context, segCopy, cancelFlag, onProgress)
+                BlurSubjectMode.PERSON -> {
+                    try {
+                        runMlKitSelfieSegmentation(segCopy, cancelFlag, onProgress)
+                    } catch (e: Throwable) {
+                        if (e is CancellationException) throw e
+                        if (OnDeviceAiModelManager.isModelReadyCached(OnDeviceAiModel.MODNET_PERSON)) {
+                            runModNet(context, segCopy, cancelFlag, onProgress)
+                        } else {
+                            throw e
+                        }
+                    }
+                }
                 BlurSubjectMode.PRODUCT -> runU2NetSmall(context, segCopy, cancelFlag, onProgress)
             }
             checkCancelled()
@@ -145,15 +162,75 @@ object BlurBackgroundEngine {
             )
             checkCancelled()
 
+            // Subtle 2-3px edge feathering on person cutouts for natural hair/shoulder blending
+            val finalAlpha = if (subjectMode == BlurSubjectMode.PERSON) {
+                fastBlurFloatMask(resized, sourceBitmap.width, sourceBitmap.height, radius = 2)
+            } else {
+                resized
+            }
+
             onProgress(BlurSegmentProgress("MASK READY", defaultBackend, 1f))
             PortraitMaskBuffer(
                 width = sourceBitmap.width,
                 height = sourceBitmap.height,
-                baseAlpha = resized
+                baseAlpha = finalAlpha
             )
         } finally {
             if (segCopy !== sourceBitmap) {
                 segCopy.recycle()
+            }
+        }
+    }
+
+    /**
+     * Bundled 100% offline ML Kit Selfie Segmentation (`16.0.0-beta6`):
+     * zero extra model download, returns raw confidence matte in `0f..1f`.
+     */
+    private suspend fun runMlKitSelfieSegmentation(
+        segBitmap: Bitmap,
+        cancelFlag: AtomicBoolean,
+        onProgress: (BlurSegmentProgress) -> Unit
+    ): Triple<Int, Int, FloatArray> {
+        if (cancelFlag.get()) throw CancellationException("Segmentation cancelled")
+        onProgress(BlurSegmentProgress("ML KIT SELFIE SEGMENTATION", "ML KIT OFFLINE", 0.42f))
+
+        val options = SelfieSegmenterOptions.Builder()
+            .setDetectorMode(SelfieSegmenterOptions.SINGLE_IMAGE_MODE)
+            .enableRawSizeMask()
+            .build()
+        val segmenter = Segmentation.getClient(options)
+        val inputImage = InputImage.fromBitmap(segBitmap, 0)
+
+        return try {
+            val mask = suspendCancellableCoroutine { cont ->
+                segmenter.process(inputImage)
+                    .addOnSuccessListener { segmentationMask ->
+                        if (cont.isActive) cont.resume(segmentationMask)
+                    }
+                    .addOnFailureListener { e ->
+                        if (cont.isActive) cont.resumeWithException(e)
+                    }
+                    .addOnCanceledListener {
+                        cont.cancel()
+                    }
+            }
+            if (cancelFlag.get()) throw CancellationException("Segmentation cancelled")
+            onProgress(BlurSegmentProgress("REFINING CONFIDENCE MASK", "ML KIT OFFLINE", 0.78f))
+
+            val mw = mask.width.coerceAtLeast(1)
+            val mh = mask.height.coerceAtLeast(1)
+            val buf = mask.buffer
+            buf.rewind()
+            val expected = mw * mh
+            val alpha = FloatArray(expected)
+            for (i in 0 until expected) {
+                alpha[i] = if (buf.hasRemaining()) buf.float.coerceIn(0f, 1f) else 0f
+            }
+            Triple(mw, mh, alpha)
+        } finally {
+            try {
+                segmenter.close()
+            } catch (_: Throwable) {
             }
         }
     }

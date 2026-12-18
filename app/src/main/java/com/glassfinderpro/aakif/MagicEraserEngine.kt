@@ -40,9 +40,14 @@ data class EraserBrushStroke(
     val normalizedRadius: Float
 )
 
+enum class EraserFillMode(val id: String, val label: String) {
+    AI_INPAINT("ai", "AI Erase"),
+    SMART_PATCH("patch", "Smart Color Patch")
+}
+
 /**
- * Offline AI Magic Object Eraser engine powered by the existing MI-GAN v2 ONNX model
- * (0 MB extra model download; shares cached session with AI Photo Extender).
+ * Offline AI Magic Object Eraser engine powered by MI-GAN v2 ONNX + instant Smart Color Patch
+ * (local-ring median fill that works 100% offline even without MI-GAN downloaded).
  */
 object MagicEraserEngine {
 
@@ -50,20 +55,19 @@ object MagicEraserEngine {
     private const val MAX_WORKING_DIMENSION = 4096
 
     /**
-     * Erases user-painted mask regions from [sourceBitmap] using MI-GAN v2 inpainting.
-     * Computes a smart padded square crop around the painted bounding box so erasing small
-     * objects, dust, or price labels keeps maximum sharpness on high-resolution photos,
-     * then feather-blends the inpainted patch back onto the full-resolution image.
+     * Erases user-painted mask regions from [sourceBitmap] using either [EraserFillMode.AI_INPAINT]
+     * (ROI crop + dilated mask + MI-GAN v2 + cosine feathering) or [EraserFillMode.SMART_PATCH]
+     * (instant local-ring trimmed-median interpolation for dust, labels, and solid backdrops).
      */
     suspend fun eraseObjects(
         context: Context,
         sourceBitmap: Bitmap,
-        strokes: List<EraserBrushStroke>
+        strokes: List<EraserBrushStroke>,
+        mode: EraserFillMode = EraserFillMode.AI_INPAINT
     ): Bitmap = withContext(Dispatchers.Default) {
         require(!sourceBitmap.isRecycled) { "Source photo is no longer available." }
         require(strokes.isNotEmpty()) { "Paint over an object before erasing." }
 
-        // Guard against ultra-large images (>4096px) to avoid OOM
         val longestSide = max(sourceBitmap.width, sourceBitmap.height)
         val workingBitmap: Bitmap
         val ownsWorkingBitmap: Boolean
@@ -95,7 +99,7 @@ object MagicEraserEngine {
         try {
             coroutineContext.ensureActive()
 
-            // 1. Rasterize binary paint mask (white = erase, black = keep) at full working resolution
+            // 1. Rasterize binary paint mask (white = erase, black = keep) at working resolution
             fullMaskBitmap = Bitmap.createBitmap(imgW, imgH, Bitmap.Config.ARGB_8888)
             val maskCanvas = Canvas(fullMaskBitmap)
             maskCanvas.drawColor(Color.BLACK)
@@ -138,7 +142,7 @@ object MagicEraserEngine {
 
             coroutineContext.ensureActive()
 
-            // 3. Compute smart padded square crop around mask bbox for maximum local sharpness
+            // 3. Compute smart padded ROI crop around mask bbox (+35%..135% padding for sharp local context)
             val bboxW = bbox.width()
             val bboxH = bbox.height()
             val maxSpan = max(bboxW, bboxH)
@@ -153,9 +157,26 @@ object MagicEraserEngine {
             val cropW = cropRect.width().coerceAtLeast(1)
             val cropH = cropRect.height().coerceAtLeast(1)
 
-            // 4. Extract crop RGB + crop mask and scale to MI-GAN 512x512
             cropRgbBitmap = Bitmap.createBitmap(workingBitmap, cropRect.left, cropRect.top, cropW, cropH)
             cropMaskBitmap = Bitmap.createBitmap(fullMaskBitmap, cropRect.left, cropRect.top, cropW, cropH)
+
+            val resultBitmap = workingBitmap.copy(Bitmap.Config.ARGB_8888, true)
+
+            if (mode == EraserFillMode.SMART_PATCH) {
+                val patchedCrop = applySmartColorPatch(cropRgbBitmap, cropMaskBitmap)
+                featherBlendPatch(
+                    destination = resultBitmap,
+                    inpaintedPatch = patchedCrop,
+                    cropMask = cropMaskBitmap,
+                    cropRect = cropRect
+                )
+                patchedCrop.recycle()
+                return@withContext resultBitmap
+            }
+
+            // 4. Dilate mask slightly (3-5 px) for cleaner halo-free MI-GAN inpainting
+            val dilatePx = max(2, min(cropW, cropH) / 140).coerceAtMost(6)
+            val dilatedCropMask = dilateMaskBitmap(cropMaskBitmap, dilatePx)
 
             modelRgb512 = if (cropW == MIGAN_INPUT_SIZE && cropH == MIGAN_INPUT_SIZE) {
                 cropRgbBitmap
@@ -163,14 +184,17 @@ object MagicEraserEngine {
                 Bitmap.createScaledBitmap(cropRgbBitmap, MIGAN_INPUT_SIZE, MIGAN_INPUT_SIZE, true)
             }
             modelMask512 = if (cropW == MIGAN_INPUT_SIZE && cropH == MIGAN_INPUT_SIZE) {
-                cropMaskBitmap
+                dilatedCropMask
             } else {
-                Bitmap.createScaledBitmap(cropMaskBitmap, MIGAN_INPUT_SIZE, MIGAN_INPUT_SIZE, true)
+                Bitmap.createScaledBitmap(dilatedCropMask, MIGAN_INPUT_SIZE, MIGAN_INPUT_SIZE, true)
+            }
+            if (dilatedCropMask !== modelMask512 && !dilatedCropMask.isRecycled) {
+                dilatedCropMask.recycle()
             }
 
             coroutineContext.ensureActive()
 
-            // 5. Run MI-GAN v2 ONNX inference on 512x512 patch
+            // 5. Run MI-GAN v2 ONNX inference on 512x512 ROI patch via shared contract
             inpainted512 = runMiganInpainting512(context, modelRgb512, modelMask512)
 
             coroutineContext.ensureActive()
@@ -182,8 +206,7 @@ object MagicEraserEngine {
                 Bitmap.createScaledBitmap(inpainted512, cropW, cropH, true)
             }
 
-            // 7. Feather-blend inpainted patch back onto full-resolution copy (unmasked pixels untouched)
-            val resultBitmap = workingBitmap.copy(Bitmap.Config.ARGB_8888, true)
+            // 7. Cosine feather-blend inpainted patch back onto full-resolution copy (unmasked pixels untouched)
             featherBlendPatch(
                 destination = resultBitmap,
                 inpaintedPatch = inpaintedCrop,
@@ -217,6 +240,153 @@ object MagicEraserEngine {
             if (ownsWorkingBitmap && !workingBitmap.isRecycled) {
                 workingBitmap.recycle()
             }
+        }
+    }
+
+    /**
+     * Local-ring trimmed-median color patch fill for instant offline dust/label/surface cleanup.
+     */
+    fun applySmartColorPatch(cropRgb: Bitmap, cropMask: Bitmap): Bitmap {
+        val w = cropRgb.width
+        val h = cropRgb.height
+        val count = w * h
+        val pixels = IntArray(count)
+        val maskPx = IntArray(count)
+        cropRgb.getPixels(pixels, 0, w, 0, 0, w, h)
+        cropMask.getPixels(maskPx, 0, w, 0, 0, w, h)
+
+        val isErase = BooleanArray(count) { (maskPx[it] and 0xFF) > 100 }
+        val ringColors = ArrayList<Int>(256)
+
+        // Collect clean unmasked pixels in a 3..10 px ring immediately surrounding the mask
+        val ringRadius = max(4, min(w, h) / 24).coerceAtMost(14)
+        for (y in 0 until h) {
+            val row = y * w
+            for (x in 0 until w) {
+                if (isErase[row + x]) continue
+                // Check if within ringRadius of an erased pixel
+                var nearErase = false
+                val minY = max(0, y - ringRadius)
+                val maxY = min(h - 1, y + ringRadius)
+                val minX = max(0, x - ringRadius)
+                val maxX = min(w - 1, x + ringRadius)
+                val step = max(1, ringRadius / 3)
+                var yy = minY
+                while (yy <= maxY && !nearErase) {
+                    var xx = minX
+                    while (xx <= maxX) {
+                        if (isErase[yy * w + xx]) {
+                            nearErase = true
+                            break
+                        }
+                        xx += step
+                    }
+                    yy += step
+                }
+                if (nearErase) {
+                    ringColors.add(pixels[row + x])
+                }
+            }
+        }
+
+        val (globalRingMedian, _) = PhotoProcessingUtils.computeTrimmedMedianAndStdDev(
+            ringColors.ifEmpty {
+                pixels.filterIndexed { idx, _ -> !isErase[idx] }.take(256)
+            }
+        )
+
+        // Compute directional fill per pixel from closest unmasked pixels (top/bottom/left/right)
+        // blended with the clean local-ring trimmed median so lighting gradients match cleanly.
+        val out = pixels.copyOf()
+        for (y in 0 until h) {
+            val row = y * w
+            for (x in 0 until w) {
+                val idx = row + x
+                if (!isErase[idx]) continue
+
+                var lx = x - 1
+                while (lx >= 0 && isErase[row + lx]) lx--
+                var rx = x + 1
+                while (rx < w && isErase[row + rx]) rx++
+                var ty = y - 1
+                while (ty >= 0 && isErase[ty * w + x]) ty--
+                var by = y + 1
+                while (by < h && isErase[by * w + x]) by++
+
+                var rSum = 0.0
+                var gSum = 0.0
+                var bSum = 0.0
+                var wSum = 0.0
+
+                fun addSample(px: Int, dist: Int) {
+                    val weight = 1.0 / (dist.toDouble() + 1.0)
+                    rSum += ((px ushr 16) and 0xFF) * weight
+                    gSum += ((px ushr 8) and 0xFF) * weight
+                    bSum += (px and 0xFF) * weight
+                    wSum += weight
+                }
+
+                if (lx >= 0) addSample(pixels[row + lx], x - lx)
+                if (rx < w) addSample(pixels[row + rx], rx - x)
+                if (ty >= 0) addSample(pixels[ty * w + x], y - ty)
+                if (by < h) addSample(pixels[by * w + x], by - y)
+
+                val localDirColor = if (wSum > 0.0) {
+                    val r = (rSum / wSum).roundToInt().coerceIn(0, 255)
+                    val g = (gSum / wSum).roundToInt().coerceIn(0, 255)
+                    val b = (bSum / wSum).roundToInt().coerceIn(0, 255)
+                    (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                } else {
+                    globalRingMedian
+                }
+
+                // Mix directional boundary color with trimmed ring median to eliminate streak artifacts
+                out[idx] = PhotoProcessingUtils.lerpRgb(globalRingMedian, localDirColor, 0.55f)
+            }
+        }
+
+        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+            setPixels(out, 0, w, 0, 0, w, h)
+        }
+    }
+
+    private fun dilateMaskBitmap(src: Bitmap, radius: Int): Bitmap {
+        val w = src.width
+        val h = src.height
+        if (radius <= 0) return src.copy(Bitmap.Config.ARGB_8888, false)
+        val px = IntArray(w * h)
+        src.getPixels(px, 0, w, 0, 0, w, h)
+        val temp = IntArray(w * h)
+        val dst = IntArray(w * h)
+
+        for (y in 0 until h) {
+            val row = y * w
+            for (x in 0 until w) {
+                var active = false
+                for (k in -radius..radius) {
+                    if ((px[row + (x + k).coerceIn(0, w - 1)] and 0xFF) > 100) {
+                        active = true
+                        break
+                    }
+                }
+                temp[row + x] = if (active) Color.WHITE else Color.BLACK
+            }
+        }
+        for (y in 0 until h) {
+            val row = y * w
+            for (x in 0 until w) {
+                var active = false
+                for (k in -radius..radius) {
+                    if ((temp[(y + k).coerceIn(0, h - 1) * w + x] and 0xFF) > 100) {
+                        active = true
+                        break
+                    }
+                }
+                dst[row + x] = if (active) Color.WHITE else Color.BLACK
+            }
+        }
+        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+            setPixels(dst, 0, w, 0, 0, w, h)
         }
     }
 
@@ -255,7 +425,6 @@ object MagicEraserEngine {
         desiredSide: Int
     ): Rect {
         val minImgSide = min(imgW, imgH)
-        // If mask fits inside a square bounded by the image's shorter side, use a clean square crop
         if (bbox.width() <= minImgSide && bbox.height() <= minImgSide) {
             val side = desiredSide.coerceIn(max(bbox.width(), bbox.height()), minImgSide)
             val centerX = (bbox.left + bbox.right) / 2
@@ -265,7 +434,6 @@ object MagicEraserEngine {
             return Rect(left, top, (left + side).coerceAtMost(imgW), (top + side).coerceAtMost(imgH))
         }
 
-        // Otherwise expand proportionally within full image bounds
         val padX = max(bbox.width() / 3, 48)
         val padY = max(bbox.height() / 3, 48)
         return Rect(
@@ -290,79 +458,30 @@ object MagicEraserEngine {
         rgb512.getPixels(rgbPixels, 0, w, 0, 0, w, h)
         mask512.getPixels(maskPixels, 0, w, 0, 0, w, h)
 
-        val imageBuf = ByteBuffer.allocateDirect(3 * planeSize)
-        val maskBuf = ByteBuffer.allocateDirect(planeSize)
-
-        val rOffset = 0
-        val gOffset = planeSize
-        val bOffset = 2 * planeSize
-
-        for (i in 0 until planeSize) {
-            val px = rgbPixels[i]
-            imageBuf.put(rOffset + i, ((px ushr 16) and 0xFF).toByte())
-            imageBuf.put(gOffset + i, ((px ushr 8) and 0xFF).toByte())
-            imageBuf.put(bOffset + i, (px and 0xFF).toByte())
-
+        val maskBytes = ByteArray(planeSize) { i ->
             // MI-GAN contract: 255 = keep photo pixel, 0 = erase & AI inpaint
-            val isErase = (maskPixels[i] and 0xFF) > 100
-            maskBuf.put(i, if (isErase) 0x00.toByte() else 0xFF.toByte())
+            if ((maskPixels[i] and 0xFF) > 100) 0x00.toByte() else 0xFF.toByte()
         }
-        imageBuf.rewind()
-        maskBuf.rewind()
 
         val (env, session) = MiganModelManager.getOrCreateSession(context)
-        val inputNames = session.inputNames.toList()
-        val imageInputName = inputNames.firstOrNull { it.equals("image", ignoreCase = true) }
-            ?: inputNames.getOrElse(0) { "image" }
-        val maskInputName = inputNames.firstOrNull { it.equals("mask", ignoreCase = true) }
-            ?: inputNames.getOrElse(1) { "mask" }
+        val outPixels = PhotoProcessingUtils.runMiganInpainting(
+            env = env,
+            session = session,
+            rgbPixels = rgbPixels,
+            maskKeep255Fill0 = maskBytes,
+            w = w,
+            h = h,
+            preserveKeepPixels = false
+        )
 
-        val imageShape = longArrayOf(1L, 3L, h.toLong(), w.toLong())
-        val maskShape = longArrayOf(1L, 1L, h.toLong(), w.toLong())
-
-        return OnnxTensor.createTensor(env, imageBuf, imageShape, OnnxJavaType.UINT8).use { imgTensor ->
-            OnnxTensor.createTensor(env, maskBuf, maskShape, OnnxJavaType.UINT8).use { mskTensor ->
-                session.run(mapOf(imageInputName to imgTensor, maskInputName to mskTensor)).use { results ->
-                    val outputTensor = results[0] as OnnxTensor
-                    val outPixels = IntArray(planeSize)
-
-                    val outBuf = outputTensor.byteBuffer
-                    if (outBuf != null && outBuf.remaining() >= 3 * planeSize) {
-                        val basePos = outBuf.position()
-                        for (i in 0 until planeSize) {
-                            val r = outBuf.get(basePos + i).toInt() and 0xFF
-                            val g = outBuf.get(basePos + planeSize + i).toInt() and 0xFF
-                            val b = outBuf.get(basePos + 2 * planeSize + i).toInt() and 0xFF
-                            outPixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-                        }
-                    } else {
-                        @Suppress("UNCHECKED_CAST")
-                        val nested = outputTensor.value as Array<Array<Array<ByteArray>>>
-                        val rCh = nested[0][0]
-                        val gCh = nested[0][1]
-                        val bCh = nested[0][2]
-                        for (y in 0 until h) {
-                            val rowBase = y * w
-                            for (x in 0 until w) {
-                                val r = rCh[y][x].toInt() and 0xFF
-                                val g = gCh[y][x].toInt() and 0xFF
-                                val b = bCh[y][x].toInt() and 0xFF
-                                outPixels[rowBase + x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-                            }
-                        }
-                    }
-
-                    Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
-                        setPixels(outPixels, 0, w, 0, 0, w, h)
-                    }
-                }
-            }
+        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+            setPixels(outPixels, 0, w, 0, 0, w, h)
         }
     }
 
     /**
-     * Smoothly feathers the painted mask boundary with a fast separable box blur so
-     * transitions between inpainted and untouched original pixels are seamless.
+     * Smoothly feathers the painted mask boundary with cosine interpolation so
+     * transitions between inpainted/patched and untouched original pixels are seamless.
      */
     private fun featherBlendPatch(
         destination: Bitmap,
@@ -382,7 +501,6 @@ object MagicEraserEngine {
         inpaintedPatch.getPixels(patchPixels, 0, cw, 0, 0, cw, ch)
         cropMask.getPixels(maskPixels, 0, cw, 0, 0, cw, ch)
 
-        // Build 0..255 alpha buffer from painted mask and apply subtle feathering
         val alpha = IntArray(count) { idx ->
             if ((maskPixels[idx] and 0xFF) > 100) 255 else 0
         }
@@ -391,19 +509,14 @@ object MagicEraserEngine {
 
         val blended = IntArray(count)
         for (i in 0 until count) {
-            val a = feathered[i]
-            if (a <= 0) {
+            val rawA = feathered[i]
+            if (rawA <= 0) {
                 blended[i] = origPixels[i]
-            } else if (a >= 255) {
+            } else if (rawA >= 255) {
                 blended[i] = patchPixels[i]
             } else {
-                val invA = 255 - a
-                val o = origPixels[i]
-                val p = patchPixels[i]
-                val r = (((p ushr 16) and 0xFF) * a + ((o ushr 16) and 0xFF) * invA) / 255
-                val g = (((p ushr 8) and 0xFF) * a + ((o ushr 8) and 0xFF) * invA) / 255
-                val b = ((p and 0xFF) * a + (o and 0xFF) * invA) / 255
-                blended[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                val smoothT = PhotoProcessingUtils.cosineFeather(rawA / 255f)
+                blended[i] = PhotoProcessingUtils.lerpRgb(origPixels[i], patchPixels[i], smoothT)
             }
         }
 
@@ -415,7 +528,6 @@ object MagicEraserEngine {
         val dst = IntArray(w * h)
         val window = radius * 2 + 1
 
-        // Horizontal pass
         for (y in 0 until h) {
             val row = y * w
             var sum = 0
@@ -430,14 +542,12 @@ object MagicEraserEngine {
             }
         }
 
-        // Vertical pass
         for (x in 0 until w) {
             var sum = 0
             for (k in -radius..radius) {
                 sum += temp[k.coerceIn(0, h - 1) * w + x]
             }
             for (y in 0 until h) {
-                // Keep core painted pixels strongly opaque while softening outer transition
                 val blurred = (sum / window).coerceIn(0, 255)
                 val idx = y * w + x
                 dst[idx] = max(src[idx], blurred)
@@ -452,69 +562,23 @@ object MagicEraserEngine {
     suspend fun saveErasedToGallery(
         context: Context,
         bitmap: Bitmap
-    ): Result<String> = withContext(Dispatchers.IO) {
-        try {
-            val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            val fileName = "GlassFinder_Erased_${timestamp}.png"
-            val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Glass Finder")
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
-                }
-            }
-            val resolver = context.contentResolver
-            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                ?: return@withContext Result.failure(IllegalStateException("Unable to create gallery entry."))
-
-            resolver.openOutputStream(uri)?.use { out ->
-                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
-                    throw IllegalStateException("Failed to encode PNG image.")
-                }
-            } ?: return@withContext Result.failure(IllegalStateException("Unable to open gallery stream."))
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                values.clear()
-                values.put(MediaStore.Images.Media.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
-            }
-            Result.success(fileName)
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
+    ): Result<String> = PhotoExtenderStorageHelper.saveBitmapToGallery(
+        context = context,
+        bitmap = bitmap,
+        format = ExtenderOutputFormat.PNG,
+        jpgQuality = 100,
+        fileNamePrefix = "GlassFinder_Erased"
+    )
 
     suspend fun shareErasedBitmap(
         context: Context,
         bitmap: Bitmap
-    ): Result<Unit> = withContext(Dispatchers.IO) {
-        try {
-            val dir = File(context.cacheDir, "eraser_shares").apply { mkdirs() }
-            val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            val shareFile = File(dir, "GlassFinder_Erased_${timestamp}.png")
-
-            FileOutputStream(shareFile).use { out ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-            }
-
-            val uri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.provider",
-                shareFile
-            )
-
-            withContext(Dispatchers.Main) {
-                val intent = Intent(Intent.ACTION_SEND).apply {
-                    type = "image/png"
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                context.startActivity(Intent.createChooser(intent, "Share Cleaned Photo"))
-            }
-            Result.success(Unit)
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
+    ): Result<Unit> = PhotoExtenderStorageHelper.shareBitmap(
+        context = context,
+        bitmap = bitmap,
+        format = ExtenderOutputFormat.PNG,
+        jpgQuality = 100,
+        fileNamePrefix = "GlassFinder_Erased",
+        chooserTitle = "Share Cleaned Photo"
+    )
 }

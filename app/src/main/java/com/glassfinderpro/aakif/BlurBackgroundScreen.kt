@@ -104,16 +104,18 @@ private val PresetBgColors = listOf(
 @Composable
 fun BlurBackgroundScreen(
     showSnackbar: (String) -> Unit,
-    onBackClick: () -> Unit
+    onBackClick: () -> Unit,
+    initialBackgroundMode: BlurBackgroundMode = BlurBackgroundMode.BLUR_PHOTO,
+    initialFocusBackgroundTab: Boolean = false
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val colors = NeoTheme.colors
 
-    var config by remember { mutableStateOf(BlurBackgroundConfig()) }
+    var config by remember { mutableStateOf(BlurBackgroundConfig(backgroundMode = initialBackgroundMode)) }
     var lastWorkingSubject by remember { mutableStateOf(BlurSubjectMode.PERSON) }
-    var activeTab by remember { mutableStateOf(BlurDockTab.SUBJECT) }
+    var activeTab by remember { mutableStateOf(if (initialFocusBackgroundTab) BlurDockTab.BACKGROUND else BlurDockTab.SUBJECT) }
     var refineTool by remember { mutableStateOf(RefineBrushTool.ERASE) }
     var refinePrecision by remember { mutableStateOf(RefineBrushPrecision.SMART) }
     var brushSizeNorm by remember { mutableStateOf(0.32f) }
@@ -158,12 +160,15 @@ fun BlurBackgroundScreen(
     var showColorPickerDialog by remember { mutableStateOf(false) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
 
-    val observedModel = updatingTargetSubject?.model ?: config.subjectMode.model
+    val observedSubject = updatingTargetSubject ?: config.subjectMode
+    val observedModel = observedSubject.model
     val modelState by OnDeviceAiModelManager.observeState(observedModel).collectAsState()
 
-    LaunchedEffect(observedModel) {
-        OnDeviceAiModelManager.initStatusOnceAsync(context)
-        OnDeviceAiModelManager.warmupSessionInBackground(context, observedModel)
+    LaunchedEffect(observedSubject, observedModel) {
+        if (!observedSubject.usesBundledMlKit) {
+            OnDeviceAiModelManager.initStatusOnceAsync(context)
+            OnDeviceAiModelManager.warmupSessionInBackground(context, observedModel)
+        }
     }
 
     // Live elapsed timer + 20s slow-phone alert while segmenting in background
@@ -243,12 +248,12 @@ fun BlurBackgroundScreen(
         segmentElapsedSec = 0L
         isSlowPhoneWarning = false
         segmentProgress = BlurSegmentProgress(
-            stageName = if (OnDeviceAiModelManager.isModelReadyCached(targetMode.model)) {
-                "LOADING ${targetMode.model.displayName.uppercase()}"
-            } else {
-                "DOWNLOADING ${targetMode.model.displayName.uppercase()}"
+            stageName = when {
+                targetMode.usesBundledMlKit -> "ML KIT SELFIE READY"
+                OnDeviceAiModelManager.isModelReadyCached(targetMode.model) -> "LOADING ${targetMode.model.displayName.uppercase()}"
+                else -> "DOWNLOADING ${targetMode.model.displayName.uppercase()}"
             },
-            backendLabel = "CPU (${OnDeviceAiModelManager.optimalCpuThreads()}T)",
+            backendLabel = if (targetMode.usesBundledMlKit) "ML KIT OFFLINE" else "CPU (${OnDeviceAiModelManager.optimalCpuThreads()}T)",
             fraction = 0.05f
         )
         isUpdatingSubject = true
@@ -256,7 +261,7 @@ fun BlurBackgroundScreen(
         activeSegmentJob = scope.launch {
             try {
                 val targetModel = targetMode.model
-                if (!OnDeviceAiModelManager.isModelReadyCached(targetModel)) {
+                if (!targetMode.usesBundledMlKit && !OnDeviceAiModelManager.isModelReadyCached(targetModel)) {
                     val dl = OnDeviceAiModelManager.ensureModelDownloaded(context, targetModel)
                     if (flag.get()) return@launch
                     if (dl.isFailure) {
@@ -550,11 +555,15 @@ fun BlurBackgroundScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    val subtitle = when (val st = modelState) {
-                        is OnDeviceModelState.Downloading -> "DOWNLOADING ${(st.progress * 100).roundToInt()}%"
-                        is OnDeviceModelState.Ready -> "${observedModel.displayName.uppercase()} · OFFLINE"
-                        is OnDeviceModelState.Error -> "MODEL DOWNLOAD NEEDED"
-                        OnDeviceModelState.NotDownloaded -> "${observedModel.displayName.uppercase()} · ON-DEVICE"
+                    val subtitle = if (observedSubject.usesBundledMlKit) {
+                        "ML KIT SELFIE · INSTANT OFFLINE"
+                    } else {
+                        when (val st = modelState) {
+                            is OnDeviceModelState.Downloading -> "DOWNLOADING ${(st.progress * 100).roundToInt()}%"
+                            is OnDeviceModelState.Ready -> "${observedModel.displayName.uppercase()} · OFFLINE"
+                            is OnDeviceModelState.Error -> "MODEL DOWNLOAD NEEDED"
+                            OnDeviceModelState.NotDownloaded -> "${observedModel.displayName.uppercase()} · ON-DEVICE"
+                        }
                     }
                     Text(
                         text = subtitle,
@@ -676,7 +685,8 @@ fun BlurBackgroundScreen(
                                             context = context,
                                             bitmap = exportBmp,
                                             format = config.outputFormat,
-                                            jpgQuality = config.jpgQuality
+                                            jpgQuality = config.jpgQuality,
+                                            fileNamePrefix = "GlassFinder_Cutout"
                                         )
                                         saved.onSuccess { showSnackbar("Saved to Gallery: $it") }
                                             .onFailure { errorMessage = "Save failed: ${it.localizedMessage ?: "Error"}" }
@@ -702,7 +712,8 @@ fun BlurBackgroundScreen(
                                             context = context,
                                             bitmap = exportBmp,
                                             format = config.outputFormat,
-                                            jpgQuality = config.jpgQuality
+                                            jpgQuality = config.jpgQuality,
+                                            fileNamePrefix = "GlassFinder_Cutout"
                                         )
                                         shared.onFailure { errorMessage = "Share failed: ${it.localizedMessage ?: "Error"}" }
                                     } finally {
@@ -792,7 +803,7 @@ fun BlurBackgroundScreen(
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
-                                    text = "Person (MODNet) & Product (U-2-Net) cutouts with bokeh blur, colors, drop shadows & smart edge brushes.",
+                                    text = "Person (ML Kit instant offline) & Product (U-2-Net) cutouts with bokeh blur, colors, drop shadows & smart edge brushes.",
                                     style = NeoTextStyles.Subtitle,
                                     color = colors.textSecondary,
                                     textAlign = TextAlign.Center,
@@ -1828,7 +1839,7 @@ fun SimpleFormatOptionsDialog(
 }
 
 @Composable
-private fun NeoColorPickerDialog(
+internal fun NeoColorPickerDialog(
     initialColorArgb: Int,
     onDismiss: () -> Unit,
     onApply: (Int) -> Unit

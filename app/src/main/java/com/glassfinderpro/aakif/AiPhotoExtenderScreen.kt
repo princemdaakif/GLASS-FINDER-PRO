@@ -104,6 +104,7 @@ fun AiPhotoExtenderScreen(
     var showOutputOptionsDialog by remember { mutableStateOf(false) }
     var showCustomRatioDialog by remember { mutableStateOf(false) }
     var isComparingOriginal by remember { mutableStateOf(false) }
+    var isEyedropperActive by remember { mutableStateOf(false) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
 
     val sourceImageBitmap: ImageBitmap? = remember(sourceBitmap) {
@@ -223,10 +224,12 @@ fun AiPhotoExtenderScreen(
     fun runAiExtension() {
         val src = sourceBitmap ?: return
         if (isProcessing) return
+        isEyedropperActive = false
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
 
         scope.launch {
-            if (!MiganModelManager.isModelReadyCached()) {
+            val needsMigan = MiganPhotoExtenderEngine.requiresMiganModel(src, config)
+            if (needsMigan && !MiganModelManager.isModelReadyCached()) {
                 val dlResult = MiganModelManager.ensureModelDownloaded(context)
                 if (dlResult.isFailure) {
                     val err = dlResult.exceptionOrNull()?.message ?: "Model download failed."
@@ -236,7 +239,12 @@ fun AiPhotoExtenderScreen(
             }
 
             isProcessing = true
-            processingLabel = "EXTENDING WITH MI-GAN..."
+            processingLabel = when (config.fillMode) {
+                ExtenderFillMode.SAME_COLOR -> "MATCHING EDGE COLOR..."
+                ExtenderFillMode.BLUR_EDGE -> "BLURRING EDGES..."
+                ExtenderFillMode.AI_SCENE -> "EXTENDING WITH MI-GAN..."
+                ExtenderFillMode.AUTO -> if (needsMigan) "EXTENDING WITH MI-GAN..." else "AUTO-MATCHING BACKDROP..."
+            }
             var fullResTemp: Bitmap? = null
             try {
                 // Decode full-size source only for final AI output when target maxLongSidePx > preview (1500px)
@@ -622,9 +630,22 @@ fun AiPhotoExtenderScreen(
                         // Interactive Live Preview Canvas
                         LiveExtenderPreviewCanvas(
                             imageBitmap = sourceImageBitmap,
+                            photoBitmap = sourceBitmap!!,
                             photoW = sourceBitmap!!.width,
                             photoH = sourceBitmap!!.height,
                             config = config,
+                            isEyedropperActive = isEyedropperActive,
+                            onEyedropperToggle = { isEyedropperActive = !isEyedropperActive },
+                            onColorPicked = { pickedArgb ->
+                                isEyedropperActive = false
+                                config = config.copy(
+                                    fillMode = ExtenderFillMode.SAME_COLOR,
+                                    customPickedColorArgb = pickedArgb
+                                )
+                            },
+                            onClearPickedColor = {
+                                config = config.copy(customPickedColorArgb = null)
+                            },
                             onPlacementChange = { updated ->
                                 config = config.copy(placement = updated)
                             },
@@ -759,9 +780,36 @@ fun AiPhotoExtenderScreen(
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
 
-                    // 4. Bottom Action Row: Output Options + Primary "Extend with AI" Button
+                    // 4. Fill Mode Pills: Auto, Same Color, Blur Edge, AI Scene
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ExtenderFillMode.entries.forEach { mode ->
+                            val selected = config.fillMode == mode
+                            CompactNeoPill(
+                                label = mode.label.uppercase(),
+                                selected = selected,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    if (mode != ExtenderFillMode.SAME_COLOR) {
+                                        isEyedropperActive = false
+                                    }
+                                    config = config.copy(fillMode = mode)
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("extender_fill_mode_${mode.id}")
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // 5. Bottom Action Row: Output Options + Primary "Extend with AI" Button
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -926,9 +974,14 @@ fun AiPhotoExtenderScreen(
 @Composable
 private fun LiveExtenderPreviewCanvas(
     imageBitmap: ImageBitmap,
+    photoBitmap: Bitmap,
     photoW: Int,
     photoH: Int,
     config: ExtenderConfig,
+    isEyedropperActive: Boolean,
+    onEyedropperToggle: () -> Unit,
+    onColorPicked: (Int) -> Unit,
+    onClearPickedColor: () -> Unit,
     onPlacementChange: (ExtenderPlacement) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -936,6 +989,8 @@ private fun LiveExtenderPreviewCanvas(
     val density = LocalDensity.current
     val currentConfig by rememberUpdatedState(config)
     val currentOnChange by rememberUpdatedState(onPlacementChange)
+    val currentEyedropper by rememberUpdatedState(isEyedropperActive)
+    val currentOnColorPicked by rememberUpdatedState(onColorPicked)
 
     BoxWithConstraints(
         modifier = modifier
@@ -963,6 +1018,12 @@ private fun LiveExtenderPreviewCanvas(
         val frameHDp = with(density) { frameH.toDp() }
         val (outW, outH) = config.targetCanvasSize()
 
+        val canvasBgColor = if (config.fillMode == ExtenderFillMode.SAME_COLOR && config.customPickedColorArgb != null) {
+            Color(config.customPickedColorArgb)
+        } else {
+            colors.background
+        }
+
         Box(
             modifier = Modifier
                 .size(width = frameWDp, height = frameHDp)
@@ -973,10 +1034,28 @@ private fun LiveExtenderPreviewCanvas(
                     offsetY = 4.dp
                 )
                 .clip(RoundedCornerShape(12.dp))
-                .background(colors.background)
+                .background(canvasBgColor)
                 .border(NeoDimens.BorderWidth, colors.border, RoundedCornerShape(12.dp))
                 .pointerInput(photoW, photoH, frameW, frameH) {
+                    detectTapGestures { tap ->
+                        if (currentEyedropper) {
+                            val rect = MiganPhotoExtenderEngine.computePhotoRect(
+                                canvasW = frameW,
+                                canvasH = frameH,
+                                photoW = photoW.toFloat(),
+                                photoH = photoH.toFloat(),
+                                placement = currentConfig.placement
+                            )
+                            val nx = ((tap.x - rect.left) / rect.width().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                            val ny = ((tap.y - rect.top) / rect.height().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                            val picked = PhotoProcessingUtils.sampleColorAtNormalizedPoint(photoBitmap, nx, ny)
+                            currentOnColorPicked(picked)
+                        }
+                    }
+                }
+                .pointerInput(photoW, photoH, frameW, frameH) {
                     detectTransformGestures { _, pan, zoom, _ ->
+                        if (currentEyedropper) return@detectTransformGestures
                         val prev = currentConfig.placement
                         val next = ExtenderPlacement(
                             extraRoom = prev.extraRoom,
@@ -1003,18 +1082,20 @@ private fun LiveExtenderPreviewCanvas(
                 val cw = size.width
                 val ch = size.height
 
-                // Diagonal hatch pattern indicating AI outpaint area
-                val spacing = 16.dp.toPx()
-                val stroke = 1.2.dp.toPx()
-                var d = -ch
-                while (d < cw + ch) {
-                    drawLine(
-                        color = hatchColor,
-                        start = Offset(d, 0f),
-                        end = Offset(d + ch, ch),
-                        strokeWidth = stroke
-                    )
-                    d += spacing
+                // Diagonal hatch pattern indicating fill area unless solid custom color picked
+                if (config.fillMode != ExtenderFillMode.SAME_COLOR || config.customPickedColorArgb == null) {
+                    val spacing = 16.dp.toPx()
+                    val stroke = 1.2.dp.toPx()
+                    var d = -ch
+                    while (d < cw + ch) {
+                        drawLine(
+                            color = hatchColor,
+                            start = Offset(d, 0f),
+                            end = Offset(d + ch, ch),
+                            strokeWidth = stroke
+                        )
+                        d += spacing
+                    }
                 }
 
                 // Exact WYSIWYG photo rect matching MiganPhotoExtenderEngine
@@ -1037,7 +1118,6 @@ private fun LiveExtenderPreviewCanvas(
                     )
                 }
 
-                // Crisp outline around original photo boundary
                 drawRect(
                     color = accentBorder,
                     topLeft = Offset(rect.left, rect.top),
@@ -1046,7 +1126,7 @@ private fun LiveExtenderPreviewCanvas(
                 )
             }
 
-            // Corner mono indicator showing target pixel size
+            // Corner mono indicator showing target pixel size & mode
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
@@ -1057,10 +1137,59 @@ private fun LiveExtenderPreviewCanvas(
                     .padding(horizontal = 7.dp, vertical = 3.dp)
             ) {
                 Text(
-                    text = "${outW}×${outH} · AI FILL",
+                    text = "${outW}×${outH} · ${config.fillMode.label.uppercase()}",
                     style = NeoTextStyles.MonoSmall.copy(fontSize = 8.5.sp),
                     color = colors.textPrimary
                 )
+            }
+
+            // Interactive Eyedropper pill when Same Color is active
+            if (config.fillMode == ExtenderFillMode.SAME_COLOR) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (config.customPickedColorArgb != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(Color(config.customPickedColorArgb))
+                                .border(2.dp, colors.border, CircleShape)
+                                .clickable { onClearPickedColor() }
+                                .testTag("extender_clear_picked_color")
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (isEyedropperActive) colors.accent else colors.card.copy(alpha = 0.92f))
+                            .border(1.5.dp, colors.border, RoundedCornerShape(8.dp))
+                            .clickable { onEyedropperToggle() }
+                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                            .testTag("extender_eyedropper_button")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Colorize,
+                                contentDescription = "Pick edge color",
+                                tint = if (isEyedropperActive) colors.onAccent else colors.textPrimary,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = if (isEyedropperActive) "TAP PHOTO" else "PICK",
+                                style = NeoTextStyles.MonoSmall.copy(fontSize = 8.5.sp),
+                                color = if (isEyedropperActive) colors.onAccent else colors.textPrimary
+                            )
+                        }
+                    }
+                }
             }
 
             // Zoom reset badge when pinched

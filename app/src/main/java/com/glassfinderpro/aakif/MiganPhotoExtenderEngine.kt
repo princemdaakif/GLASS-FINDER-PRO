@@ -93,6 +93,13 @@ enum class QuickAlignMode {
     LEFT, CENTER, RIGHT, TOP, BOTTOM
 }
 
+enum class ExtenderFillMode(val id: String, val label: String) {
+    AUTO("auto", "AUTO"),
+    SAME_COLOR("same_color", "SAME COLOR"),
+    BLUR_EDGE("blur_edge", "BLUR EDGE"),
+    AI_SCENE("ai_scene", "AI SCENE")
+}
+
 /**
  * Normalized placement state of the photo inside the chosen target canvas shape.
  * Shared identically between the live preview and the ONNX inference engine for 1:1 WYSIWYG.
@@ -109,6 +116,8 @@ data class ExtenderConfig(
     val customW: Float = 5f,
     val customH: Float = 4f,
     val placement: ExtenderPlacement = ExtenderPlacement(),
+    val fillMode: ExtenderFillMode = ExtenderFillMode.AUTO,
+    val customPickedColorArgb: Int? = null,
     val outputFormat: ExtenderOutputFormat = ExtenderOutputFormat.PNG,
     val jpgQuality: Int = 92,
     val maxLongSidePx: Int = 1800
@@ -522,14 +531,32 @@ object MiganPhotoExtenderEngine {
         }
     }
 
+    private const val MIGAN_PATCH_SIZE = 512
+
     /**
-     * Runs MI-GAN offline ONNX inference to outpaint extended borders around [sourceBitmap].
-     *
-     * Model contract:
-     * - Input `image`: uint8 [1, 3, H, W] RGB
-     * - Input `mask`: uint8 [1, 1, H, W] where 255 = keep photo, 0 = AI fills
-     * - Output: uint8 [1, 3, H, W] RGB
-     * - Shrinks the keep-mask by 2 px ONLY on sides that are actually extended to eliminate seams.
+     * Returns true only when MI-GAN ONNX inference is actually required for the selected mode
+     * and photo edge complexity (Auto skips MI-GAN cleanly on plain/gradient studio backgrounds).
+     */
+    fun requiresMiganModel(sourceBitmap: Bitmap?, config: ExtenderConfig): Boolean {
+        return when (config.fillMode) {
+            ExtenderFillMode.SAME_COLOR, ExtenderFillMode.BLUR_EDGE -> false
+            ExtenderFillMode.AI_SCENE -> true
+            ExtenderFillMode.AUTO -> {
+                if (sourceBitmap == null || sourceBitmap.isRecycled) return true
+                if (config.customPickedColorArgb != null) return false
+                val stats = PhotoProcessingUtils.analyzeEdgeBorders(sourceBitmap, stripDepthPx = 8)
+                !stats.isUniformOrGradient(18.0)
+            }
+        }
+    }
+
+    /**
+     * Extends borders around [sourceBitmap] using the active [ExtenderFillMode]:
+     * - AUTO: exact trimmed-median edge color / gradient match when border stdDev < 18, otherwise MI-GAN.
+     * - SAME_COLOR: exact edge color/gradient (or eyedropper custom color) + cosine seam feather.
+     * - BLUR_EDGE: softly blurred mirrored edge continuation + cosine seam feather.
+     * - AI_SCENE: mirror-padded 512x512 MI-GAN v2 outpainting compositing ONLY extended regions
+     *   back over untouched original pixels with smooth cosine seam blending.
      */
     suspend fun extendPhoto(
         context: Context,
@@ -551,20 +578,6 @@ object MiganPhotoExtenderEngine {
         val photoRight = photoRectF.right.roundToInt()
         val photoBottom = photoRectF.bottom.roundToInt()
 
-        // Render source photo into target canvas (fill background with average edge color)
-        val avgColor = estimateAverageColor(sourceBitmap)
-        val canvasBitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(canvasBitmap)
-        canvas.drawColor(avgColor)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        canvas.drawBitmap(
-            sourceBitmap,
-            null,
-            Rect(photoLeft, photoTop, photoRight, photoBottom),
-            paint
-        )
-
-        // Compute visible photo bounds clipped to canvas
         val visLeft = photoLeft.coerceIn(0, outW)
         val visTop = photoTop.coerceIn(0, outH)
         val visRight = photoRight.coerceIn(0, outW)
@@ -575,157 +588,181 @@ object MiganPhotoExtenderEngine {
         val extendRight = visRight < outW
         val extendBottom = visBottom < outH
 
-        // If the photo already covers 100% of the canvas with no extended sides, return directly
+        // If the photo already covers 100% of the canvas with no extended sides, render directly
         if (!extendLeft && !extendTop && !extendRight && !extendBottom) {
-            return@withContext canvasBitmap
+            val direct = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(direct)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            canvas.drawBitmap(sourceBitmap, null, Rect(photoLeft, photoTop, photoRight, photoBottom), paint)
+            return@withContext direct
         }
 
-        // Shrink keep-mask by 2 px on each side that gets extended to prevent seams
-        val seamShrinkPx = 2
-        val keepLeft = if (extendLeft) (visLeft + seamShrinkPx).coerceAtMost(visRight) else 0
-        val keepTop = if (extendTop) (visTop + seamShrinkPx).coerceAtMost(visBottom) else 0
-        val keepRight = if (extendRight) (visRight - seamShrinkPx).coerceAtLeast(keepLeft) else outW
-        val keepBottom = if (extendBottom) (visBottom - seamShrinkPx).coerceAtLeast(keepTop) else outH
-
-        val planeSize = outW * outH
-        val pixels = IntArray(planeSize)
-        canvasBitmap.getPixels(pixels, 0, outW, 0, 0, outW, outH)
-
-        // Direct ByteBuffers for zero-copy ONNX Runtime uint8 tensors
-        val imageBuf = ByteBuffer.allocateDirect(3 * planeSize)
-        val maskBuf = ByteBuffer.allocateDirect(planeSize)
-
-        val rPlaneOffset = 0
-        val gPlaneOffset = planeSize
-        val bPlaneOffset = 2 * planeSize
-
-        var fillCount = 0
-        for (y in 0 until outH) {
-            val rowBase = y * outW
-            val inYKeep = y in keepTop until keepBottom
-            for (x in 0 until outW) {
-                val idx = rowBase + x
-                val px = pixels[idx]
-                imageBuf.put(rPlaneOffset + idx, ((px ushr 16) and 0xFF).toByte())
-                imageBuf.put(gPlaneOffset + idx, ((px ushr 8) and 0xFF).toByte())
-                imageBuf.put(bPlaneOffset + idx, (px and 0xFF).toByte())
-
-                val keep = inYKeep && (x in keepLeft until keepRight)
-                if (keep) {
-                    maskBuf.put(idx, 0xFF.toByte()) // 255 = keep photo
+        val effectiveMode = when (config.fillMode) {
+            ExtenderFillMode.SAME_COLOR -> ExtenderFillMode.SAME_COLOR
+            ExtenderFillMode.BLUR_EDGE -> ExtenderFillMode.BLUR_EDGE
+            ExtenderFillMode.AI_SCENE -> ExtenderFillMode.AI_SCENE
+            ExtenderFillMode.AUTO -> {
+                if (config.customPickedColorArgb != null) {
+                    ExtenderFillMode.SAME_COLOR
                 } else {
-                    maskBuf.put(idx, 0x00.toByte()) // 0 = AI fills
-                    fillCount++
+                    val stats = PhotoProcessingUtils.analyzeEdgeBorders(sourceBitmap, stripDepthPx = 8)
+                    if (stats.isUniformOrGradient(18.0)) ExtenderFillMode.SAME_COLOR else ExtenderFillMode.AI_SCENE
                 }
             }
         }
 
-        if (fillCount == 0) {
-            return@withContext canvasBitmap
-        }
-
-        imageBuf.rewind()
-        maskBuf.rewind()
-
-        val (env, session) = MiganModelManager.getOrCreateSession(context)
-        val inputNames = session.inputNames.toList()
-        val imageInputName = inputNames.firstOrNull { it.equals("image", ignoreCase = true) }
-            ?: inputNames.getOrElse(0) { "image" }
-        val maskInputName = inputNames.firstOrNull { it.equals("mask", ignoreCase = true) }
-            ?: inputNames.getOrElse(1) { "mask" }
-
-        val imageShape = longArrayOf(1L, 3L, outH.toLong(), outW.toLong())
-        val maskShape = longArrayOf(1L, 1L, outH.toLong(), outW.toLong())
-
-        OnnxTensor.createTensor(env, imageBuf, imageShape, OnnxJavaType.UINT8).use { imageTensor ->
-            OnnxTensor.createTensor(env, maskBuf, maskShape, OnnxJavaType.UINT8).use { maskTensor ->
-                val inputs = mapOf(
-                    imageInputName to imageTensor,
-                    maskInputName to maskTensor
+        when (effectiveMode) {
+            ExtenderFillMode.SAME_COLOR -> {
+                return@withContext PhotoProcessingUtils.renderEdgeColorOrGradientCanvas(
+                    sourceBitmap = sourceBitmap,
+                    outW = outW,
+                    outH = outH,
+                    photoRect = photoRectF,
+                    overrideColor = config.customPickedColorArgb
                 )
-                session.run(inputs).use { results ->
-                    val outputTensor = results[0] as OnnxTensor
-                    val outPixels = IntArray(planeSize)
+            }
 
-                    val outBuf = outputTensor.byteBuffer
-                    if (outBuf != null && outBuf.remaining() >= 3 * planeSize) {
-                        val basePos = outBuf.position()
-                        for (i in 0 until planeSize) {
-                            val r = outBuf.get(basePos + i).toInt() and 0xFF
-                            val g = outBuf.get(basePos + planeSize + i).toInt() and 0xFF
-                            val b = outBuf.get(basePos + 2 * planeSize + i).toInt() and 0xFF
-                            outPixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            ExtenderFillMode.BLUR_EDGE -> {
+                return@withContext PhotoProcessingUtils.renderBlurEdgeCanvas(
+                    sourceBitmap = sourceBitmap,
+                    outW = outW,
+                    outH = outH,
+                    photoRect = photoRectF,
+                    blurRadiusPx = max(12, min(outW, outH) / 48)
+                )
+            }
+
+            ExtenderFillMode.AI_SCENE, ExtenderFillMode.AUTO -> {
+                currentCoroutineContext().ensureActive()
+
+                // 1. Build crisp full-res mirror-padded base at target (outW x outH)
+                val (fullMirroredPx, visRect) = PhotoProcessingUtils.buildMirrorPaddedPixels(
+                    sourceBitmap = sourceBitmap,
+                    outW = outW,
+                    outH = outH,
+                    photoRect = photoRectF
+                )
+
+                // 2. Render exact crisp original photo layer at (outW x outH) so kept pixels stay sharp
+                val crispCanvas = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(crispCanvas)
+                canvas.drawColor(PhotoProcessingUtils.analyzeEdgeBorders(sourceBitmap, 6).overallColor)
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                canvas.drawBitmap(sourceBitmap, null, Rect(photoLeft, photoTop, photoRight, photoBottom), paint)
+
+                // 3. Downscale mirror-padded canvas into MI-GAN's native 512x512 square context
+                val mirrorBmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888).apply {
+                    setPixels(fullMirroredPx, 0, outW, 0, 0, outW, outH)
+                }
+                val scaled512 = if (outW == MIGAN_PATCH_SIZE && outH == MIGAN_PATCH_SIZE) {
+                    mirrorBmp
+                } else {
+                    Bitmap.createScaledBitmap(mirrorBmp, MIGAN_PATCH_SIZE, MIGAN_PATCH_SIZE, true)
+                }
+                if (scaled512 !== mirrorBmp && !mirrorBmp.isRecycled) {
+                    mirrorBmp.recycle()
+                }
+
+                val patchPlane = MIGAN_PATCH_SIZE * MIGAN_PATCH_SIZE
+                val rgb512 = IntArray(patchPlane)
+                scaled512.getPixels(rgb512, 0, MIGAN_PATCH_SIZE, 0, 0, MIGAN_PATCH_SIZE, MIGAN_PATCH_SIZE)
+                if (!scaled512.isRecycled) scaled512.recycle()
+
+                // Compute 512x512 keep bounds (255 = keep original, 0 = AI fills), inset slightly on extended edges
+                val sx = MIGAN_PATCH_SIZE.toFloat() / outW.toFloat()
+                val sy = MIGAN_PATCH_SIZE.toFloat() / outH.toFloat()
+                val keepLeft512 = if (extendLeft) ((visRect.left * sx).roundToInt() + 2).coerceIn(0, MIGAN_PATCH_SIZE) else 0
+                val keepTop512 = if (extendTop) ((visRect.top * sy).roundToInt() + 2).coerceIn(0, MIGAN_PATCH_SIZE) else 0
+                val keepRight512 = if (extendRight) ((visRect.right * sx).roundToInt() - 2).coerceIn(keepLeft512, MIGAN_PATCH_SIZE) else MIGAN_PATCH_SIZE
+                val keepBottom512 = if (extendBottom) ((visRect.bottom * sy).roundToInt() - 2).coerceIn(keepTop512, MIGAN_PATCH_SIZE) else MIGAN_PATCH_SIZE
+
+                val mask512 = ByteArray(patchPlane)
+                var hasFill = false
+                for (y in 0 until MIGAN_PATCH_SIZE) {
+                    val rowBase = y * MIGAN_PATCH_SIZE
+                    val yKeep = y in keepTop512 until keepBottom512
+                    for (x in 0 until MIGAN_PATCH_SIZE) {
+                        if (yKeep && x in keepLeft512 until keepRight512) {
+                            mask512[rowBase + x] = 0xFF.toByte()
+                        } else {
+                            mask512[rowBase + x] = 0x00.toByte()
+                            hasFill = true
                         }
-                    } else {
-                        // Safe fallback if backend returns structured array
-                        @Suppress("UNCHECKED_CAST")
-                        val nested = outputTensor.value as Array<Array<Array<ByteArray>>>
-                        val rCh = nested[0][0]
-                        val gCh = nested[0][1]
-                        val bCh = nested[0][2]
-                        for (y in 0 until outH) {
-                            val rowBase = y * outW
-                            for (x in 0 until outW) {
-                                val r = rCh[y][x].toInt() and 0xFF
-                                val g = gCh[y][x].toInt() and 0xFF
-                                val b = bCh[y][x].toInt() and 0xFF
-                                outPixels[rowBase + x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                    }
+                }
+
+                if (!hasFill) {
+                    return@withContext crispCanvas
+                }
+
+                currentCoroutineContext().ensureActive()
+                val (env, session) = MiganModelManager.getOrCreateSession(context)
+                val out512 = PhotoProcessingUtils.runMiganInpainting(
+                    env = env,
+                    session = session,
+                    rgbPixels = rgb512,
+                    maskKeep255Fill0 = mask512,
+                    w = MIGAN_PATCH_SIZE,
+                    h = MIGAN_PATCH_SIZE,
+                    preserveKeepPixels = false
+                )
+
+                val gen512Bmp = Bitmap.createBitmap(MIGAN_PATCH_SIZE, MIGAN_PATCH_SIZE, Bitmap.Config.ARGB_8888).apply {
+                    setPixels(out512, 0, MIGAN_PATCH_SIZE, 0, 0, MIGAN_PATCH_SIZE, MIGAN_PATCH_SIZE)
+                }
+                val genFullBmp = if (outW == MIGAN_PATCH_SIZE && outH == MIGAN_PATCH_SIZE) {
+                    gen512Bmp
+                } else {
+                    Bitmap.createScaledBitmap(gen512Bmp, outW, outH, true).also {
+                        if (!gen512Bmp.isRecycled) gen512Bmp.recycle()
+                    }
+                }
+
+                val genPixels = IntArray(outW * outH)
+                genFullBmp.getPixels(genPixels, 0, outW, 0, 0, outW, outH)
+                if (!genFullBmp.isRecycled) genFullBmp.recycle()
+
+                val crispPixels = IntArray(outW * outH)
+                crispCanvas.getPixels(crispPixels, 0, outW, 0, 0, outW, outH)
+                if (!crispCanvas.isRecycled) crispCanvas.recycle()
+
+                // 4. Composite filled regions back onto crisp untouched originals with cosine seam blend
+                val seamPx = 12
+                val outPixels = IntArray(outW * outH)
+                for (y in 0 until outH) {
+                    val row = y * outW
+                    for (x in 0 until outW) {
+                        val idx = row + x
+                        val inside = x in visRect.left until visRect.right && y in visRect.top until visRect.bottom
+                        if (!inside) {
+                            outPixels[idx] = genPixels[idx]
+                        } else {
+                            val dL = if (extendLeft) x - visRect.left else Int.MAX_VALUE
+                            val dR = if (extendRight) visRect.right - 1 - x else Int.MAX_VALUE
+                            val dT = if (extendTop) y - visRect.top else Int.MAX_VALUE
+                            val dB = if (extendBottom) visRect.bottom - 1 - y else Int.MAX_VALUE
+                            val minDist = min(min(dL, dR), min(dT, dB))
+                            if (minDist < seamPx) {
+                                val t = PhotoProcessingUtils.cosineFeather((minDist + 1f) / seamPx.toFloat())
+                                outPixels[idx] = PhotoProcessingUtils.lerpRgb(genPixels[idx], crispPixels[idx], t)
+                            } else {
+                                outPixels[idx] = crispPixels[idx]
                             }
                         }
                     }
+                }
 
-                    canvasBitmap.recycle()
-                    val resultBitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-                    resultBitmap.setPixels(outPixels, 0, outW, 0, 0, outW, outH)
-                    resultBitmap
+                return@withContext Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888).apply {
+                    setPixels(outPixels, 0, outW, 0, 0, outW, outH)
                 }
             }
         }
-    }
-
-    private fun estimateAverageColor(bitmap: Bitmap): Int {
-        val w = bitmap.width
-        val h = bitmap.height
-        if (w <= 0 || h <= 0) return 0xFF808080.toInt()
-        var rSum = 0L
-        var gSum = 0L
-        var bSum = 0L
-        var count = 0L
-        val stepX = max(1, w / 24)
-        val stepY = max(1, h / 24)
-        var x = 0
-        while (x < w) {
-            for (y in listOf(0, h - 1)) {
-                val px = bitmap.getPixel(x, y)
-                rSum += (px ushr 16) and 0xFF
-                gSum += (px ushr 8) and 0xFF
-                bSum += px and 0xFF
-                count++
-            }
-            x += stepX
-        }
-        var y = 0
-        while (y < h) {
-            for (xEdge in listOf(0, w - 1)) {
-                val px = bitmap.getPixel(xEdge, y)
-                rSum += (px ushr 16) and 0xFF
-                gSum += (px ushr 8) and 0xFF
-                bSum += px and 0xFF
-                count++
-            }
-            y += stepY
-        }
-        if (count == 0L) return 0xFF808080.toInt()
-        val r = (rSum / count).toInt().coerceIn(0, 255)
-        val g = (gSum / count).toInt().coerceIn(0, 255)
-        val b = (bSum / count).toInt().coerceIn(0, 255)
-        return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
     }
 }
 
 /**
- * Storage, camera URI, EXIF decoding, gallery export (MediaStore), and Share helper
- * for AI Photo Extender. Uses zero broad storage permissions.
+ * Storage, camera URI, EXIF decoding, gallery export (MediaStore `Pictures/GlassFinderStudio`),
+ * and Share helper. Uses zero broad storage permissions.
  */
 object PhotoExtenderStorageHelper {
 
@@ -749,7 +786,6 @@ object PhotoExtenderStorageHelper {
         maxDimension: Int = 2400
     ): Bitmap? = withContext(Dispatchers.IO) {
         try {
-            // Read bounds first
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             context.contentResolver.openInputStream(uri)?.use { stream ->
                 BitmapFactory.decodeStream(stream, null, bounds)
@@ -769,7 +805,6 @@ object PhotoExtenderStorageHelper {
                 BitmapFactory.decodeStream(stream, null, decodeOpts)
             } ?: return@withContext null
 
-            // Apply EXIF orientation transform
             val orientation = try {
                 context.contentResolver.openInputStream(uri)?.use { exifStream ->
                     ExifInterface(exifStream).getAttributeInt(
@@ -808,7 +843,6 @@ object PhotoExtenderStorageHelper {
                 rawBitmap
             }
 
-            // Cap final dimension to maxDimension
             val longest = max(oriented.width, oriented.height)
             if (longest > maxDimension) {
                 val scale = maxDimension.toFloat() / longest.toFloat()
@@ -826,93 +860,90 @@ object PhotoExtenderStorageHelper {
     }
 
     /**
-     * Saves the extended image to the device Gallery using MediaStore (no storage permission required on Android 10+).
+     * Saves the processed image to `Pictures/GlassFinderStudio` via MediaStore with optional DPI metadata.
      */
     suspend fun saveBitmapToGallery(
         context: Context,
         bitmap: Bitmap,
         format: ExtenderOutputFormat,
-        jpgQuality: Int
+        jpgQuality: Int,
+        dpi: Int? = null,
+        fileNamePrefix: String = "GlassFinder_Extended"
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
-            val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            val fileName = "GlassFinder_Extended_${timestamp}.${format.extension}"
-            val compressFormat = when (format) {
-                ExtenderOutputFormat.PNG -> Bitmap.CompressFormat.PNG
-                ExtenderOutputFormat.JPG -> Bitmap.CompressFormat.JPEG
-            }
-            val quality = if (format == ExtenderOutputFormat.PNG) 100 else jpgQuality.coerceIn(50, 100)
-
-            val contentValues = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-                put(MediaStore.Images.Media.MIME_TYPE, format.mimeType)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Glass Finder")
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
+            val bytes = when (format) {
+                ExtenderOutputFormat.PNG -> if (dpi != null) {
+                    PhotoProcessingUtils.encodePngWithDpi(bitmap, dpi)
+                } else {
+                    java.io.ByteArrayOutputStream().also {
+                        bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
+                    }.toByteArray()
+                }
+                ExtenderOutputFormat.JPG -> {
+                    val q = jpgQuality.coerceIn(50, 100)
+                    if (dpi != null) {
+                        PhotoProcessingUtils.encodeJpegWithDpi(bitmap, q, dpi)
+                    } else {
+                        java.io.ByteArrayOutputStream().also {
+                            bitmap.compress(Bitmap.CompressFormat.JPEG, q, it)
+                        }.toByteArray()
+                    }
                 }
             }
-
-            val resolver = context.contentResolver
-            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)
-                ?: return@withContext Result.failure(IllegalStateException("Unable to create gallery entry."))
-
-            resolver.openOutputStream(uri)?.use { out ->
-                val ok = bitmap.compress(compressFormat, quality, out)
-                if (!ok) throw IllegalStateException("Failed to encode image.")
-            } ?: return@withContext Result.failure(IllegalStateException("Unable to open gallery stream."))
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                contentValues.clear()
-                contentValues.put(MediaStore.Images.Media.IS_PENDING, 0)
-                resolver.update(uri, contentValues, null, null)
-            }
-
-            Result.success(fileName)
+            PhotoProcessingUtils.saveImageBytesToGallery(
+                context = context,
+                bytes = bytes,
+                fileNamePrefix = fileNamePrefix,
+                format = format
+            )
         } catch (e: Exception) {
             Result.failure(e)
         }
     }
 
     /**
-     * Writes the extended image to app cache and opens Android's Share sheet via FileProvider.
+     * Writes the processed image to app cache and opens Android's Share sheet via FileProvider.
      */
     suspend fun shareBitmap(
         context: Context,
         bitmap: Bitmap,
         format: ExtenderOutputFormat,
-        jpgQuality: Int
+        jpgQuality: Int,
+        dpi: Int? = null,
+        fileNamePrefix: String = "GlassFinder_Extended",
+        chooserTitle: String = "Share Photo"
     ): Result<Unit> = withContext(Dispatchers.IO) {
         try {
-            val dir = File(context.cacheDir, "extender_shares").apply { mkdirs() }
-            val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            val shareFile = File(dir, "GlassFinder_Extended_${timestamp}.${format.extension}")
-            val compressFormat = when (format) {
-                ExtenderOutputFormat.PNG -> Bitmap.CompressFormat.PNG
-                ExtenderOutputFormat.JPG -> Bitmap.CompressFormat.JPEG
-            }
-            val quality = if (format == ExtenderOutputFormat.PNG) 100 else jpgQuality.coerceIn(50, 100)
-
-            FileOutputStream(shareFile).use { out ->
-                bitmap.compress(compressFormat, quality, out)
-            }
-
-            val uri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.provider",
-                shareFile
-            )
-
-            withContext(Dispatchers.Main) {
-                val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                    type = format.mimeType
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            val bytes = when (format) {
+                ExtenderOutputFormat.PNG -> if (dpi != null) {
+                    PhotoProcessingUtils.encodePngWithDpi(bitmap, dpi)
+                } else {
+                    java.io.ByteArrayOutputStream().also {
+                        bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
+                    }.toByteArray()
                 }
-                context.startActivity(Intent.createChooser(shareIntent, "Share Extended Photo"))
+                ExtenderOutputFormat.JPG -> {
+                    val q = jpgQuality.coerceIn(50, 100)
+                    if (dpi != null) {
+                        PhotoProcessingUtils.encodeJpegWithDpi(bitmap, q, dpi)
+                    } else {
+                        java.io.ByteArrayOutputStream().also {
+                            bitmap.compress(Bitmap.CompressFormat.JPEG, q, it)
+                        }.toByteArray()
+                    }
+                }
             }
-            Result.success(Unit)
+            PhotoProcessingUtils.shareBytes(
+                context = context,
+                bytes = bytes,
+                fileNamePrefix = fileNamePrefix,
+                extension = format.extension,
+                mimeType = format.mimeType,
+                chooserTitle = chooserTitle
+            )
         } catch (e: Exception) {
             Result.failure(e)
         }
     }
 }
+
