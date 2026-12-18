@@ -8,21 +8,18 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoFixHigh
-import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Settings
@@ -54,13 +51,13 @@ import androidx.compose.ui.unit.sp
 import com.glassfinderpro.aakif.ui.NeoDivider
 import com.glassfinderpro.aakif.ui.NeoIconButton
 import com.glassfinderpro.aakif.ui.NeoLeadingIconSquare
-import com.glassfinderpro.aakif.ui.theme.NeoTextStyles
 import com.glassfinderpro.aakif.ui.theme.NeoTheme
 import com.glassfinderpro.aakif.ui.theme.performConfiguredHaptic
 import kotlinx.coroutines.launch
 
 /**
  * Full-screen tool identifiers hosted by MainActivity.
+ * Kept stable across Batch 1 & Batch 2 so navigation remains type-safe.
  */
 enum class AppToolId {
     PHOTO_STUDIO_HUB,
@@ -105,31 +102,10 @@ object AppToolsRegistry {
         ToolMenuItem(
             id = "photo_studio_hub",
             title = "AI Photo Shop Tools",
-            subtitle = "Passport, IDs, Extender, Eraser, Upscaler & Print Sheets",
+            subtitle = "Upload a photo to edit with Passport, AI, Retouch & Print tools",
             icon = Icons.Default.AutoFixHigh,
             category = ToolCategory.PHOTO,
             action = ToolAction.OpenToolScreen(AppToolId.PHOTO_STUDIO_HUB),
-            model = null
-        ),
-        ToolMenuItem(
-            id = "passport_maker",
-            title = "Passport Maker",
-            subtitle = "35×45 mm, BG swap & 4×6 / A4 sheets",
-            icon = Icons.Default.Badge,
-            category = ToolCategory.PHOTO,
-            action = ToolAction.OpenToolScreen(
-                toolId = AppToolId.PASSPORT_PHOTO_STUDIO,
-                launchArg = PassportStudioLaunchMode.PASSPORT.id
-            ),
-            model = null
-        ),
-        ToolMenuItem(
-            id = "ai_photo_extender",
-            title = "AI Photo Extender",
-            subtitle = "Extend and resize photo edges",
-            icon = Icons.Default.AutoFixHigh,
-            category = ToolCategory.PHOTO,
-            action = ToolAction.OpenToolScreen(AppToolId.AI_PHOTO_EXTENDER),
             model = null
         ),
         ToolMenuItem(
@@ -145,10 +121,10 @@ object AppToolsRegistry {
 }
 
 /**
- * Clean Material 3 Toolkit Bottom Sheet matching PhotoStudioHubScreen:
+ * Clean Single-Entry Toolkit Bottom Sheet (`Glass Finder by AAKIF`):
  * - Title "Toolkit" + Close button
- * - Photo section: One prominent "AI Photo Shop Tools" card + "Passport Maker" & "AI Photo Extender" shortcut chips
- * - App section: Settings
+ * - Photo section: ONLY ONE prominent "AI Photo Shop Tools" card (no outside shortcuts)
+ * - App section: Settings unchanged
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -207,7 +183,6 @@ internal fun ToolkitSheetContent(
             .widthIn(max = 600.dp)
             .testTag("tools_bottom_sheet")
     ) {
-        // Header: Title "Toolkit" + Close button
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -217,7 +192,7 @@ internal fun ToolkitSheetContent(
         ) {
             Text(
                 text = "Toolkit",
-                style = NeoTextStyles.ScreenTitle.copy(
+                style = TextStyle(
                     fontFamily = FontFamily.SansSerif,
                     fontSize = 19.sp,
                     fontWeight = FontWeight.Bold,
@@ -256,7 +231,7 @@ internal fun ToolkitSheetContent(
                 .testTag("toolkit_sheet_scroll"),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // PHOTO SECTION (Hub Hero Card + 2 Quick Shortcut Chips)
+            // PHOTO SECTION — Single unified entry card only
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -278,7 +253,6 @@ internal fun ToolkitSheetContent(
                         .testTag("tools_section_header_photo")
                 )
 
-                // Prominent AI Photo Shop Tools Card opening PhotoStudioHubScreen
                 Surface(
                     onClick = {
                         performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
@@ -294,7 +268,7 @@ internal fun ToolkitSheetContent(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                            .padding(horizontal = 14.dp, vertical = 16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -303,19 +277,19 @@ internal fun ToolkitSheetContent(
                             contentDescription = "AI Photo Shop Tools",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
-                                .size(42.dp)
-                                .clip(RoundedCornerShape(11.dp))
+                                .size(46.dp)
+                                .clip(RoundedCornerShape(12.dp))
                         )
 
                         Column(
                             modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Text(
                                 text = "AI Photo Shop Tools",
                                 style = TextStyle(
                                     fontFamily = FontFamily.SansSerif,
-                                    fontSize = 15.5.sp,
+                                    fontSize = 16.sp,
                                     fontWeight = FontWeight.Bold,
                                     letterSpacing = 0.sp
                                 ),
@@ -324,11 +298,11 @@ internal fun ToolkitSheetContent(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Passport, IDs, Extender, Eraser, Upscaler & Print Sheets",
+                                text = "Upload a photo to edit with Passport, AI, Retouch & Print tools",
                                 style = TextStyle(
                                     fontFamily = FontFamily.SansSerif,
-                                    fontSize = 12.sp,
-                                    lineHeight = 16.sp,
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 17.sp,
                                     letterSpacing = 0.sp
                                 ),
                                 color = colors.textSecondary,
@@ -345,44 +319,9 @@ internal fun ToolkitSheetContent(
                         )
                     }
                 }
-
-                // Quick Shortcut Chips: Passport Maker & AI Photo Extender
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ToolkitShortcutChip(
-                        label = "Passport Maker",
-                        icon = Icons.Default.Badge,
-                        onClick = {
-                            performConfiguredHaptic(view, uiConfig.hapticStrength)
-                            onActionSelected(
-                                ToolAction.OpenToolScreen(
-                                    toolId = AppToolId.PASSPORT_PHOTO_STUDIO,
-                                    launchArg = PassportStudioLaunchMode.PASSPORT.id
-                                )
-                            )
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("tool_shortcut_passport_maker")
-                    )
-
-                    ToolkitShortcutChip(
-                        label = "AI Photo Extender",
-                        icon = Icons.Default.AutoFixHigh,
-                        onClick = {
-                            performConfiguredHaptic(view, uiConfig.hapticStrength)
-                            onActionSelected(ToolAction.OpenToolScreen(AppToolId.AI_PHOTO_EXTENDER))
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("tool_shortcut_ai_photo_extender")
-                    )
-                }
             }
 
-            // APP SECTION (Settings)
+            // APP SECTION — Settings unchanged
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -467,50 +406,6 @@ internal fun ToolkitSheetContent(
             }
 
             Spacer(modifier = Modifier.height(6.dp))
-        }
-    }
-}
-
-@Composable
-private fun ToolkitShortcutChip(
-    label: String,
-    icon: ImageVector,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val colors = NeoTheme.colors
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = colors.card,
-        contentColor = colors.textPrimary,
-        border = BorderStroke(1.dp, colors.border),
-        modifier = modifier.defaultMinSize(minHeight = 48.dp)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = colors.accent,
-                modifier = Modifier.size(16.dp)
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = label,
-                style = TextStyle(
-                    fontFamily = FontFamily.SansSerif,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.sp
-                ),
-                color = colors.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
         }
     }
 }

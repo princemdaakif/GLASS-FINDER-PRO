@@ -113,17 +113,17 @@ class ToolkitSheetAndDownloadTest {
         composeRule.onNodeWithText("Toolkit").assertIsDisplayed()
         composeRule.onNodeWithTag("tools_sheet_close_button").assertIsDisplayed()
 
-        // Cluttered 6-row Photo list must be replaced with Hub card + 2 shortcut chips
+        // Cluttered photo shortcuts outside AI Photo Shop Tools must be removed
         composeRule.onNodeWithTag("tool_item_ai_magic_eraser").assertDoesNotExist()
         composeRule.onNodeWithTag("tool_item_blur_background").assertDoesNotExist()
         composeRule.onNodeWithTag("tool_item_image_upscaler").assertDoesNotExist()
         composeRule.onNodeWithTag("tool_download_button_ai_photo_extender").assertDoesNotExist()
+        composeRule.onNodeWithTag("tool_shortcut_passport_maker").assertDoesNotExist()
+        composeRule.onNodeWithTag("tool_shortcut_ai_photo_extender").assertDoesNotExist()
 
         composeRule.onNodeWithText("Photo").assertIsDisplayed()
         composeRule.onNodeWithTag("tool_item_photo_studio_hub").assertIsDisplayed()
         composeRule.onNodeWithText("AI Photo Shop Tools").assertIsDisplayed()
-        composeRule.onNodeWithTag("tool_shortcut_passport_maker").assertIsDisplayed()
-        composeRule.onNodeWithTag("tool_shortcut_ai_photo_extender").assertIsDisplayed()
 
         composeRule.onNodeWithTag("tool_item_settings").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("App").assertIsDisplayed()
@@ -132,15 +132,11 @@ class ToolkitSheetAndDownloadTest {
 
         // Verify navigation actions
         composeRule.onNodeWithTag("tool_item_photo_studio_hub").performClick()
-        composeRule.onNodeWithTag("tool_shortcut_passport_maker").performClick()
-        composeRule.onNodeWithTag("tool_shortcut_ai_photo_extender").performClick()
         composeRule.onNodeWithTag("tool_item_settings").performClick()
 
         assertEquals(
             listOf(
                 ToolAction.OpenToolScreen(AppToolId.PHOTO_STUDIO_HUB),
-                ToolAction.OpenToolScreen(AppToolId.PASSPORT_PHOTO_STUDIO, PassportStudioLaunchMode.PASSPORT.id),
-                ToolAction.OpenToolScreen(AppToolId.AI_PHOTO_EXTENDER),
                 ToolAction.OpenSettings
             ),
             triggered
@@ -169,8 +165,8 @@ class ToolkitSheetAndDownloadTest {
         composeRule.onNodeWithText("Photo").assertIsDisplayed()
         composeRule.onNodeWithText("App").assertIsDisplayed()
         composeRule.onNodeWithTag("tool_item_photo_studio_hub").assertIsDisplayed()
-        composeRule.onNodeWithTag("tool_shortcut_passport_maker").assertIsDisplayed()
-        composeRule.onNodeWithTag("tool_shortcut_ai_photo_extender").assertIsDisplayed()
+        composeRule.onNodeWithTag("tool_shortcut_passport_maker").assertDoesNotExist()
+        composeRule.onNodeWithTag("tool_shortcut_ai_photo_extender").assertDoesNotExist()
         composeRule.onNodeWithTag("tool_item_settings").assertIsDisplayed()
 
         val hubBounds = composeRule.onNodeWithTag("tool_item_photo_studio_hub").getUnclippedBoundsInRoot()

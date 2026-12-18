@@ -4,69 +4,7 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
 import android.content.Context
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoFixHigh
-import androidx.compose.material.icons.filled.AutoFixNormal
-import androidx.compose.material.icons.filled.BlurOn
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.HighQuality
-import androidx.compose.material.icons.filled.Inventory2
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.BottomSheetDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.glassfinderpro.aakif.ui.theme.NeoTextStyles
-import com.glassfinderpro.aakif.ui.theme.NeoTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -84,16 +22,17 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.roundToInt
 
 /**
- * Downloadable on-device ONNX AI models available inside Glass Finder Photo Studio.
- * All models run 100% offline once downloaded to `filesDir/ai_models/`.
+ * Verified downloadable on-device ONNX AI models stored inside `filesDir/ai_models/`.
+ * All models run 100% offline once downloaded. Zero API keys required.
  */
 enum class OfflineModelId(
     val id: String,
@@ -106,84 +45,171 @@ enum class OfflineModelId(
     val fallbackUrl: String? = null,
     val expectedApproxBytes: Long,
     val minValidBytes: Long,
+    val expectedSha256: String? = null,
+    val isRecommended: Boolean = false,
     val badgeText: String
 ) {
     LAMA_INT8(
         id = "lama_512_int8",
-        displayName = "LaMa 512 HD (Recommended)",
-        description = "Clean scene outpainting & object removal without hallucinations",
-        categoryLabel = "EXTEND & ERASER",
+        displayName = "LaMa 512 INT8",
+        description = "Clean scene outpainting & object removal (1x4x512x512)",
+        categoryLabel = "Inpaint",
         fileName = "lama_512_int8.onnx",
         primaryUrl = "https://huggingface.co/g-ronimo/lama/resolve/main/lama_512_int8.onnx",
-        expectedApproxBytes = 64_800_000L, // ~62 MB
+        expectedApproxBytes = 62_074_990L,
         minValidBytes = 45_000_000L,
-        badgeText = "62 MB"
+        expectedSha256 = "cab19978adc306622fe37ef60d4a52103b99c98141d499c2a2366a7ed1255dbe",
+        isRecommended = true,
+        badgeText = "59.2 MB"
     ),
     LAMA_FP32(
         id = "lama_fp32",
         displayName = "LaMa FP32 Ultra",
-        description = "Studio full-precision inpainting for dense backgrounds",
-        categoryLabel = "EXTEND & ERASER",
+        description = "Studio full-precision inpainting for dense scenes",
+        categoryLabel = "Inpaint",
         fileName = "lama_fp32.onnx",
         primaryUrl = "https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx",
-        expectedApproxBytes = 218_000_000L, // ~208 MB
+        expectedApproxBytes = 218_000_000L,
         minValidBytes = 180_000_000L,
+        expectedSha256 = null,
+        isRecommended = false,
         badgeText = "208 MB"
     ),
     MIGAN_512(
         id = "migan_512",
-        displayName = "MI-GAN v2 Fast",
-        description = "Lightweight fast scene extender & eraser fallback",
-        categoryLabel = "EXTEND & ERASER",
-        fileName = "migan_pipeline_v2.onnx",
-        legacyAliasFileName = "migan.onnx",
-        primaryUrl = "https://huggingface.co/andraniksargsyan/migan/resolve/main/migan_pipeline_v2.onnx",
-        fallbackUrl = "https://huggingface.co/imagingforgood/mi-gan-512-onnx/resolve/main/migan.onnx",
+        displayName = "MI-GAN 512 Fast",
+        description = "Lightweight fast backup extender & object eraser",
+        categoryLabel = "Inpaint",
+        fileName = "migan.onnx",
+        legacyAliasFileName = "migan_pipeline_v2.onnx",
+        primaryUrl = "https://huggingface.co/imagingforgood/mi-gan-512-onnx/resolve/main/migan.onnx",
+        fallbackUrl = "https://huggingface.co/andraniksargsyan/migan/resolve/main/migan_pipeline_v2.onnx",
         expectedApproxBytes = 28_079_181L,
-        minValidBytes = 25_000_000L,
-        badgeText = "27 MB"
+        minValidBytes = 20_000_000L,
+        expectedSha256 = null,
+        isRecommended = false,
+        badgeText = "26.8 MB"
     ),
     MODNET_CUTOUT(
         id = "modnet",
         displayName = "MODNet HD Hair",
-        description = "Fine hair strand & studio portrait alpha matting",
-        categoryLabel = "CUTOUT",
-        fileName = "modnet_person.onnx",
-        legacyAliasFileName = "modnet.onnx",
-        primaryUrl = "https://huggingface.co/gradio/Modnet/resolve/main/modnet.onnx",
-        fallbackUrl = "https://huggingface.co/Xenova/modnet/resolve/main/onnx/model.onnx",
+        description = "Fine hair strand & portrait alpha matting (512px)",
+        categoryLabel = "Cutout",
+        fileName = "modnet.onnx",
+        legacyAliasFileName = "modnet_person.onnx",
+        primaryUrl = "https://huggingface.co/Xenova/modnet/resolve/main/onnx/model.onnx",
+        fallbackUrl = "https://huggingface.co/gradio/Modnet/resolve/main/modnet.onnx",
         expectedApproxBytes = 25_888_640L,
         minValidBytes = 22_000_000L,
-        badgeText = "25 MB"
+        expectedSha256 = "07c308cf0fc7e6e8b2065a12ed7fc07e1de8febb7dc7839d7b7f15dd66584df9",
+        isRecommended = false,
+        badgeText = "24.7 MB"
+    ),
+    MODNET_Q8(
+        id = "modnet_q8",
+        displayName = "MODNet Fast Q8",
+        description = "Compact quantized hair & portrait matting (6.6 MB)",
+        categoryLabel = "Cutout",
+        fileName = "modnet_q8.onnx",
+        primaryUrl = "https://huggingface.co/Xenova/modnet/resolve/main/onnx/model_quantized.onnx",
+        expectedApproxBytes = 6_630_000L,
+        minValidBytes = 5_000_000L,
+        expectedSha256 = null,
+        isRecommended = true,
+        badgeText = "6.6 MB"
     ),
     U2NETP_OBJECT(
         id = "u2netp",
         displayName = "U²-Netp Object",
         description = "Compact 320px cutout for phones, products & documents",
-        categoryLabel = "CUTOUT",
+        categoryLabel = "Cutout",
         fileName = "u2netp.onnx",
-        primaryUrl = "https://huggingface.co/nfa04/u2netp-onnx/resolve/main/u2netp.onnx",
+        primaryUrl = "https://huggingface.co/momoapps/optimix-models/resolve/main/u2netp.onnx",
         fallbackUrl = "https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx",
-        expectedApproxBytes = 4_820_000L,
+        expectedApproxBytes = 4_574_861L,
         minValidBytes = 4_000_000L,
-        badgeText = "4.6 MB"
+        expectedSha256 = "309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8",
+        isRecommended = true,
+        badgeText = "4.4 MB"
+    ),
+    RMBG_1_4_Q8(
+        id = "rmbg_1_4_q8",
+        displayName = "RMBG-1.4 Q8",
+        description = "High-precision 1024px studio background removal",
+        categoryLabel = "Cutout",
+        fileName = "rmbg_1_4_q8.onnx",
+        primaryUrl = "https://huggingface.co/briaai/RMBG-1.4/resolve/main/onnx/model_quantized.onnx",
+        expectedApproxBytes = 44_403_226L,
+        minValidBytes = 38_000_000L,
+        expectedSha256 = "a6648479275dfd0ede0f3a8abc20aa5c437b394681b05e5af6d268250aaf40f3",
+        isRecommended = false,
+        badgeText = "42.3 MB"
     ),
     REALESR_X4V3(
         id = "realesr_x4v3",
         displayName = "Real-ESRGAN x4v3",
-        description = "Ultra-compact 4.9 MB crisp 2x/4x photo upscaler",
-        categoryLabel = "UPSCALER",
+        description = "Tiled 128px crisp 2×/4× photo upscaler (4.9 MB)",
+        categoryLabel = "Enhance",
         fileName = "realesr-general-x4v3.onnx",
         legacyAliasFileName = "realesrgan_x4.onnx",
-        primaryUrl = "https://huggingface.co/SteveShines-0123/realesr-general-x4v3-onnx/resolve/main/realesr-general-x4v3.onnx",
-        fallbackUrl = "https://huggingface.co/lxfater/inpaint-web/resolve/main/realesrgan-x4.onnx",
-        expectedApproxBytes = 5_096_000L,
+        primaryUrl = "https://huggingface.co/momoapps/optimix-models/resolve/main/realesr-general-x4v3.onnx",
+        fallbackUrl = "https://huggingface.co/SteveShines-0123/realesr-general-x4v3-onnx/resolve/main/realesr-general-x4v3.onnx",
+        expectedApproxBytes = 4_870_000L,
         minValidBytes = 4_000_000L,
+        expectedSha256 = "7b10e80021ec3e0ff35017ae5022791879d93a799b2e201e1010a37510202266",
+        isRecommended = true,
         badgeText = "4.9 MB"
+    ),
+    GFPGAN_V1_4_INT8(
+        id = "gfpgan_v1_4_int8",
+        displayName = "GFPGAN v1.4 Face",
+        description = "Restore blurry eyes & skin on aligned face crops",
+        categoryLabel = "Enhance",
+        fileName = "gfpgan-v1.4-int8.onnx",
+        primaryUrl = "https://huggingface.co/momoapps/optimix-models/resolve/main/gfpgan-v1.4-int8.onnx",
+        expectedApproxBytes = 85_600_000L,
+        minValidBytes = 70_000_000L,
+        expectedSha256 = null,
+        isRecommended = false,
+        badgeText = "81.6 MB"
+    ),
+    DDCOLOR_TINY_INT8(
+        id = "ddcolor_tiny_int8",
+        displayName = "DDColor B&W",
+        description = "Colorize vintage B&W photos preserving luminance L",
+        categoryLabel = "Enhance",
+        fileName = "ddcolor-paper-tiny-int8.onnx",
+        primaryUrl = "https://huggingface.co/momoapps/optimix-models/resolve/main/ddcolor-paper-tiny-int8.onnx",
+        expectedApproxBytes = 56_619_279L,
+        minValidBytes = 48_000_000L,
+        expectedSha256 = "29f3a5f5f794959faebaf034a142c34712833623f9ce672f6ef8f0a8ae8e5f5a",
+        isRecommended = false,
+        badgeText = "54.0 MB"
+    ),
+    DEPTH_ANYTHING_V2_SMALL(
+        id = "depth_anything_v2_small",
+        displayName = "Depth Anything V2",
+        description = "Relative depth map for realistic DSLR lens bokeh",
+        categoryLabel = "Bokeh",
+        fileName = "depth-anything-v2-small.onnx",
+        primaryUrl = "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model.onnx",
+        expectedApproxBytes = 99_100_000L,
+        minValidBytes = 80_000_000L,
+        expectedSha256 = "afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c",
+        isRecommended = false,
+        badgeText = "94.5 MB"
     );
 
     val requiresMobileDataWarning: Boolean
         get() = expectedApproxBytes > OfflineModelManager.MOBILE_DATA_WARNING_BYTES
+
+    companion object {
+        val recommendedPack: List<OfflineModelId>
+            get() = entries.filter { it.isRecommended }
+
+        val folderDownloadOrder: List<OfflineModelId>
+            get() = entries.filter { it != LAMA_FP32 } + LAMA_FP32
+    }
 }
 
 @Immutable
@@ -214,6 +240,9 @@ data class ModelRegistryState(
     val readyCount: Int
         get() = entries.values.count { it is OfflineModelStatus.Ready }
 
+    val downloadingCount: Int
+        get() = entries.values.count { it is OfflineModelStatus.Downloading }
+
     val totalDownloadedBytes: Long
         get() = entries.values.sumOf { (it as? OfflineModelStatus.Ready)?.sizeBytes ?: 0L }
 
@@ -233,14 +262,14 @@ data class InspectedOrtSession(
 )
 
 /**
- * Multi-Model Offline ONNX Manager (`filesDir/ai_models/`).
+ * Multi-Model Offline ONNX Folder Manager (`context.filesDir/ai_models/`).
  *
  * Guarantees:
- * - ZERO main-thread disk I/O or ONNX initialization at startup or Hub entry.
- * - Pre-caches disk scan asynchronously via [refreshAsync] onto [registryState].
- * - Resumable OkHttp downloads (`Range: bytes=X-`), byte-size verification, and safe delete.
- * - Lazy [OrtSession] caching with [releaseIdleSessions] hooked to `GlassFinderApp.onTrimMemory`.
- * - Dynamic `session.inputInfo` / `session.outputInfo` inspection for heterogeneous model variants.
+ * - ZERO main-thread disk I/O or `OrtEnvironment` initialization.
+ * - Streamed OkHttp resumable downloads to `<file>.part` with byte count + SHA-256 verification.
+ * - Atomic rename commit to final file; failed SHA-256 cleans bad temp bytes cleanly.
+ * - Supports Download All, Recommended Pack, Cancel, Retry, Delete, and live folder storage readout.
+ * - Lazy `OrtSession` cache with dynamic `inputInfo` / `outputInfo` inspection and `releaseIdleSessions()`.
  */
 object OfflineModelManager {
 
@@ -266,6 +295,9 @@ object OfflineModelManager {
     internal var testMinValidBytesOverride: Map<OfflineModelId, Long>? = null
 
     @Volatile
+    internal var testSkipSha256ForTesting: Boolean = false
+
+    @Volatile
     internal var testUrlOverride: ((OfflineModelId) -> String)? = null
 
     private val httpClient: OkHttpClient by lazy {
@@ -273,7 +305,7 @@ object OfflineModelManager {
             .followRedirects(true)
             .followSslRedirects(true)
             .connectTimeout(25, TimeUnit.SECONDS)
-            .readTimeout(120, TimeUnit.SECONDS)
+            .readTimeout(150, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)
             .build()
     }
@@ -297,8 +329,7 @@ object OfflineModelManager {
     }
 
     /**
-     * Checks either primary filename or legacy alias (e.g. `migan.onnx` / `migan_pipeline_v2.onnx`).
-     * Call only on background thread.
+     * Checks either primary filename or legacy alias. Call ONLY off the main thread.
      */
     fun findExistingValidFileOnDisk(context: Context, model: OfflineModelId): File? {
         val dir = getModelsDir(context)
@@ -321,8 +352,7 @@ object OfflineModelManager {
     }
 
     /**
-     * Returns the best available offline inpainting model (`LAMA_FP32` > `LAMA_INT8` > `MIGAN_512`)
-     * from the cached state (zero disk I/O).
+     * Best available offline inpainting model (`LAMA_FP32` > `LAMA_INT8` > `MIGAN_512`) from cache.
      */
     fun bestReadyInpaintModelCached(): OfflineModelId? {
         val state = _registryState.value
@@ -335,7 +365,20 @@ object OfflineModelManager {
     }
 
     /**
-     * Pre-caches disk availability asynchronously on Dispatchers.IO without blocking UI Frame 1.
+     * Best available hair/portrait cutout model from cache.
+     */
+    fun bestReadyPortraitCutoutCached(): OfflineModelId? {
+        val state = _registryState.value
+        return when {
+            state.isReady(OfflineModelId.RMBG_1_4_Q8) -> OfflineModelId.RMBG_1_4_Q8
+            state.isReady(OfflineModelId.MODNET_CUTOUT) -> OfflineModelId.MODNET_CUTOUT
+            state.isReady(OfflineModelId.MODNET_Q8) -> OfflineModelId.MODNET_Q8
+            else -> null
+        }
+    }
+
+    /**
+     * Pre-caches disk availability asynchronously on Dispatchers.IO without blocking Frame 1.
      */
     fun initOnceAsync(context: Context) {
         val appContext = context.applicationContext
@@ -358,7 +401,7 @@ object OfflineModelManager {
             } else {
                 val existingStatus = currentMap[id]
                 if (activeJobs[id]?.isActive == true && existingStatus is OfflineModelStatus.Downloading) {
-                    // Keep active download progress intact
+                    // Keep active progress state intact
                 } else {
                     val part = getTempFile(appContext, id)
                     if (part.exists() && part.length() > 0L) {
@@ -384,7 +427,6 @@ object OfflineModelManager {
     }
 
     private fun syncLegacyBridgeStatuses(appContext: Context) {
-        // Keep OnDeviceAiModelManager synchronized for legacy callers
         OnDeviceAiModelManager.initStatusOnceAsync(appContext)
         OfflineModelId.entries.forEach { id ->
             syncLegacySingleModel(id, _registryState.value.statusOf(id))
@@ -397,7 +439,7 @@ object OfflineModelManager {
             OfflineModelId.MODNET_CUTOUT -> OnDeviceAiModel.MODNET_PERSON
             OfflineModelId.U2NETP_OBJECT -> OnDeviceAiModel.U2NETP_PRODUCT
             OfflineModelId.REALESR_X4V3 -> OnDeviceAiModel.REALESRGAN_X4
-            OfflineModelId.LAMA_INT8, OfflineModelId.LAMA_FP32 -> null
+            else -> null
         } ?: return
 
         val mapped = when (status) {
@@ -410,7 +452,6 @@ object OfflineModelManager {
             is OfflineModelStatus.Ready -> OnDeviceModelState.Ready(status.sizeBytes)
             is OfflineModelStatus.Error -> OnDeviceModelState.Error(status.message)
         }
-        // Only propagate Downloading / Ready cleanly without clobbering existing larger REALESRGAN_X4 if separate
         if (id == OfflineModelId.MIGAN_512 || id == OfflineModelId.MODNET_CUTOUT || id == OfflineModelId.U2NETP_OBJECT) {
             OnDeviceAiModelManager.notifyModelState(legacyModel, mapped)
         }
@@ -424,6 +465,15 @@ object OfflineModelManager {
             ensureModelDownloaded(appContext, model)
         }
         activeJobs[model] = job
+    }
+
+    fun startPackDownloadInBackground(context: Context, models: List<OfflineModelId>) {
+        val appContext = context.applicationContext
+        models.forEach { model ->
+            if (!isReadyCached(model)) {
+                startDownloadInBackground(appContext, model)
+            }
+        }
     }
 
     fun cancelDownload(context: Context, model: OfflineModelId) {
@@ -527,17 +577,17 @@ object OfflineModelManager {
                 if (resp.code == 416 && existingBytes > 0L) {
                     val serverTotal = parseTotalFromRange(resp.header("Content-Range"))
                     if (serverTotal != null && existingBytes == serverTotal && existingBytes >= minBytes) {
-                        return commitDownloadedFile(tempFile, targetFile, model)
+                        return verifyAndCommit(tempFile, targetFile, model)
                     }
                     tempFile.delete()
                     return downloadResumable(appContext, model, url, targetFile, allowResume = false)
                 }
 
                 if (!resp.isSuccessful) {
-                    return Result.failure(IllegalStateException("HTTP ${resp.code} from host"))
+                    return Result.failure(IllegalStateException("HTTP ${resp.code} from model host"))
                 }
 
-                val body = resp.body ?: return Result.failure(IllegalStateException("Empty body"))
+                val body = resp.body ?: return Result.failure(IllegalStateException("Empty response body"))
                 val resuming = resp.code == 206 && existingBytes > 0L
                 val bodyLen = body.contentLength()
                 val expectedTotal = if (resuming) {
@@ -582,10 +632,10 @@ object OfflineModelManager {
                 }
                 if (actual < minBytes) {
                     tempFile.delete()
-                    return Result.failure(IllegalStateException("Downloaded file failed size check"))
+                    return Result.failure(IllegalStateException("File failed size check"))
                 }
 
-                commitDownloadedFile(tempFile, targetFile, model)
+                verifyAndCommit(tempFile, targetFile, model)
             }
         } catch (ce: CancellationException) {
             if (cancelledIds.contains(model)) {
@@ -599,7 +649,15 @@ object OfflineModelManager {
         }
     }
 
-    private fun commitDownloadedFile(tempFile: File, targetFile: File, model: OfflineModelId): Result<File> {
+    private fun verifyAndCommit(tempFile: File, targetFile: File, model: OfflineModelId): Result<File> {
+        val expectedHash = model.expectedSha256
+        if (!testSkipSha256ForTesting && !expectedHash.isNullOrBlank() && testUrlOverride == null) {
+            val actualHash = computeSha256Hex(tempFile)
+            if (!actualHash.equals(expectedHash, ignoreCase = true)) {
+                tempFile.delete()
+                return Result.failure(IllegalStateException("Checksum mismatch; please retry download"))
+            }
+        }
         if (targetFile.exists()) targetFile.delete()
         if (!tempFile.renameTo(targetFile)) {
             tempFile.copyTo(targetFile, overwrite = true)
@@ -607,6 +665,19 @@ object OfflineModelManager {
         }
         updateModelStatus(model, OfflineModelStatus.Ready(targetFile.length(), targetFile.absolutePath))
         return Result.success(targetFile)
+    }
+
+    fun computeSha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                digest.update(buf, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun parseTotalFromRange(header: String?): Long? {
@@ -618,7 +689,7 @@ object OfflineModelManager {
 
     /**
      * Returns a lazily created, cached [InspectedOrtSession] with dynamic input/output shape inspection.
-     * Call ONLY on Dispatchers.IO / Dispatchers.Default when actual inference runs.
+     * Call ONLY on Dispatchers.IO / Dispatchers.Default.
      */
     suspend fun getOrCreateSession(
         context: Context,
@@ -698,7 +769,7 @@ object OfflineModelManager {
     }
 
     /**
-     * Releases all cached OrtSessions immediately (invoked on `Application.onTrimMemory`).
+     * Releases all cached `OrtSession`s immediately (called from `Application.onTrimMemory` / `onCleared`).
      */
     fun releaseIdleSessions() {
         cachedSessions.keys.toList().forEach { id ->
@@ -712,363 +783,5 @@ object OfflineModelManager {
     fun formatSizeMb(bytes: Long): String {
         val mb = bytes / (1024.0 * 1024.0)
         return String.format(Locale.US, "%.1f MB", mb)
-    }
-}
-
-/**
- * Clean Material 3 ModalBottomSheet for inspecting, downloading, resuming, or deleting
- * optional on-device ONNX AI models (accessible from Photo Studio Hub top bar).
- */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun OfflineModelManagerSheet(
-    onDismiss: () -> Unit,
-    showSnackbar: (String) -> Unit
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val colors = NeoTheme.colors
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
-    val registryState by OfflineModelManager.registryState.collectAsStateWithLifecycle()
-    var mobileDataConfirmModel by remember { mutableStateOf<OfflineModelId?>(null) }
-
-    LaunchedEffect(Unit) {
-        OfflineModelManager.refreshAsync(context)
-    }
-
-    fun requestDownload(model: OfflineModelId) {
-        if (model.requiresMobileDataWarning && NetworkMonitor.isOnMobileData(context)) {
-            mobileDataConfirmModel = model
-        } else {
-            OfflineModelManager.startDownloadInBackground(context, model)
-        }
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        containerColor = colors.background,
-        contentColor = colors.textPrimary,
-        tonalElevation = 0.dp,
-        scrimColor = Color.Black.copy(alpha = 0.56f),
-        dragHandle = { BottomSheetDefaults.DragHandle(color = colors.border) },
-        contentWindowInsets = { WindowInsets(0, 0, 0, 0) }
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 600.dp)
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 6.dp)
-                .testTag("offline_model_manager_sheet")
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "OFFLINE AI MODELS",
-                        style = NeoTextStyles.ScreenTitle.copy(fontSize = 17.sp, fontWeight = FontWeight.Bold),
-                        color = colors.textPrimary
-                    )
-                    Text(
-                        text = "${registryState.readyCount} of ${OfflineModelId.entries.size} downloaded · ${OfflineModelManager.formatSizeMb(registryState.totalDownloadedBytes)} on device",
-                        style = NeoTextStyles.Subtitle.copy(fontSize = 12.sp),
-                        color = colors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                IconButton(
-                    onClick = {
-                        scope.launch { sheetState.hide() }.invokeOnCompletion { onDismiss() }
-                    },
-                    modifier = Modifier.testTag("offline_model_sheet_close")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Close model manager",
-                        tint = colors.textPrimary
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f, fill = false),
-                contentPadding = PaddingValues(bottom = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(
-                    items = OfflineModelId.entries,
-                    key = { it.id },
-                    contentType = { "model_row" }
-                ) { model ->
-                    OfflineModelManagerRow(
-                        model = model,
-                        status = registryState.statusOf(model),
-                        onDownload = { requestDownload(model) },
-                        onCancel = { OfflineModelManager.cancelDownload(context, model) },
-                        onDelete = {
-                            scope.launch {
-                                OfflineModelManager.deleteModel(context, model)
-                                showSnackbar("${model.displayName} removed")
-                            }
-                        }
-                    )
-                }
-            }
-        }
-    }
-
-    mobileDataConfirmModel?.let { target ->
-        AlertDialog(
-            onDismissRequest = { mobileDataConfirmModel = null },
-            containerColor = colors.card,
-            titleContentColor = colors.textPrimary,
-            textContentColor = colors.textSecondary,
-            title = { Text("Download ${target.badgeText} on mobile data?") },
-            text = {
-                Text("${target.displayName} uses ${target.badgeText}. Continue downloading over cellular data?")
-            },
-            dismissButton = {
-                TextButton(onClick = { mobileDataConfirmModel = null }) {
-                    Text("Cancel", color = colors.textSecondary)
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val m = target
-                    mobileDataConfirmModel = null
-                    OfflineModelManager.startDownloadInBackground(context, m)
-                }) {
-                    Text("Download", color = colors.accent, fontWeight = FontWeight.Bold)
-                }
-            }
-        )
-    }
-}
-
-@Composable
-private fun OfflineModelManagerRow(
-    model: OfflineModelId,
-    status: OfflineModelStatus,
-    onDownload: () -> Unit,
-    onCancel: () -> Unit,
-    onDelete: () -> Unit
-) {
-    val colors = NeoTheme.colors
-    val icon: ImageVector = when (model) {
-        OfflineModelId.LAMA_INT8, OfflineModelId.LAMA_FP32, OfflineModelId.MIGAN_512 -> Icons.Default.AutoFixHigh
-        OfflineModelId.MODNET_CUTOUT -> Icons.Default.BlurOn
-        OfflineModelId.U2NETP_OBJECT -> Icons.Default.Inventory2
-        OfflineModelId.REALESR_X4V3 -> Icons.Default.HighQuality
-    }
-
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(1.dp, colors.border.copy(alpha = 0.7f)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("offline_model_row_${model.id}")
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = colors.accentContainer,
-                    modifier = Modifier.size(38.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = model.displayName,
-                            tint = colors.onAccentContainer,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = model.displayName,
-                            style = NeoTextStyles.RowTitle.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold),
-                            color = colors.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = colors.secondaryCard
-                        ) {
-                            Text(
-                                text = model.categoryLabel,
-                                style = NeoTextStyles.MonoSmall.copy(fontSize = 8.5.sp),
-                                color = colors.textSecondary,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                    Text(
-                        text = model.description,
-                        style = NeoTextStyles.Subtitle.copy(fontSize = 11.5.sp),
-                        color = colors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                when (status) {
-                    is OfflineModelStatus.Ready -> {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.CheckCircle,
-                                contentDescription = "Ready offline",
-                                tint = Color(0xFF10B981),
-                                modifier = Modifier.size(18.dp)
-                            )
-                            IconButton(
-                                onClick = onDelete,
-                                modifier = Modifier.testTag("offline_model_delete_${model.id}")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.DeleteOutline,
-                                    contentDescription = "Delete ${model.displayName}",
-                                    tint = colors.textSecondary,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    is OfflineModelStatus.Downloading -> {
-                        IconButton(
-                            onClick = onCancel,
-                            modifier = Modifier.testTag("offline_model_cancel_${model.id}")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Cancel download",
-                                tint = colors.textPrimary
-                            )
-                        }
-                    }
-
-                    is OfflineModelStatus.Error -> {
-                        Surface(
-                            onClick = onDownload,
-                            shape = RoundedCornerShape(10.dp),
-                            color = colors.error.copy(alpha = 0.16f),
-                            border = BorderStroke(1.dp, colors.error.copy(alpha = 0.5f)),
-                            modifier = Modifier.testTag("offline_model_retry_${model.id}")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Refresh,
-                                    contentDescription = "Retry",
-                                    tint = colors.error,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = "Retry",
-                                    style = NeoTextStyles.MonoSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
-                                    color = colors.error
-                                )
-                            }
-                        }
-                    }
-
-                    OfflineModelStatus.NotDownloaded -> {
-                        Surface(
-                            onClick = onDownload,
-                            shape = RoundedCornerShape(10.dp),
-                            color = colors.accentContainer,
-                            modifier = Modifier.testTag("offline_model_download_${model.id}")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Download,
-                                    contentDescription = "Download ${model.badgeText}",
-                                    tint = colors.onAccentContainer,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = model.badgeText,
-                                    style = NeoTextStyles.MonoSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
-                                    color = colors.onAccentContainer
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (status is OfflineModelStatus.Downloading) {
-                val pct = (status.progress * 100f).roundToInt().coerceIn(0, 100)
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    LinearProgressIndicator(
-                        progress = { status.progress.coerceIn(0.03f, 1f) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.dp)
-                            .clip(CircleShape),
-                        color = colors.accent,
-                        trackColor = colors.secondaryCard
-                    )
-                    Text(
-                        text = "$pct% · ${OfflineModelManager.formatSizeMb(status.downloadedBytes)} / ${OfflineModelManager.formatSizeMb(status.totalBytes)}",
-                        style = NeoTextStyles.MonoSmall.copy(fontSize = 10.sp),
-                        color = colors.textSecondary
-                    )
-                }
-            } else if (status is OfflineModelStatus.Ready) {
-                Text(
-                    text = "Ready offline · ${OfflineModelManager.formatSizeMb(status.sizeBytes)}",
-                    style = NeoTextStyles.MonoSmall.copy(fontSize = 10.sp),
-                    color = Color(0xFF10B981)
-                )
-            } else if (status is OfflineModelStatus.Error) {
-                Text(
-                    text = status.message,
-                    style = NeoTextStyles.Subtitle.copy(fontSize = 10.5.sp),
-                    color = colors.error,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
     }
 }
