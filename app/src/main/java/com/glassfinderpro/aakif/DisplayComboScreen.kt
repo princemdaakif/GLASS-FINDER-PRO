@@ -214,29 +214,45 @@ fun DisplayComboScreen(
         if (message != null) showSnackbar(message)
     }
 
-    fun finalizeExtractedText(rawText: String, targetModel: String, targetPart: ComboPartType, url: String) {
-        val parsed = DisplayComboEngine.extractComboResultFromText(
-            rawText = rawText,
+    fun finalizeExtractedPayload(
+        payload: AiModeExtractionPayload,
+        targetModel: String,
+        targetPart: ComboPartType,
+        url: String,
+        allowPartialSave: Boolean = false
+    ): Boolean {
+        val parsed = DisplayComboParser.extractComboResult(
+            rawText = payload.text,
             queryModel = targetModel,
             partType = targetPart,
-            sourceUrl = url
+            sourceUrl = url,
+            bullets = payload.bullets
         )
+        val hasRealModels = parsed.compatibleModels.isNotEmpty()
+        val isMeaningful = DisplayComboParser.isMeaningfulAnswer(payload.text, payload.bullets)
+
+        if (!hasRealModels && (!allowPartialSave || !isMeaningful)) {
+            return false
+        }
+
         activeResult = parsed
         isSearching = false
         needsUserAction = false
         userActionBanner = ""
         showLiveWebView = false
         errorBanner = null
-        showRawExcerpt = parsed.compatibleModels.isEmpty() && parsed.rawExcerpt.isNotBlank()
-        scope.launch {
-            repository.saveResult(parsed)
-        }
-        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        if (parsed.compatibleModels.isNotEmpty()) {
+        showRawExcerpt = !hasRealModels && parsed.rawExcerpt.isNotBlank()
+
+        if (hasRealModels) {
+            scope.launch {
+                repository.saveResult(parsed)
+            }
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             showSnackbar("Found ${parsed.compatibleModels.size} compatible models")
         } else {
-            showSnackbar("AI Mode summary saved — expand excerpt to verify.")
+            showSnackbar("No distinct models parsed — open excerpt or Live Page to verify.")
         }
+        return true
     }
 
     fun triggerLiveLookup(rawModel: String, partType: ComboPartType) {
@@ -291,40 +307,45 @@ fun DisplayComboScreen(
         if (model.isBlank()) return
         statusText = "Extracting from page..."
         wv.evaluateJavascript(DisplayComboEngine.buildExtractionJs()) { evalResult ->
-            val (_, text) = DisplayComboEngine.parseJsPayload(evalResult)
-            if (text.length >= 60) {
-                finalizeExtractedText(text, model, activeLookupPart, wv.url ?: activeLookupUrl.orEmpty())
-            } else {
-                showSnackbar("Page still loading — wait a moment and try again.")
+            val payload = DisplayComboEngine.parseJsPayloadDetailed(evalResult)
+            val accepted = finalizeExtractedPayload(
+                payload = payload,
+                targetModel = model,
+                targetPart = activeLookupPart,
+                url = wv.url ?: activeLookupUrl.orEmpty(),
+                allowPartialSave = true
+            )
+            if (!accepted) {
+                showSnackbar(
+                    if (payload.isStreaming) "AI Mode is still generating — wait a few seconds."
+                    else "No AI Mode reply found yet — scroll or wait on Live Page."
+                )
             }
         }
     }
 
     // Automated DOM readiness poller for the active in-app WebView session
+    // Waits until AI Mode finishes streaming real non-echo reply bullets/models.
     LaunchedEffect(webSessionId, isSearching, activeLookupUrl) {
         if (!isSearching || activeLookupUrl.isNullOrBlank()) return@LaunchedEffect
         val mySession = webSessionId
-        var lastLen = 0
-        var lastText = ""
+        var lastSignature = ""
+        var lastPayload: AiModeExtractionPayload? = null
         var stableHits = 0
         var tick = 0
 
-        delay(1800L)
-        while (isSearching && mySession == webSessionId && tick < 22) {
+        delay(2200L)
+        while (isSearching && mySession == webSessionId && tick < 28) {
             tick++
             lookupElapsedSec = ((System.currentTimeMillis() - lookupStartedAtMs) / 1000L).toInt()
             val wv = webViewRef
             if (wv != null) {
                 var evalDone = false
-                var status = "loading"
-                var text = ""
+                var payload = AiModeExtractionPayload("loading", "", emptyList(), isStreaming = true)
                 wv.evaluateJavascript(DisplayComboEngine.buildExtractionJs()) { raw ->
-                    val pair = DisplayComboEngine.parseJsPayload(raw)
-                    status = pair.first
-                    text = pair.second
+                    payload = DisplayComboEngine.parseJsPayloadDetailed(raw)
                     evalDone = true
                 }
-                // Wait briefly for JS callback on main looper
                 var waitMs = 0L
                 while (!evalDone && waitMs < 900L) {
                     delay(50L)
@@ -332,7 +353,7 @@ fun DisplayComboScreen(
                 }
                 if (mySession != webSessionId || !isSearching) break
 
-                when (status) {
+                when (payload.status) {
                     "captcha" -> {
                         needsUserAction = true
                         showLiveWebView = true
@@ -348,52 +369,71 @@ fun DisplayComboScreen(
                         stableHits = 0
                     }
                     "ready" -> {
-                        needsUserAction = false
-                        userActionBanner = ""
-                        statusText = "Reading compatible combos..."
-                        val lenDiff = kotlin.math.abs(text.length - lastLen)
-                        if (text.length >= 260 && (text == lastText || lenDiff < 30)) {
-                            stableHits++
-                        } else {
+                        val isReal = DisplayComboParser.isMeaningfulAnswer(payload.text, payload.bullets)
+                        if (!isReal || payload.isStreaming) {
+                            statusText = if (payload.isStreaming) "AI Mode is generating list..." else "Waiting for real AI reply..."
                             stableHits = 0
-                        }
-                        lastLen = text.length
-                        lastText = text
-                        if (stableHits >= 2) {
-                            statusText = "Extracting models..."
-                            finalizeExtractedText(
-                                rawText = text,
-                                targetModel = activeLookupModel,
-                                targetPart = activeLookupPart,
-                                url = wv.url ?: activeLookupUrl.orEmpty()
+                        } else {
+                            needsUserAction = false
+                            userActionBanner = ""
+                            statusText = "Reading compatible combos..."
+                            val sig = "${payload.bullets.size}|${payload.text.length}|${payload.bullets.firstOrNull().orEmpty()}"
+                            val previewParsed = DisplayComboParser.extractComboResult(
+                                rawText = payload.text,
+                                queryModel = activeLookupModel,
+                                partType = activeLookupPart,
+                                sourceUrl = wv.url ?: activeLookupUrl.orEmpty(),
+                                bullets = payload.bullets
                             )
-                            break
+                            lastPayload = payload
+                            if (sig == lastSignature && previewParsed.compatibleModels.isNotEmpty()) {
+                                stableHits++
+                            } else {
+                                stableHits = if (previewParsed.compatibleModels.isNotEmpty() && payload.bullets.size >= 2) 1 else 0
+                            }
+                            lastSignature = sig
+                            if (stableHits >= 2) {
+                                statusText = "Extracting models..."
+                                finalizeExtractedPayload(
+                                    payload = payload,
+                                    targetModel = activeLookupModel,
+                                    targetPart = activeLookupPart,
+                                    url = wv.url ?: activeLookupUrl.orEmpty(),
+                                    allowPartialSave = false
+                                )
+                                break
+                            }
                         }
                     }
                     else -> {
                         statusText = when {
-                            tick < 4 -> "Loading Google AI Mode..."
-                            tick < 10 -> "Waiting for AI response..."
-                            else -> "Still reading page..."
+                            tick < 5 -> "Loading Google AI Mode..."
+                            tick < 12 -> "Waiting for AI response..."
+                            else -> "Still waiting on Google..."
                         }
                     }
                 }
             }
-            delay(1100L)
+            delay(1200L)
         }
 
         if (isSearching && mySession == webSessionId) {
-            if (lastText.length >= 160) {
-                finalizeExtractedText(
-                    rawText = lastText,
+            val fallback = lastPayload
+            val committed = if (fallback != null) {
+                finalizeExtractedPayload(
+                    payload = fallback,
                     targetModel = activeLookupModel,
                     targetPart = activeLookupPart,
-                    url = webViewRef?.url ?: activeLookupUrl.orEmpty()
+                    url = webViewRef?.url ?: activeLookupUrl.orEmpty(),
+                    allowPartialSave = true
                 )
             } else {
+                false
+            }
+            if (!committed) {
                 isSearching = false
                 if (!needsUserAction) {
-                    errorBanner = "Could not auto-read AI Mode yet. Tap Live View to check the page or retry."
+                    errorBanner = "No matching models were extracted from AI Mode yet. Tap Open Live Page to view or complete the reply, then tap Extract Now."
                 }
             }
         }
@@ -1098,10 +1138,26 @@ private fun DisplayComboResultCard(
     onViewSource: () -> Unit
 ) {
     val colors = NeoTheme.colors
-    val statusLabel = if (result.fromCache) {
-        "Cached • ${DisplayComboEngine.formatRelativeTime(result.updatedAtMs)}"
-    } else {
-        "Live • AI Mode"
+    val hasLiveModels = !result.fromCache && result.compatibleModels.isNotEmpty()
+    val statusLabel = when {
+        result.fromCache -> "Cached • ${DisplayComboEngine.formatRelativeTime(result.updatedAtMs)}"
+        hasLiveModels -> "Live • AI Mode"
+        else -> "No Models Parsed"
+    }
+    val statusBg = when {
+        hasLiveModels -> colors.accent.copy(alpha = 0.16f)
+        result.fromCache -> colors.secondaryCard
+        else -> Color(0xFFF59E0B).copy(alpha = 0.14f)
+    }
+    val statusBorder = when {
+        hasLiveModels -> colors.accent.copy(alpha = 0.4f)
+        result.fromCache -> colors.border
+        else -> Color(0xFFF59E0B).copy(alpha = 0.4f)
+    }
+    val statusTint = when {
+        hasLiveModels -> colors.accent
+        result.fromCache -> colors.textSecondary
+        else -> Color(0xFFF59E0B)
     }
 
     Surface(
@@ -1135,15 +1191,15 @@ private fun DisplayComboResultCard(
                 }
                 Surface(
                     shape = CircleShape,
-                    color = if (result.fromCache) colors.secondaryCard else colors.accent.copy(alpha = 0.16f),
-                    border = BorderStroke(1.dp, if (result.fromCache) colors.border else colors.accent.copy(alpha = 0.4f))
+                    color = statusBg,
+                    border = BorderStroke(1.dp, statusBorder)
                 ) {
                     Text(
                         text = statusLabel,
                         style = comboTextStyle(
                             11f,
                             FontWeight.SemiBold,
-                            if (result.fromCache) colors.textSecondary else colors.accent,
+                            statusTint,
                             tabular = true
                         ),
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)

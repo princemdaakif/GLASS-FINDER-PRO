@@ -12,32 +12,27 @@ import java.util.Locale
 enum class ComboPartType(
     val id: String,
     val label: String,
-    val shortLabel: String,
-    val promptSubject: String
+    val shortLabel: String
 ) {
     DISPLAY_COMBO(
         id = "DISPLAY_COMBO",
         label = "LCD / OLED Combo",
-        shortLabel = "Display Combo",
-        promptSubject = "display combo LCD OLED folder universal compatible"
+        shortLabel = "Display Combo"
     ),
     TOUCH_GLASS(
         id = "TOUCH_GLASS",
         label = "Touch / Folder",
-        shortLabel = "Touch / Folder",
-        promptSubject = "touch screen glass digitizer folder compatible"
+        shortLabel = "Touch / Folder"
     ),
     BATTERY(
         id = "BATTERY",
         label = "Battery",
-        shortLabel = "Battery",
-        promptSubject = "battery model code replacement compatible"
+        shortLabel = "Battery"
     ),
     CHARGING_BOARD(
         id = "CHARGING_BOARD",
         label = "Sub-Board / CC",
-        shortLabel = "Charging Board",
-        promptSubject = "charging board sub-board CC flex compatible"
+        shortLabel = "Charging Board"
     );
 
     companion object {
@@ -74,81 +69,60 @@ data class DisplayComboResult(
 )
 
 /**
- * Pure Kotlin helper for building safe Google Search AI Mode (`udm=50`) URLs,
- * generating DOM extraction JS (read-only, zero bridges), parsing cross-compatible
- * display combo models, and serializing results for Room offline caching.
+ * Decoded read-only snapshot from the in-app Google Search AI Mode (`udm=50`) WebView.
+ */
+@Immutable
+data class AiModeExtractionPayload(
+    val status: String,
+    val text: String,
+    val bullets: List<String> = emptyList(),
+    val isStreaming: Boolean = false
+)
+
+/**
+ * Builds the exact Google Search AI Mode (`udm=50`) URL, runs a hardened read-only
+ * DOM extraction script (zero `@JavascriptInterface` bridges, strips echoed prompt text),
+ * and handles Room entity serialization.
  */
 object DisplayComboEngine {
 
-    private val NON_ALNUM_SPACE = Regex("[^A-Za-z0-9+()\\-/ ]+")
     private val MULTI_SPACE = Regex("\\s+")
 
-    // Known phone brands for recognizing real cross-compatible model lines reliably
-    private val PHONE_BRAND_REGEX = Regex(
-        """\b(OPPO|VIVO|REALME|REDMI|XIAOMI|POCO|SAMSUNG|GALAXY|ONEPLUS|IQOO|MOTOROLA|MOTO|INFINIX|TECNO|ITEL|HONOR|HUAWEI|NOKIA|NOTHING|CMF|LAVA|GOOGLE|PIXEL|ASUS|ZTE|NUBIA|LENOVO|SONY|MEIZU)\b""",
-        RegexOption.IGNORE_CASE
-    )
-
-    // UI/boilerplate phrases emitted by Google Search chrome that must never become model rows
-    private val UI_NOISE_PATTERNS = listOf(
-        "sign in", "ai mode", "ai overview", "skip to main", "accessibility",
-        "search results", "people also ask", "images", "videos", "shopping",
-        "news", "more tools", "all filters", "privacy", "terms", "feedback",
-        "dive deeper", "ask a follow", "show more", "read more", "learn more",
-        "view all", "sources", "related searches", "copyright", "google search",
-        "flipkart", "amazon", "youtube", "reddit", "gsmarena", "indiamart",
-        "cookie", "before you continue", "accept all", "reject all", "settings",
-        "try again", "no results", "disclaimer", "sponsored", "web results",
-        "copy link", "share", "helpful", "not helpful", "verify connector",
-        "before installing", "technician", "market", "price in india", "buy online"
-    )
-
-    private val PANEL_REGEX = Regex(
-        """\b(Super\s+AMOLED|LTPO\s+AMOLED|Dynamic\s+AMOLED|Fluid\s+AMOLED|AMOLED|P-OLED|POLED|OLED|IPS\s+LCD|TFT\s+LCD|LTPS\s+LCD|LCD|TFT)\b""",
-        RegexOption.IGNORE_CASE
-    )
-    private val SIZE_REGEX = Regex("""\b([5-7]\.\d{1,2})\s*(?:inch|inches|in|")""", RegexOption.IGNORE_CASE)
-    private val HZ_REGEX = Regex("""\b(60|90|120|144|165)\s*Hz\b""", RegexOption.IGNORE_CASE)
-
-    fun normalizeModelKey(raw: String): String {
-        return raw.trim()
-            .replace(NON_ALNUM_SPACE, " ")
-            .replace(MULTI_SPACE, " ")
-            .trim()
-            .uppercase(Locale.US)
-    }
+    fun normalizeModelKey(raw: String): String = DisplayComboParser.normalizeModelKey(raw)
 
     fun buildCacheKey(modelKey: String, partType: ComboPartType): String {
         return "${normalizeModelKey(modelKey)}::${partType.id}"
     }
 
-    fun buildPrompt(rawModel: String, partType: ComboPartType): String {
+    /**
+     * Exact clean prompt sent to Google Search AI Mode (`udm=50`).
+     * Zero extra panel/size/connector prose for Display Combo.
+     */
+    fun buildPrompt(rawModel: String, partType: ComboPartType = ComboPartType.DISPLAY_COMBO): String {
         val model = rawModel.trim().replace(MULTI_SPACE, " ").uppercase(Locale.US)
         return when (partType) {
             ComboPartType.DISPLAY_COMBO ->
-                "$model ${partType.promptSubject} models list in India. List exact cross-compatible phone models sharing the same display combo / folder, panel type (LCD/OLED), screen size, and flex connector or frame notes as bullet points."
+                "Act as a mobile spare-parts compatibility expert for Indian repair technicians. When I send a phone model name, list ONLY the cross-compatible matching models for its aftermarket LCD/OLED display combo (including shared models across Vivo, iQOO, Oppo, Realme, OnePlus, Redmi, Poco, etc.). Output ONLY a clean bulleted list of the matching phone models with zero introductory text, zero explanations, and zero extra messages.\nModel: $model"
             ComboPartType.TOUCH_GLASS ->
-                "$model ${partType.promptSubject} models list in India. List compatible phone models sharing the same touch glass or display folder, panel type, and any fitting notes as bullet points."
+                "Act as a mobile spare-parts compatibility expert for Indian repair technicians. When I send a phone model name, list ONLY the cross-compatible matching models for its touch glass / digitizer folder (including shared models across Vivo, iQOO, Oppo, Realme, OnePlus, Redmi, Poco, etc.). Output ONLY a clean bulleted list of the matching phone models with zero introductory text, zero explanations, and zero extra messages.\nModel: $model"
             ComboPartType.BATTERY ->
-                "$model ${partType.promptSubject} models list in India. Give the battery model code (e.g. BLP/BN/BM/BA), capacity in mAh, and compatible phone models sharing the same battery as bullet points."
+                "Act as a mobile spare-parts compatibility expert for Indian repair technicians. When I send a phone model name, list ONLY the exact battery model code and cross-compatible matching phone models. Output ONLY a clean bulleted list with zero introductory text, zero explanations, and zero extra messages.\nModel: $model"
             ComboPartType.CHARGING_BOARD ->
-                "$model ${partType.promptSubject} models list in India. List compatible phone models sharing the same charging sub-board or CC flex and note any mic/antenna differences as bullet points."
+                "Act as a mobile spare-parts compatibility expert for Indian repair technicians. When I send a phone model name, list ONLY the cross-compatible matching phone models for its charging sub-board / CC flex. Output ONLY a clean bulleted list of the matching phone models with zero introductory text, zero explanations, and zero extra messages.\nModel: $model"
         }
     }
 
     /**
-     * Builds a safely URL-encoded Google Search AI Mode (`udm=50`) URL.
-     * Strictly uses `https://www.google.com/search`.
+     * Safely URL-encodes the exact prompt into Google Search AI Mode (`udm=50`).
      */
-    fun buildAiModeUrl(rawModel: String, partType: ComboPartType): String {
+    fun buildAiModeUrl(rawModel: String, partType: ComboPartType = ComboPartType.DISPLAY_COMBO): String {
         val fullPrompt = buildPrompt(rawModel, partType)
         val encoded = URLEncoder.encode(fullPrompt, "UTF-8")
         return "https://www.google.com/search?q=$encoded&udm=50&hl=en&gl=in"
     }
 
     /**
-     * Validates that a navigation URL inside the embedded WebView stays strictly HTTPS
-     * on expected Google hosts during automated extraction.
+     * Keeps automated WebView navigation strictly on HTTPS Google hosts.
      */
     fun isAllowedAutoNavigationUrl(url: String?): Boolean {
         if (url.isNullOrBlank()) return false
@@ -165,61 +139,150 @@ object DisplayComboEngine {
     }
 
     /**
-     * Read-only JavaScript snippet executed via `evaluateJavascript(...)` (no `@JavascriptInterface`).
-     * Returns JSON string: `{ status: "ready"|"loading"|"captcha"|"consent", text: "..." }`.
+     * Read-only DOM extraction JS (zero `@JavascriptInterface` bridges):
+     * - Detects CAPTCHA/sorry pages & cookie consent gates.
+     * - Detects active AI Mode streaming/thinking indicators so we wait for real output.
+     * - Strips prompt-echo headers, search bars, nav/footer chrome, scripts, and styles.
+     * - Extracts real DOM `<li>` bullets alongside cleaned response text.
      */
     fun buildExtractionJs(): String = """
         (function() {
             try {
                 var href = (window.location.href || '').toLowerCase();
                 var body = document.body;
-                if (!body) return JSON.stringify({ status: 'loading', text: '' });
-                var fullText = (body.innerText || '').trim();
-                var lowerText = fullText.toLowerCase();
+                if (!body) return JSON.stringify({ status: 'loading', text: '', bullets: [], streaming: true });
+
+                var rawBody = (body.innerText || '').trim();
+                var lowerBody = rawBody.toLowerCase();
 
                 if (href.indexOf('/sorry/') !== -1 ||
-                    lowerText.indexOf('unusual traffic') !== -1 ||
-                    lowerText.indexOf('not a robot') !== -1 ||
+                    lowerBody.indexOf('unusual traffic') !== -1 ||
+                    lowerBody.indexOf('not a robot') !== -1 ||
                     document.querySelector('form#captcha-form, iframe[src*="recaptcha"]')) {
-                    return JSON.stringify({ status: 'captcha', text: fullText.slice(0, 1200) });
+                    return JSON.stringify({ status: 'captcha', text: '', bullets: [], streaming: false });
                 }
 
                 if (href.indexOf('consent.google') !== -1 ||
-                    lowerText.indexOf('before you continue to google') !== -1) {
-                    return JSON.stringify({ status: 'consent', text: fullText.slice(0, 1200) });
+                    lowerBody.indexOf('before you continue to google') !== -1) {
+                    return JSON.stringify({ status: 'consent', text: '', bullets: [], streaming: false });
                 }
 
-                var selectors = [
-                    '[data-container-id="main-col"]',
-                    '[data-attrid="SGE"]',
-                    '[data-scope-id="turn"]',
-                    'main',
-                    '#rso',
-                    '#search'
+                var echoMarkers = [
+                    'act as a mobile spare-parts',
+                    'indian repair technicians',
+                    'when i send a phone model name',
+                    'output only a clean bulleted list',
+                    'zero introductory text',
+                    'zero explanations',
+                    'zero extra messages'
                 ];
-                var best = '';
-                for (var i = 0; i < selectors.length; i++) {
-                    var el = document.querySelector(selectors[i]);
-                    if (el && el.innerText && el.innerText.trim().length > best.length) {
-                        best = el.innerText.trim();
+                function isEcho(s) {
+                    var l = (s || '').toLowerCase();
+                    for (var k = 0; k < echoMarkers.length; k++) {
+                        if (l.indexOf(echoMarkers[k]) !== -1) return true;
+                    }
+                    return false;
+                }
+
+                // Detect Google AI Mode active streaming / thinking state
+                var isStreaming = false;
+                if (document.querySelector('[aria-busy="true"], [role="progressbar"]')) {
+                    isStreaming = true;
+                }
+                var statusEls = document.querySelectorAll('[role="status"], .m3-progress, [data-loading="true"]');
+                for (var s = 0; s < statusEls.length; s++) {
+                    var st = (statusEls[s].innerText || '').toLowerCase();
+                    if (st.indexOf('thinking') !== -1 || st.indexOf('searching') !== -1 || st.indexOf('generating') !== -1) {
+                        isStreaming = true;
                     }
                 }
-                if (best.length < 180) best = fullText;
-                var trimmed = best.slice(0, 12000);
-                var status = trimmed.length >= 220 ? 'ready' : 'loading';
-                return JSON.stringify({ status: status, text: trimmed });
+
+                // Select primary AI Mode response containers (never raw search bar / header)
+                var containers = document.querySelectorAll(
+                    '[data-container-id="main-col"], [data-attrid="SGE"], [data-scope-id="turn"], [data-subtree="aimc"], [data-subtree="mfc"], main, #rso, #search'
+                );
+
+                var bullets = [];
+                var seenBullets = {};
+                function collectBullets(root) {
+                    if (!root) return;
+                    var items = root.querySelectorAll('ul li, ol li');
+                    for (var i = 0; i < items.length; i++) {
+                        var li = items[i];
+                        if (li.closest('header, nav, footer, [role="navigation"], [role="search"]')) continue;
+                        var t = (li.innerText || '').replace(/\s+/g, ' ').trim();
+                        if (t.length < 3 || t.length > 180) continue;
+                        if (isEcho(t)) continue;
+                        var key = t.toLowerCase();
+                        if (!seenBullets[key]) {
+                            seenBullets[key] = true;
+                            bullets.push(t);
+                        }
+                        if (bullets.length >= 40) return;
+                    }
+                }
+
+                for (var c = 0; c < containers.length; c++) {
+                    collectBullets(containers[c]);
+                    if (bullets.length >= 25) break;
+                }
+                if (bullets.length === 0) {
+                    collectBullets(body);
+                }
+
+                // Extract non-echo response lines from best container
+                var bestText = '';
+                for (var j = 0; j < containers.length; j++) {
+                    var el = containers[j];
+                    var txt = (el.innerText || '').trim();
+                    if (txt.length === 0) continue;
+                    var lines = txt.split('\n');
+                    var kept = [];
+                    for (var n = 0; n < lines.length; n++) {
+                        var ln = lines[n].trim();
+                        if (ln.length < 3 || isEcho(ln)) continue;
+                        kept.push(ln);
+                    }
+                    var joined = kept.join('\n').trim();
+                    if (joined.length > bestText.length) {
+                        bestText = joined;
+                    }
+                }
+
+                if (bestText.length < 40) {
+                    var bodyLines = rawBody.split('\n');
+                    var fallback = [];
+                    for (var b = 0; b < bodyLines.length; b++) {
+                        var bl = bodyLines[b].trim();
+                        if (bl.length < 3 || isEcho(bl)) continue;
+                        fallback.push(bl);
+                    }
+                    bestText = fallback.join('\n').trim();
+                }
+
+                var trimmed = bestText.slice(0, 12000);
+                var hasUsefulBullets = bullets.length >= 1;
+                var hasUsefulText = trimmed.length >= 45 && !isEcho(trimmed);
+                var status = (hasUsefulBullets || hasUsefulText) ? 'ready' : 'loading';
+                return JSON.stringify({
+                    status: status,
+                    text: trimmed,
+                    bullets: bullets,
+                    streaming: isStreaming
+                });
             } catch (e) {
-                return JSON.stringify({ status: 'loading', text: '' });
+                return JSON.stringify({ status: 'loading', text: '', bullets: [], streaming: true });
             }
         })();
     """.trimIndent()
 
     /**
-     * Decodes the raw JSON string returned by `WebView.evaluateJavascript(...)`.
-     * Handles Chrome's double-quoted JSON string wrapping safely.
+     * Decodes Chrome's JSON-encoded `evaluateJavascript(...)` result safely into [AiModeExtractionPayload].
      */
-    fun parseJsPayload(evalResult: String?): Pair<String, String> {
-        if (evalResult.isNullOrBlank() || evalResult == "null") return "loading" to ""
+    fun parseJsPayloadDetailed(evalResult: String?): AiModeExtractionPayload {
+        if (evalResult.isNullOrBlank() || evalResult == "null") {
+            return AiModeExtractionPayload(status = "loading", text = "", bullets = emptyList(), isStreaming = true)
+        }
         return try {
             val unwrapped = if (evalResult.startsWith("\"") && evalResult.endsWith("\"")) {
                 JSONArray("[$evalResult]").getString(0)
@@ -229,202 +292,47 @@ object DisplayComboEngine {
             val obj = JSONObject(unwrapped)
             val status = obj.optString("status", "loading")
             val text = obj.optString("text", "")
-            status to text
+            val streaming = obj.optBoolean("streaming", false)
+            val bulletsArr = obj.optJSONArray("bullets")
+            val bullets = mutableListOf<String>()
+            if (bulletsArr != null) {
+                for (i in 0 until bulletsArr.length()) {
+                    val item = bulletsArr.optString(i).trim()
+                    if (item.isNotEmpty()) bullets.add(item)
+                }
+            }
+            AiModeExtractionPayload(status = status, text = text, bullets = bullets, isStreaming = streaming)
         } catch (_: Exception) {
-            "loading" to ""
+            AiModeExtractionPayload(status = "loading", text = "", bullets = emptyList(), isStreaming = true)
         }
     }
 
     /**
-     * Extracts structured panel specs, cross-compatible phone models, confidence tags,
-     * and concise technician notes from the scraped Google AI Mode plain text.
+     * Convenience wrapper kept for callers needing `(status, text)`.
+     */
+    fun parseJsPayload(evalResult: String?): Pair<String, String> {
+        val payload = parseJsPayloadDetailed(evalResult)
+        return payload.status to payload.text
+    }
+
+    /**
+     * Delegates extraction to [DisplayComboParser].
      */
     fun extractComboResultFromText(
         rawText: String,
         queryModel: String,
         partType: ComboPartType,
         sourceUrl: String,
+        bullets: List<String> = emptyList(),
         timestampMs: Long = System.currentTimeMillis()
-    ): DisplayComboResult {
-        val modelKey = normalizeModelKey(queryModel)
-        val displayModel = modelKey.ifBlank { queryModel.trim().uppercase(Locale.US) }
-
-        val cleanedLines = rawText
-            .replace("\r\n", "\n")
-            .replace('\r', '\n')
-            .lineSequence()
-            .map { it.trim().replace(MULTI_SPACE, " ") }
-            .filter { line ->
-                line.length in 3..320 && !isUiNoiseLine(line)
-            }
-            .toList()
-
-        // 1. Detect panel summary (size + panel type + refresh rate)
-        val joined = cleanedLines.joinToString(" ")
-        val panelMatch = PANEL_REGEX.find(joined)?.value?.uppercase(Locale.US)
-            ?.replace("SUPER AMOLED", "Super AMOLED")
-            ?.replace("DYNAMIC AMOLED", "Dynamic AMOLED")
-            ?.replace("FLUID AMOLED", "Fluid AMOLED")
-            ?.replace("LTPO AMOLED", "LTPO AMOLED")
-            ?.replace("IPS LCD", "IPS LCD")
-            ?.replace("TFT LCD", "TFT LCD")
-            ?.replace("LTPS LCD", "LTPS LCD")
-            ?: ""
-        val sizeMatch = SIZE_REGEX.find(joined)?.groupValues?.getOrNull(1)?.let { "${it}\"" } ?: ""
-        val hzMatch = HZ_REGEX.find(joined)?.groupValues?.getOrNull(1)?.let { "${it}Hz" } ?: ""
-        val panelSummary = listOf(sizeMatch, panelMatch, hzMatch).filter { it.isNotBlank() }.joinToString(" • ")
-
-        // 2. Parse cross-compatible models
-        val seenKeys = mutableSetOf<String>()
-        val targetCompact = modelKey.replace(" ", "")
-        val compatible = mutableListOf<CompatibleComboModel>()
-        val noteLines = mutableListOf<String>()
-
-        for (line in cleanedLines) {
-            val lower = line.lowercase(Locale.US)
-            if (isNoteLine(lower) && noteLines.size < 4 && line.length in 24..220) {
-                noteLines.add(cleanBulletPrefix(line))
-            }
-
-            // Pull bullet/list items or lines mentioning a phone brand
-            val stripped = cleanBulletPrefix(line)
-            val isBullet = line.startsWith("•") || line.startsWith("-") || line.startsWith("*") ||
-                Regex("""^\d{1,2}[.)]\s+""").containsMatchIn(line)
-
-            val candidateChunks = mutableListOf<String>()
-            if (stripped.contains(" / ") && PHONE_BRAND_REGEX.containsMatchIn(stripped)) {
-                candidateChunks.addAll(stripped.split(" / "))
-            } else if (stripped.contains(",") && isBullet && PHONE_BRAND_REGEX.containsMatchIn(stripped)) {
-                candidateChunks.addAll(stripped.split(","))
-            } else if (isBullet || (stripped.length <= 72 && PHONE_BRAND_REGEX.containsMatchIn(stripped))) {
-                candidateChunks.add(stripped)
-            } else {
-                // Inline extraction of branded model names inside prose
-                val inlineRegex = Regex(
-                    """\b((?:OPPO|VIVO|REALME|REDMI|XIAOMI|POCO|SAMSUNG\s+GALAXY|GALAXY|ONEPLUS|IQOO|MOTOROLA|MOTO|INFINIX|TECNO|ITEL|HONOR|NOKIA|NOTHING|CMF|LAVA|GOOGLE\s+PIXEL|PIXEL)\s+[A-Z0-9][A-Za-z0-9+ ]{0,24}?)(?=\s*(?:[,.;:()/\n]|and\b|or\b|is\b|are\b|has\b|with\b|also\b|share|same|combo|folder|display|lcd|oled|screen|touch|battery|charging|$))""",
-                    RegexOption.IGNORE_CASE
-                )
-                inlineRegex.findAll(stripped).forEach { m ->
-                    candidateChunks.add(m.groupValues[1])
-                }
-            }
-
-            for (rawChunk in candidateChunks) {
-                val cand = normalizeCandidateModel(rawChunk) ?: continue
-                val candKey = normalizeModelKey(cand)
-                val candCompact = candKey.replace(" ", "")
-                if (candCompact.length < 4 || candCompact == targetCompact) continue
-                if (!seenKeys.add(candKey)) continue
-
-                val confidence = inferConfidence(line)
-                val shortNote = extractShortNote(line, cand)
-                compatible.add(CompatibleComboModel(cand, confidence, shortNote))
-                if (compatible.size >= 24) break
-            }
-            if (compatible.size >= 24) break
-        }
-
-        // Build clean excerpt (skip very short nav lines)
-        val excerpt = cleanedLines
-            .filter { it.length >= 20 }
-            .take(18)
-            .joinToString("\n")
-            .take(2400)
-
-        return DisplayComboResult(
-            modelKey = modelKey,
-            displayModel = displayModel,
-            partType = partType,
-            panelSummary = panelSummary,
-            compatibleModels = compatible,
-            notes = noteLines.distinct().joinToString("\n"),
-            rawExcerpt = excerpt,
-            sourceUrl = sourceUrl,
-            updatedAtMs = timestampMs,
-            fromCache = false
-        )
-    }
-
-    private fun isUiNoiseLine(line: String): Boolean {
-        val lower = line.lowercase(Locale.US)
-        if (lower.startsWith("http://") || lower.startsWith("https://")) return true
-        if (lower.length <= 2) return true
-        return UI_NOISE_PATTERNS.any { lower == it || (lower.length < 42 && lower.contains(it)) }
-    }
-
-    private fun isNoteLine(lower: String): Boolean {
-        return lower.contains("connector") ||
-            lower.contains("flex") ||
-            lower.contains("frame") ||
-            lower.contains("fingerprint") ||
-            lower.contains("bezel") ||
-            lower.contains("resolution") ||
-            lower.contains("ic ") ||
-            lower.contains("brightness") ||
-            lower.contains("not compatible") ||
-            lower.contains("difference") ||
-            lower.contains("verify")
-    }
-
-    private fun cleanBulletPrefix(line: String): String {
-        return line
-            .replace(Regex("""^[•\-*▪▸→]\s*"""), "")
-            .replace(Regex("""^\d{1,2}[.)]\s+"""), "")
-            .trim()
-    }
-
-    private fun normalizeCandidateModel(chunk: String): String? {
-        var s = chunk.trim()
-            .substringBefore(':')
-            .substringBefore('–')
-            .substringBefore(" - ")
-            .substringBefore('(')
-            .trim()
-            .replace(Regex("""\s+(?:4G|5G)\s+combo$""", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("""\b(?:combo|folder|display|lcd|oled|screen|touch|battery|charging|board|models?|compatible|universal|original|same|exact|fits?)\b""", RegexOption.IGNORE_CASE), "")
-            .replace(MULTI_SPACE, " ")
-            .trim(' ', ',', '.', ';', '-', '/', '*')
-
-        if (s.length !in 4..34) return null
-        if (!PHONE_BRAND_REGEX.containsMatchIn(s)) return null
-        if (s.count { it.isDigit() } == 0 && !s.contains("Lite", ignoreCase = true) && !s.contains("Pro", ignoreCase = true) && !s.contains("Note", ignoreCase = true)) {
-            return null
-        }
-        val words = s.split(' ')
-        if (words.size > 5) return null
-        return s.split(' ').joinToString(" ") { w ->
-            when {
-                w.uppercase(Locale.US) in setOf("OPPO", "VIVO", "IQOO", "CMF", "ZTE", "LG", "SE", "FE", "GT", "4G", "5G", "HD", "FHD") -> w.uppercase(Locale.US)
-                w.any { it.isDigit() } && w.length <= 5 -> w.uppercase(Locale.US)
-                else -> w.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.US) else it.toString() }
-            }
-        }
-    }
-
-    private fun inferConfidence(contextLine: String): ComboConfidence {
-        val lower = contextLine.lowercase(Locale.US)
-        return when {
-            lower.contains("exact") || lower.contains("direct") || lower.contains("100%") || lower.contains("same combo") || lower.contains("same lcd") || lower.contains("universal") ->
-                ComboConfidence.DIRECT_FIT
-            lower.contains("frame") || lower.contains("bezel") || lower.contains("housing") ->
-                ComboConfidence.SAME_FRAME
-            else -> ComboConfidence.VERIFY_FLEX
-        }
-    }
-
-    private fun extractShortNote(line: String, modelName: String): String {
-        val after = when {
-            line.contains('(') && line.contains(')') -> line.substringAfter('(').substringBefore(')').trim()
-            line.contains(':') -> line.substringAfter(':').trim()
-            line.contains(" - ") -> line.substringAfter(" - ").trim()
-            line.contains('–') -> line.substringAfter('–').trim()
-            else -> ""
-        }
-        if (after.length in 3..80 && !after.equals(modelName, ignoreCase = true)) {
-            return after
-        }
-        return ""
-    }
+    ): DisplayComboResult = DisplayComboParser.extractComboResult(
+        rawText = rawText,
+        queryModel = queryModel,
+        partType = partType,
+        sourceUrl = sourceUrl,
+        bullets = bullets,
+        timestampMs = timestampMs
+    )
 
     fun formatRelativeTime(timestampMs: Long, nowMs: Long = System.currentTimeMillis()): String {
         val diffSec = ((nowMs - timestampMs).coerceAtLeast(0L)) / 1000L
