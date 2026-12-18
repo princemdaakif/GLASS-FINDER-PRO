@@ -7,7 +7,8 @@ import java.net.URLEncoder
 import java.util.Locale
 
 /**
- * Supported spare-part compatibility lookup modes inside **AI Display Combo**.
+ * Legacy-compatible part enum retained for existing Room/test callers.
+ * New Spare Parts Compatibility Finder UI operates directly on [SparePartType].
  */
 enum class ComboPartType(
     val id: String,
@@ -35,9 +36,29 @@ enum class ComboPartType(
         shortLabel = "Charging Board"
     );
 
+    fun toSparePartType(): SparePartType = when (this) {
+        DISPLAY_COMBO, TOUCH_GLASS -> SparePartType.DISPLAY
+        BATTERY -> SparePartType.BATTERY
+        CHARGING_BOARD -> SparePartType.CC_BOARD
+    }
+
     companion object {
-        fun fromId(raw: String?): ComboPartType =
-            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: DISPLAY_COMBO
+        fun fromId(raw: String?): ComboPartType {
+            val clean = raw?.trim()?.uppercase(Locale.US).orEmpty()
+            entries.firstOrNull { it.id == clean }?.let { return it }
+            return when (clean) {
+                "DISPLAY" -> DISPLAY_COMBO
+                "CC_BOARD" -> CHARGING_BOARD
+                else -> DISPLAY_COMBO
+            }
+        }
+
+        fun fromSparePart(part: SparePartType): ComboPartType = when (part) {
+            SparePartType.DISPLAY -> DISPLAY_COMBO
+            SparePartType.BATTERY -> BATTERY
+            SparePartType.CC_BOARD -> CHARGING_BOARD
+            else -> DISPLAY_COMBO
+        }
     }
 }
 
@@ -65,7 +86,8 @@ data class DisplayComboResult(
     val rawExcerpt: String = "",
     val sourceUrl: String = "",
     val updatedAtMs: Long = System.currentTimeMillis(),
-    val fromCache: Boolean = false
+    val fromCache: Boolean = false,
+    val sparePart: SparePartType = partType.toSparePartType()
 )
 
 /**
@@ -80,9 +102,9 @@ data class AiModeExtractionPayload(
 )
 
 /**
- * Builds the exact Google Search AI Mode (`udm=50`) URL, runs a hardened read-only
- * DOM extraction script (zero `@JavascriptInterface` bridges, strips echoed prompt text),
- * and handles Room entity serialization.
+ * Builds the dynamic part-aware Google Search AI Mode (`udm=50`) URL, runs a hardened
+ * read-only DOM extraction script (zero `@JavascriptInterface` bridges, strips echoed prompt text),
+ * and handles Room entity serialization using `"${partType.name}::${normalizedQuery}"` cache keys.
  */
 object DisplayComboEngine {
 
@@ -95,31 +117,35 @@ object DisplayComboEngine {
     }
 
     /**
-     * Exact clean prompt sent to Google Search AI Mode (`udm=50`).
-     * Zero extra panel/size/connector prose for Display Combo.
+     * Exact cache key format for Spare Parts Compatibility Finder:
+     * `"${partType.name}::${normalizedQuery}"`
      */
-    fun buildPrompt(rawModel: String, partType: ComboPartType = ComboPartType.DISPLAY_COMBO): String {
-        val model = rawModel.trim().replace(MULTI_SPACE, " ").uppercase(Locale.US)
-        return when (partType) {
-            ComboPartType.DISPLAY_COMBO ->
-                "Act as a mobile spare-parts compatibility expert for Indian repair technicians. When I send a phone model name, list ONLY the cross-compatible matching models for its aftermarket LCD/OLED display combo (including shared models across Vivo, iQOO, Oppo, Realme, OnePlus, Redmi, Poco, etc.). Output ONLY a clean bulleted list of the matching phone models with zero introductory text, zero explanations, and zero extra messages.\nModel: $model"
-            ComboPartType.TOUCH_GLASS ->
-                "Act as a mobile spare-parts compatibility expert for Indian repair technicians. When I send a phone model name, list ONLY the cross-compatible matching models for its touch glass / digitizer folder (including shared models across Vivo, iQOO, Oppo, Realme, OnePlus, Redmi, Poco, etc.). Output ONLY a clean bulleted list of the matching phone models with zero introductory text, zero explanations, and zero extra messages.\nModel: $model"
-            ComboPartType.BATTERY ->
-                "Act as a mobile spare-parts compatibility expert for Indian repair technicians. When I send a phone model name, list ONLY the exact battery model code and cross-compatible matching phone models. Output ONLY a clean bulleted list with zero introductory text, zero explanations, and zero extra messages.\nModel: $model"
-            ComboPartType.CHARGING_BOARD ->
-                "Act as a mobile spare-parts compatibility expert for Indian repair technicians. When I send a phone model name, list ONLY the cross-compatible matching phone models for its charging sub-board / CC flex. Output ONLY a clean bulleted list of the matching phone models with zero introductory text, zero explanations, and zero extra messages.\nModel: $model"
-        }
+    fun buildPartCacheKey(rawModel: String, partType: SparePartType): String {
+        return "${partType.name}::${normalizeModelKey(rawModel)}"
     }
 
     /**
-     * Safely URL-encodes the exact prompt into Google Search AI Mode (`udm=50`).
+     * Exact dynamic part-aware prompt sent to Google Search AI Mode (`udm=50`).
      */
-    fun buildAiModeUrl(rawModel: String, partType: ComboPartType = ComboPartType.DISPLAY_COMBO): String {
-        val fullPrompt = buildPrompt(rawModel, partType)
+    fun buildPartPrompt(rawModel: String, partType: SparePartType): String {
+        val model = rawModel.trim().replace(MULTI_SPACE, " ").uppercase(Locale.US)
+        return "Act as a mobile spare-parts compatibility expert for Indian repair technicians. When I send a phone model name, list ONLY the cross-compatible matching models for its ${partType.promptPhrase} (including shared models across Vivo, iQOO, Oppo, Realme, OnePlus, Redmi, Poco, Infinix, Tecno, itel, Samsung, Motorola, etc.). Output ONLY a clean bulleted list of the matching phone models with zero introductory text, zero explanations, and zero extra messages.\nModel: $model"
+    }
+
+    fun buildPrompt(rawModel: String, partType: ComboPartType = ComboPartType.DISPLAY_COMBO): String =
+        buildPartPrompt(rawModel, partType.toSparePartType())
+
+    /**
+     * Safely URL-encodes the dynamic prompt into Google Search AI Mode (`udm=50`).
+     */
+    fun buildPartAiModeUrl(rawModel: String, partType: SparePartType): String {
+        val fullPrompt = buildPartPrompt(rawModel, partType)
         val encoded = URLEncoder.encode(fullPrompt, "UTF-8")
         return "https://www.google.com/search?q=$encoded&udm=50&hl=en&gl=in"
     }
+
+    fun buildAiModeUrl(rawModel: String, partType: ComboPartType = ComboPartType.DISPLAY_COMBO): String =
+        buildPartAiModeUrl(rawModel, partType.toSparePartType())
 
     /**
      * Keeps automated WebView navigation strictly on HTTPS Google hosts.
@@ -174,7 +200,16 @@ object DisplayComboEngine {
                     'output only a clean bulleted list',
                     'zero introductory text',
                     'zero explanations',
-                    'zero extra messages'
+                    'zero extra messages',
+                    'infinix, tecno, itel',
+                    'same capacity, dimensions',
+                    'charging connector sub-board',
+                    'middle frame / housing',
+                    'ringer module / loudspeaker',
+                    'ear speaker / earpiece',
+                    'back panel / rear battery',
+                    'rear camera lens glass',
+                    'power on-off & volume'
                 ];
                 function isEcho(s) {
                     var l = (s || '').toLowerCase();
@@ -184,7 +219,6 @@ object DisplayComboEngine {
                     return false;
                 }
 
-                // Detect Google AI Mode active streaming / thinking state
                 var isStreaming = false;
                 if (document.querySelector('[aria-busy="true"], [role="progressbar"]')) {
                     isStreaming = true;
@@ -197,7 +231,6 @@ object DisplayComboEngine {
                     }
                 }
 
-                // Select primary AI Mode response containers (never raw search bar / header)
                 var containers = document.querySelectorAll(
                     '[data-container-id="main-col"], [data-attrid="SGE"], [data-scope-id="turn"], [data-subtree="aimc"], [data-subtree="mfc"], main, #rso, #search'
                 );
@@ -230,7 +263,6 @@ object DisplayComboEngine {
                     collectBullets(body);
                 }
 
-                // Extract non-echo response lines from best container
                 var bestText = '';
                 for (var j = 0; j < containers.length; j++) {
                     var el = containers[j];
@@ -276,9 +308,6 @@ object DisplayComboEngine {
         })();
     """.trimIndent()
 
-    /**
-     * Decodes Chrome's JSON-encoded `evaluateJavascript(...)` result safely into [AiModeExtractionPayload].
-     */
     fun parseJsPayloadDetailed(evalResult: String?): AiModeExtractionPayload {
         if (evalResult.isNullOrBlank() || evalResult == "null") {
             return AiModeExtractionPayload(status = "loading", text = "", bullets = emptyList(), isStreaming = true)
@@ -307,17 +336,11 @@ object DisplayComboEngine {
         }
     }
 
-    /**
-     * Convenience wrapper kept for callers needing `(status, text)`.
-     */
     fun parseJsPayload(evalResult: String?): Pair<String, String> {
         val payload = parseJsPayloadDetailed(evalResult)
         return payload.status to payload.text
     }
 
-    /**
-     * Delegates extraction to [DisplayComboParser].
-     */
     fun extractComboResultFromText(
         rawText: String,
         queryModel: String,
@@ -370,6 +393,35 @@ object DisplayComboEngine {
         )
     }
 
+    /**
+     * Serializes a [DisplayComboResult] using the exact Spare Parts Finder cache key:
+     * `"${result.sparePart.name}::${normalizedQuery}"`.
+     */
+    fun resultToPartEntity(result: DisplayComboResult): DisplayComboEntity {
+        val arr = JSONArray()
+        result.compatibleModels.forEach { item ->
+            arr.put(
+                JSONObject().apply {
+                    put("name", item.name)
+                    put("confidence", item.confidence.name)
+                    put("note", item.note)
+                }
+            )
+        }
+        return DisplayComboEntity(
+            cacheKey = buildPartCacheKey(result.modelKey, result.sparePart),
+            modelKey = result.modelKey,
+            displayModel = result.displayModel,
+            partType = result.sparePart.name,
+            panelSummary = result.panelSummary,
+            compatibleModelsJson = arr.toString(),
+            notes = result.notes,
+            rawExcerpt = result.rawExcerpt,
+            sourceUrl = result.sourceUrl,
+            updatedAtMs = result.updatedAtMs
+        )
+    }
+
     fun entityToResult(entity: DisplayComboEntity, fromCache: Boolean): DisplayComboResult {
         val models = mutableListOf<CompatibleComboModel>()
         try {
@@ -384,6 +436,7 @@ object DisplayComboEngine {
             }
         } catch (_: Exception) {
         }
+        val sparePart = SparePartType.fromStoredKey(entity.partType)
         return DisplayComboResult(
             modelKey = entity.modelKey,
             displayModel = entity.displayModel,
@@ -394,7 +447,8 @@ object DisplayComboEngine {
             rawExcerpt = entity.rawExcerpt,
             sourceUrl = entity.sourceUrl,
             updatedAtMs = entity.updatedAtMs,
-            fromCache = fromCache
+            fromCache = fromCache,
+            sparePart = sparePart
         )
     }
 }

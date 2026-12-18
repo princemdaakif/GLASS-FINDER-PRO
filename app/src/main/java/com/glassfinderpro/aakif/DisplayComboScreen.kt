@@ -11,7 +11,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -47,7 +47,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
@@ -57,14 +56,10 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.PhonelinkSetup
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Smartphone
-import androidx.compose.material.icons.filled.TouchApp
-import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
@@ -87,6 +82,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -98,6 +94,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -109,29 +106,37 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.SubcomposeAsyncImage
+import coil.request.CachePolicy
+import coil.request.ImageRequest
 import com.glassfinderpro.aakif.ui.NeoDivider
 import com.glassfinderpro.aakif.ui.theme.NeoTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.util.Locale
 
 private const val MOBILE_CHROME_UA =
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
-private val QUICK_COMBO_EXAMPLES = listOf(
+private val QUICK_MODELS = listOf(
     "OPPO A3X",
-    "VIVO T5",
+    "VIVO T3X",
     "REDMI NOTE 13",
     "REALME C55",
     "SAMSUNG A14 5G"
 )
 
-private fun comboTextStyle(
+private fun partsTextStyle(
     sizeSp: Float,
     weight: FontWeight = FontWeight.Normal,
     color: Color = Color.Unspecified,
@@ -146,14 +151,14 @@ private fun comboTextStyle(
 )
 
 /**
- * **AI Display Combo** — automated in-app Google AI Mode (`udm=50`) lookup tool for
- * Glass Finder by AAKIF.
+ * **Parts & Display Combo** — complete Spare Parts Compatibility Finder for Glass Finder by AAKIF.
  *
- * - Step 1: Instant `0ms` Room offline cache check (`display_combo_cache`).
- * - Step 2: Automated, hardened in-app `WebView` lookup (zero external Chrome, zero API keys,
- *   zero `@JavascriptInterface` bridges, strict HTTPS Google host allowlist).
- * - Step 3: Live polling + DOM text extraction into clean cross-compatible model rows, panel specs,
- *   technician notes, copy/share actions, and expandable raw AI Mode excerpt.
+ * - Visual horizontal selector for 10 spare-part types (`Display`, `Battery`, `CC Board`,
+ *   `Middle Frame`, `SIM Tray`, `Ringer`, `Speaker`, `Back Panel`, `Cam Glass`, `Flex`).
+ * - Dynamic part-aware Google Search AI Mode (`udm=50`) lookup inside a hardened in-app `WebView`.
+ * - Real phone photos & specs for BOTH the Master Model Card and EVERY matching compatible device
+ *   card fetched strictly from the app's existing `GsmArenaRepository` + Room `DeviceSpecDao` +
+ *   `LruCache` + Coil headers (zero new photo APIs, zero API keys, zero fake data).
  */
 @Composable
 fun DisplayComboScreen(
@@ -170,16 +175,23 @@ fun DisplayComboScreen(
     val repository = remember {
         DisplayComboRepository(AppDatabase.getDatabase(context).displayComboDao())
     }
+    val gsmRepo = remember { GsmArenaRepository.getInstance(context) }
     val recentEntities by repository.observeRecent(20).collectAsStateWithLifecycle(initialValue = emptyList())
 
     var queryText by remember { mutableStateOf("") }
-    var selectedPart by remember { mutableStateOf(ComboPartType.DISPLAY_COMBO) }
+    var selectedPart by remember { mutableStateOf(SparePartType.DISPLAY) }
     var activeResult by remember { mutableStateOf<DisplayComboResult?>(null) }
     var activeLookupUrl by remember { mutableStateOf<String?>(null) }
     var activeLookupModel by remember { mutableStateOf("") }
-    var activeLookupPart by remember { mutableStateOf(ComboPartType.DISPLAY_COMBO) }
+    var activeLookupPart by remember { mutableStateOf(SparePartType.DISPLAY) }
 
+    // Real device specs & photos fetched via existing GsmArenaRepository (keyed by normalized model)
+    val deviceSpecs = remember { mutableStateMapOf<String, DeviceSpecEntity?>() }
+    val fetchingSpecs = remember { mutableStateMapOf<String, Boolean>() }
+
+    // Real-time progress state
     var isSearching by remember { mutableStateOf(false) }
+    var progressStep by remember { mutableIntStateOf(0) } // 1=AI Mode, 2=Reading, 3=Extracting, 4=Photos
     var statusText by remember { mutableStateOf("Opening AI Mode...") }
     var needsUserAction by remember { mutableStateOf(false) }
     var userActionBanner by remember { mutableStateOf("") }
@@ -193,17 +205,37 @@ fun DisplayComboScreen(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var webSessionId by remember { mutableIntStateOf(0) }
 
-    BackHandler(enabled = true) {
-        if (showLiveWebView) {
-            showLiveWebView = false
-        } else {
-            onBackClick()
+    // Bound parallel photo/spec fetches to avoid overwhelming network/CPU
+    LaunchedEffect(activeResult?.modelKey, activeResult?.compatibleModels) {
+        val res = activeResult ?: return@LaunchedEffect
+        val targets = buildList {
+            add(res.displayModel)
+            res.compatibleModels.forEach { add(it.name) }
+        }.distinctBy { DisplayComboEngine.normalizeModelKey(it) }
+
+        val semaphore = Semaphore(4)
+        targets.forEach { modelName ->
+            val key = DisplayComboEngine.normalizeModelKey(modelName)
+            if (key.length < 2 || deviceSpecs.containsKey(key) || fetchingSpecs[key] == true) return@forEach
+            fetchingSpecs[key] = true
+            launch(Dispatchers.IO) {
+                semaphore.withPermit {
+                    val spec = runCatching { gsmRepo.getOrFetchDeviceSpec(modelName) }.getOrNull()
+                    deviceSpecs[key] = spec
+                    fetchingSpecs.remove(key)
+                }
+            }
         }
+    }
+
+    BackHandler(enabled = true) {
+        if (showLiveWebView) showLiveWebView = false else onBackClick()
     }
 
     fun stopActiveLookup(message: String? = null) {
         webSessionId++
         isSearching = false
+        progressStep = 0
         needsUserAction = false
         userActionBanner = ""
         webProgress = 0
@@ -217,14 +249,14 @@ fun DisplayComboScreen(
     fun finalizeExtractedPayload(
         payload: AiModeExtractionPayload,
         targetModel: String,
-        targetPart: ComboPartType,
+        targetPart: SparePartType,
         url: String,
         allowPartialSave: Boolean = false
     ): Boolean {
-        val parsed = DisplayComboParser.extractComboResult(
+        val parsed = DisplayComboParser.extractComboResultForPart(
             rawText = payload.text,
             queryModel = targetModel,
-            partType = targetPart,
+            sparePart = targetPart,
             sourceUrl = url,
             bullets = payload.bullets
         )
@@ -235,6 +267,7 @@ fun DisplayComboScreen(
             return false
         }
 
+        progressStep = 4
         activeResult = parsed
         isSearching = false
         needsUserAction = false
@@ -245,20 +278,20 @@ fun DisplayComboScreen(
 
         if (hasRealModels) {
             scope.launch {
-                repository.saveResult(parsed)
+                repository.savePartResult(parsed)
             }
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            showSnackbar("Found ${parsed.compatibleModels.size} compatible models")
+            showSnackbar("Found ${parsed.compatibleModels.size} matching ${targetPart.label.lowercase(Locale.US)} models")
         } else {
             showSnackbar("No distinct models parsed — open excerpt or Live Page to verify.")
         }
         return true
     }
 
-    fun triggerLiveLookup(rawModel: String, partType: ComboPartType) {
+    fun triggerLiveLookup(rawModel: String, partType: SparePartType) {
         val normalized = DisplayComboEngine.normalizeModelKey(rawModel)
         if (normalized.length < 2) return
-        val url = DisplayComboEngine.buildAiModeUrl(normalized, partType)
+        val url = DisplayComboEngine.buildPartAiModeUrl(normalized, partType)
         activeLookupModel = normalized
         activeLookupPart = partType
         activeLookupUrl = url
@@ -266,7 +299,8 @@ fun DisplayComboScreen(
         needsUserAction = false
         userActionBanner = ""
         isSearching = true
-        statusText = "Opening AI Mode for $normalized..."
+        progressStep = 1
+        statusText = "Opening AI Mode for ${partType.label}..."
         lookupStartedAtMs = System.currentTimeMillis()
         lookupElapsedSec = 0
         webProgress = 12
@@ -274,30 +308,33 @@ fun DisplayComboScreen(
         webViewRef?.loadUrl(url)
     }
 
-    fun submitSearch(rawModel: String, forceLive: Boolean = false) {
-        val clean = rawModel.trim()
-        val normalized = DisplayComboEngine.normalizeModelKey(clean)
+    fun submitSearch(rawModel: String, partOverride: SparePartType = selectedPart, forceLive: Boolean = false) {
+        val normalized = DisplayComboEngine.normalizeModelKey(rawModel)
         if (normalized.length < 2) {
-            showSnackbar("Enter a phone model (e.g. OPPO A3X).")
+            showSnackbar("Enter a phone model (e.g. ${partOverride.exampleHint}).")
             return
         }
         queryText = normalized
+        selectedPart = partOverride
         keyboard?.hide()
         errorBanner = null
+
         scope.launch {
             if (!forceLive) {
-                val cached = repository.getCached(normalized, selectedPart)
+                val cached = repository.getCachedForPart(normalized, partOverride)
                 if (cached != null) {
                     stopActiveLookup()
                     activeResult = cached
-                    activeLookupUrl = cached.sourceUrl.ifBlank { DisplayComboEngine.buildAiModeUrl(normalized, selectedPart) }
+                    activeLookupUrl = cached.sourceUrl.ifBlank {
+                        DisplayComboEngine.buildPartAiModeUrl(normalized, partOverride)
+                    }
                     showRawExcerpt = false
                     showLiveWebView = false
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     return@launch
                 }
             }
-            triggerLiveLookup(normalized, selectedPart)
+            triggerLiveLookup(normalized, partOverride)
         }
     }
 
@@ -305,6 +342,7 @@ fun DisplayComboScreen(
         val wv = webViewRef ?: return
         val model = activeLookupModel.ifBlank { DisplayComboEngine.normalizeModelKey(queryText) }
         if (model.isBlank()) return
+        progressStep = 3
         statusText = "Extracting from page..."
         wv.evaluateJavascript(DisplayComboEngine.buildExtractionJs()) { evalResult ->
             val payload = DisplayComboEngine.parseJsPayloadDetailed(evalResult)
@@ -324,8 +362,7 @@ fun DisplayComboScreen(
         }
     }
 
-    // Automated DOM readiness poller for the active in-app WebView session
-    // Waits until AI Mode finishes streaming real non-echo reply bullets/models.
+    // Automated DOM polling loop waiting for real non-echo bullets/models
     LaunchedEffect(webSessionId, isSearching, activeLookupUrl) {
         if (!isSearching || activeLookupUrl.isNullOrBlank()) return@LaunchedEffect
         val mySession = webSessionId
@@ -359,6 +396,7 @@ fun DisplayComboScreen(
                         showLiveWebView = true
                         userActionBanner = "Complete Google verification below, then tap Extract Now."
                         statusText = "Waiting for verification..."
+                        progressStep = 2
                         stableHits = 0
                     }
                     "consent" -> {
@@ -366,22 +404,25 @@ fun DisplayComboScreen(
                         showLiveWebView = true
                         userActionBanner = "Accept or continue below, then tap Extract Now."
                         statusText = "Waiting for consent..."
+                        progressStep = 2
                         stableHits = 0
                     }
                     "ready" -> {
                         val isReal = DisplayComboParser.isMeaningfulAnswer(payload.text, payload.bullets)
                         if (!isReal || payload.isStreaming) {
+                            progressStep = 2
                             statusText = if (payload.isStreaming) "AI Mode is generating list..." else "Waiting for real AI reply..."
                             stableHits = 0
                         } else {
                             needsUserAction = false
                             userActionBanner = ""
-                            statusText = "Reading compatible combos..."
+                            progressStep = 3
+                            statusText = "Extracting matching ${activeLookupPart.label} models..."
                             val sig = "${payload.bullets.size}|${payload.text.length}|${payload.bullets.firstOrNull().orEmpty()}"
-                            val previewParsed = DisplayComboParser.extractComboResult(
+                            val previewParsed = DisplayComboParser.extractComboResultForPart(
                                 rawText = payload.text,
                                 queryModel = activeLookupModel,
-                                partType = activeLookupPart,
+                                sparePart = activeLookupPart,
                                 sourceUrl = wv.url ?: activeLookupUrl.orEmpty(),
                                 bullets = payload.bullets
                             )
@@ -393,7 +434,6 @@ fun DisplayComboScreen(
                             }
                             lastSignature = sig
                             if (stableHits >= 2) {
-                                statusText = "Extracting models..."
                                 finalizeExtractedPayload(
                                     payload = payload,
                                     targetModel = activeLookupModel,
@@ -406,6 +446,7 @@ fun DisplayComboScreen(
                         }
                     }
                     else -> {
+                        progressStep = if (tick < 5) 1 else 2
                         statusText = when {
                             tick < 5 -> "Loading Google AI Mode..."
                             tick < 12 -> "Waiting for AI response..."
@@ -427,13 +468,12 @@ fun DisplayComboScreen(
                     url = webViewRef?.url ?: activeLookupUrl.orEmpty(),
                     allowPartialSave = true
                 )
-            } else {
-                false
-            }
+            } else false
             if (!committed) {
                 isSearching = false
+                progressStep = 0
                 if (!needsUserAction) {
-                    errorBanner = "No matching models were extracted from AI Mode yet. Tap Open Live Page to view or complete the reply, then tap Extract Now."
+                    errorBanner = "No matching models were extracted from AI Mode yet. Tap Open Live Page to inspect, then tap Extract Now."
                 }
             }
         }
@@ -455,6 +495,8 @@ fun DisplayComboScreen(
         }
     }
 
+    val masterSpec = activeResult?.let { deviceSpecs[DisplayComboEngine.normalizeModelKey(it.displayModel)] }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -464,7 +506,7 @@ fun DisplayComboScreen(
             .imePadding()
             .testTag("display_combo_screen")
     ) {
-        // Top Header Bar
+        // Top Header Bar with Eye Icon live browser toggle
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -473,29 +515,20 @@ fun DisplayComboScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(
-                onClick = {
-                    if (showLiveWebView) showLiveWebView = false else onBackClick()
-                },
+                onClick = { if (showLiveWebView) showLiveWebView = false else onBackClick() },
                 modifier = Modifier.testTag("display_combo_back")
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    tint = colors.textPrimary
-                )
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = colors.textPrimary)
             }
 
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(1.dp)
-            ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "AI Display Combo",
-                        style = comboTextStyle(17f, FontWeight.Bold, colors.textPrimary),
+                        text = "Parts & Display Combo",
+                        style = partsTextStyle(17f, FontWeight.Bold, colors.textPrimary),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -505,37 +538,34 @@ fun DisplayComboScreen(
                     ) {
                         Text(
                             text = "AUTO",
-                            style = comboTextStyle(9.5f, FontWeight.Bold, colors.accent),
+                            style = partsTextStyle(9.5f, FontWeight.Bold, colors.accent),
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
                 }
                 Text(
-                    text = "In-app AI Mode • Offline Room cache",
-                    style = comboTextStyle(11.5f, FontWeight.Normal, colors.textSecondary),
+                    text = "${selectedPart.groupTitle} • In-app AI Mode",
+                    style = partsTextStyle(11.5f, color = colors.textSecondary),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
 
-            if (activeLookupUrl != null || isSearching) {
-                IconButton(
-                    onClick = { showLiveWebView = !showLiveWebView },
-                    modifier = Modifier.testTag("display_combo_toggle_webview")
-                ) {
-                    Icon(
-                        imageVector = if (showLiveWebView) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                        contentDescription = if (showLiveWebView) "Hide live AI page" else "Show live AI page",
-                        tint = if (showLiveWebView) colors.accent else colors.textPrimary
-                    )
-                }
+            IconButton(
+                onClick = { showLiveWebView = !showLiveWebView },
+                modifier = Modifier.testTag("display_combo_toggle_webview")
+            ) {
+                Icon(
+                    imageVector = if (showLiveWebView) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                    contentDescription = if (showLiveWebView) "Hide live AI page" else "Show live AI page",
+                    tint = if (showLiveWebView) colors.accent else colors.textPrimary
+                )
             }
         }
         NeoDivider()
 
-        // Main Content + Embedded Hardened In-App WebView
+        // Main UI + Hardened In-App WebView Host
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            // Visible UI layer
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
@@ -543,8 +573,8 @@ fun DisplayComboScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Search & Part Selector Card
-                item(key = "search_card") {
+                // Search Box + Visual 10-Part Selector
+                item(key = "search_and_parts") {
                     Surface(
                         shape = RoundedCornerShape(20.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -555,43 +585,42 @@ fun DisplayComboScreen(
                     ) {
                         Column(
                             modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             OutlinedTextField(
                                 value = queryText,
                                 onValueChange = { queryText = it.uppercase(Locale.US) },
                                 placeholder = {
                                     Text(
-                                        "Enter phone model (e.g. OPPO A3X)",
-                                        style = comboTextStyle(14f, color = colors.textSecondary)
+                                        text = selectedPart.placeholderText(),
+                                        style = partsTextStyle(13.5f, color = colors.textSecondary),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 },
                                 leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Search,
-                                        contentDescription = null,
-                                        tint = colors.accent
+                                    SparePartArtwork(
+                                        partType = selectedPart,
+                                        size = 32.dp,
+                                        backingColor = if (colors.isDark) Color(0xFFEFF3F9) else Color(0xFFF3F6FB),
+                                        modifier = Modifier.padding(start = 6.dp)
                                     )
                                 },
                                 trailingIcon = {
                                     if (queryText.isNotEmpty()) {
                                         IconButton(onClick = { queryText = "" }) {
-                                            Icon(
-                                                imageVector = Icons.Default.Close,
-                                                contentDescription = "Clear model",
-                                                tint = colors.textSecondary
-                                            )
+                                            Icon(Icons.Default.Close, contentDescription = "Clear", tint = colors.textSecondary)
                                         }
                                     }
                                 },
                                 singleLine = true,
-                                textStyle = comboTextStyle(15f, FontWeight.SemiBold, colors.textPrimary),
+                                textStyle = partsTextStyle(15f, FontWeight.SemiBold, colors.textPrimary),
                                 keyboardOptions = KeyboardOptions(
                                     capitalization = KeyboardCapitalization.Characters,
                                     imeAction = ImeAction.Search
                                 ),
                                 keyboardActions = KeyboardActions(
-                                    onSearch = { submitSearch(queryText, forceLive = false) }
+                                    onSearch = { submitSearch(queryText, selectedPart, forceLive = false) }
                                 ),
                                 shape = RoundedCornerShape(14.dp),
                                 colors = OutlinedTextFieldDefaults.colors(
@@ -605,52 +634,60 @@ fun DisplayComboScreen(
                                     .testTag("display_combo_input")
                             )
 
-                            // Part type selector chips
+                            // Visual Spare-Part Selector Cards (76.dp x 84.dp)
                             LazyRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                contentPadding = PaddingValues(horizontal = 2.dp)
                             ) {
-                                items(ComboPartType.entries, key = { it.id }) { part ->
-                                    val selected = part == selectedPart
-                                    val icon = when (part) {
-                                        ComboPartType.DISPLAY_COMBO -> Icons.Default.Smartphone
-                                        ComboPartType.TOUCH_GLASS -> Icons.Default.TouchApp
-                                        ComboPartType.BATTERY -> Icons.Default.BatteryChargingFull
-                                        ComboPartType.CHARGING_BOARD -> Icons.Default.Usb
-                                    }
+                                items(SparePartType.entries, key = { it.name }) { part ->
+                                    val isSelected = part == selectedPart
+                                    val cardBg by animateColorAsState(
+                                        if (isSelected) colors.accent.copy(alpha = 0.14f) else colors.card,
+                                        tween(160),
+                                        label = "part_bg"
+                                    )
+                                    val borderCol by animateColorAsState(
+                                        if (isSelected) colors.accent else colors.border,
+                                        tween(160),
+                                        label = "part_border"
+                                    )
                                     Surface(
                                         onClick = {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             selectedPart = part
-                                            if (queryText.isNotBlank() && activeResult != null) {
-                                                submitSearch(queryText, forceLive = false)
+                                            if (queryText.trim().length >= 2 && activeResult != null) {
+                                                submitSearch(queryText, partOverride = part, forceLive = false)
                                             }
                                         },
-                                        shape = CircleShape,
-                                        color = if (selected) colors.accent.copy(alpha = 0.16f) else colors.secondaryCard,
-                                        border = BorderStroke(1.dp, if (selected) colors.accent else colors.border),
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = cardBg,
+                                        border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderCol),
                                         modifier = Modifier
-                                            .defaultMinSize(minHeight = 40.dp)
-                                            .testTag("combo_part_${part.id}")
+                                            .size(width = 76.dp, height = 84.dp)
+                                            .testTag("spare_part_card_${part.name}")
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(horizontal = 4.dp, vertical = 6.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.SpaceBetween
                                         ) {
-                                            Icon(
-                                                imageVector = icon,
-                                                contentDescription = null,
-                                                tint = if (selected) colors.accent else colors.textSecondary,
-                                                modifier = Modifier.size(16.dp)
+                                            SparePartArtwork(
+                                                partType = part,
+                                                size = 44.dp,
+                                                backingColor = if (colors.isDark) Color(0xFFF1F5F9) else Color(0xFFF4F6FB)
                                             )
                                             Text(
                                                 text = part.label,
-                                                style = comboTextStyle(
-                                                    12f,
-                                                    if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                                    if (selected) colors.accent else colors.textPrimary
+                                                style = partsTextStyle(
+                                                    10.5f,
+                                                    if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                    if (isSelected) colors.accent else colors.textPrimary
                                                 ),
-                                                maxLines = 1
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                textAlign = TextAlign.Center
                                             )
                                         }
                                     }
@@ -658,7 +695,7 @@ fun DisplayComboScreen(
                             }
 
                             Button(
-                                onClick = { submitSearch(queryText, forceLive = false) },
+                                onClick = { submitSearch(queryText, selectedPart, forceLive = false) },
                                 enabled = queryText.trim().length >= 2 && !isSearching,
                                 shape = RoundedCornerShape(14.dp),
                                 colors = ButtonDefaults.buttonColors(
@@ -670,23 +707,19 @@ fun DisplayComboScreen(
                                     .heightIn(min = 50.dp)
                                     .testTag("display_combo_search_btn")
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.AutoAwesome,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
                                 Text(
-                                    text = "Find Compatible ${selectedPart.shortLabel}",
-                                    style = comboTextStyle(14.5f, FontWeight.Bold, colors.onAccent)
+                                    text = "Find Compatible ${selectedPart.label}",
+                                    style = partsTextStyle(14.5f, FontWeight.Bold, colors.onAccent)
                                 )
                             }
                         }
                     }
                 }
 
-                // Live Automated Extraction Progress Card
-                item(key = "progress_card") {
+                // Real-time Progress Stepper Card
+                item(key = "progress_stepper") {
                     androidx.compose.animation.AnimatedVisibility(
                         visible = isSearching,
                         enter = fadeIn(tween(180)),
@@ -708,27 +741,34 @@ fun DisplayComboScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    CircularProgressIndicator(
-                                        strokeWidth = 2.2.dp,
-                                        color = colors.accent,
-                                        modifier = Modifier.size(20.dp)
-                                    )
+                                    CircularProgressIndicator(strokeWidth = 2.2.dp, color = colors.accent, modifier = Modifier.size(20.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = statusText,
-                                            style = comboTextStyle(13.5f, FontWeight.SemiBold, colors.textPrimary),
+                                            style = partsTextStyle(13.5f, FontWeight.SemiBold, colors.textPrimary),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = "Running Google AI Mode in-app • ${lookupElapsedSec}s",
-                                            style = comboTextStyle(11.5f, color = colors.textSecondary, tabular = true)
+                                            text = "${activeLookupPart.groupTitle} • ${lookupElapsedSec}s",
+                                            style = partsTextStyle(11.5f, color = colors.textSecondary, tabular = true)
                                         )
                                     }
                                     TextButton(onClick = { stopActiveLookup("Lookup cancelled") }) {
-                                        Text("Cancel", style = comboTextStyle(12f, FontWeight.SemiBold, colors.error))
+                                        Text("Cancel", style = partsTextStyle(12f, FontWeight.SemiBold, colors.error))
                                     }
                                 }
+
+                                // 3-step live visual stepper
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    ProgressStepChip("1. AI Mode", progressStep >= 1, progressStep > 1, Modifier.weight(1f))
+                                    ProgressStepChip("2. Reading", progressStep >= 2, progressStep > 2, Modifier.weight(1f))
+                                    ProgressStepChip("3. Parsing", progressStep >= 3, progressStep > 3, Modifier.weight(1f))
+                                }
+
                                 LinearProgressIndicator(
                                     progress = { (webProgress.coerceIn(10, 95) / 100f) },
                                     color = colors.accent,
@@ -738,6 +778,7 @@ fun DisplayComboScreen(
                                         .height(4.dp)
                                         .clip(CircleShape)
                                 )
+
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -749,7 +790,7 @@ fun DisplayComboScreen(
                                     ) {
                                         Icon(Icons.Default.Language, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Live Page", style = comboTextStyle(12f, FontWeight.Medium))
+                                        Text("Live Page", style = partsTextStyle(12f, FontWeight.Medium))
                                     }
                                     OutlinedButton(
                                         onClick = ::extractManuallyNow,
@@ -758,7 +799,7 @@ fun DisplayComboScreen(
                                     ) {
                                         Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Extract Now", style = comboTextStyle(12f, FontWeight.Medium))
+                                        Text("Extract Now", style = partsTextStyle(12f, FontWeight.Medium))
                                     }
                                 }
                             }
@@ -766,7 +807,7 @@ fun DisplayComboScreen(
                     }
                 }
 
-                // Error notice if auto-extract timed out
+                // Error notice when auto-extraction found no valid list
                 if (!errorBanner.isNullOrBlank() && !isSearching) {
                     item(key = "error_banner") {
                         Surface(
@@ -775,20 +816,14 @@ fun DisplayComboScreen(
                             border = BorderStroke(1.dp, colors.error.copy(alpha = 0.35f)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = errorBanner!!,
-                                    style = comboTextStyle(12.5f, FontWeight.Medium, colors.textPrimary)
-                                )
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(errorBanner!!, style = partsTextStyle(12.5f, FontWeight.Medium, colors.textPrimary))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     OutlinedButton(onClick = { showLiveWebView = true }) {
-                                        Text("Open Live Page", style = comboTextStyle(12f, FontWeight.SemiBold))
+                                        Text("Open Live Page", style = partsTextStyle(12f, FontWeight.SemiBold))
                                     }
-                                    OutlinedButton(onClick = { submitSearch(queryText, forceLive = true) }) {
-                                        Text("Retry", style = comboTextStyle(12f, FontWeight.SemiBold))
+                                    OutlinedButton(onClick = { submitSearch(queryText, selectedPart, forceLive = true) }) {
+                                        Text("Retry", style = partsTextStyle(12f, FontWeight.SemiBold))
                                     }
                                 }
                             }
@@ -796,17 +831,18 @@ fun DisplayComboScreen(
                     }
                 }
 
-                // Structured Result Card
+                // Master Model Card + Matching Compatible Device Cards with real GSMArena photos
                 activeResult?.let { res ->
-                    item(key = "result_header") {
-                        DisplayComboResultCard(
+                    item(key = "master_result") {
+                        MasterCompatibilityCard(
                             result = res,
+                            masterSpec = masterSpec,
+                            deviceSpecs = deviceSpecs,
                             showRawExcerpt = showRawExcerpt,
                             onToggleExcerpt = { showRawExcerpt = !showRawExcerpt },
                             onCopyAll = {
-                                val text = buildShareText(res)
-                                clipboard.setText(AnnotatedString(text))
-                                showSnackbar("Copied compatible list")
+                                clipboard.setText(AnnotatedString(buildShareText(res)))
+                                showSnackbar("Copied matching list")
                             },
                             onCopySingle = { name ->
                                 clipboard.setText(AnnotatedString(name))
@@ -818,30 +854,30 @@ fun DisplayComboScreen(
                                     putExtra(Intent.EXTRA_TEXT, buildShareText(res))
                                 }
                                 runCatching {
-                                    context.startActivity(Intent.createChooser(intent, "Share ${res.displayModel} Combo List"))
+                                    context.startActivity(Intent.createChooser(intent, "Share ${res.displayModel} ${res.sparePart.label}"))
                                 }
                             },
-                            onRecheckLive = { triggerLiveLookup(res.displayModel, res.partType) },
+                            onRecheckLive = { triggerLiveLookup(res.displayModel, res.sparePart) },
                             onViewSource = { showLiveWebView = true }
                         )
                     }
                 }
 
-                // Empty State Quick Examples (shown when no result & not searching)
+                // Quick examples when idle
                 if (activeResult == null && !isSearching) {
                     item(key = "quick_examples") {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = "Try a popular model",
-                                style = comboTextStyle(12f, FontWeight.SemiBold, colors.textSecondary),
+                                text = "Quick Lookup Examples",
+                                style = partsTextStyle(12f, FontWeight.SemiBold, colors.textSecondary),
                                 modifier = Modifier.padding(horizontal = 4.dp)
                             )
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(QUICK_COMBO_EXAMPLES, key = { it }) { sample ->
+                                items(QUICK_MODELS, key = { it }) { sample ->
                                     Surface(
                                         onClick = {
                                             queryText = sample
-                                            submitSearch(sample, forceLive = false)
+                                            submitSearch(sample, selectedPart, forceLive = false)
                                         },
                                         shape = CircleShape,
                                         color = colors.secondaryCard,
@@ -850,7 +886,7 @@ fun DisplayComboScreen(
                                     ) {
                                         Text(
                                             text = sample,
-                                            style = comboTextStyle(12f, FontWeight.SemiBold, colors.textPrimary),
+                                            style = partsTextStyle(12f, FontWeight.SemiBold, colors.textPrimary),
                                             modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp)
                                         )
                                     }
@@ -860,7 +896,7 @@ fun DisplayComboScreen(
                     }
                 }
 
-                // Recent Offline Cached Lookups (Room Flow)
+                // Saved Offline History (Room Flow)
                 if (recentEntities.isNotEmpty()) {
                     item(key = "recent_header") {
                         Row(
@@ -874,26 +910,21 @@ fun DisplayComboScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.History,
-                                    contentDescription = null,
-                                    tint = colors.textSecondary,
-                                    modifier = Modifier.size(16.dp)
-                                )
+                                Icon(Icons.Default.History, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(16.dp))
                                 Text(
                                     text = "Saved offline (${recentEntities.size})",
-                                    style = comboTextStyle(12f, FontWeight.SemiBold, colors.textSecondary, tabular = true)
+                                    style = partsTextStyle(12f, FontWeight.SemiBold, colors.textSecondary, tabular = true)
                                 )
                             }
                             TextButton(
                                 onClick = {
                                     scope.launch {
                                         repository.clearAll()
-                                        showSnackbar("Cleared cached combo lookups")
+                                        showSnackbar("Cleared cached part lookups")
                                     }
                                 }
                             ) {
-                                Text("Clear", style = comboTextStyle(12f, FontWeight.Medium, colors.textSecondary))
+                                Text("Clear", style = partsTextStyle(12f, FontWeight.Medium, colors.textSecondary))
                             }
                         }
                     }
@@ -908,10 +939,10 @@ fun DisplayComboScreen(
                                 .fillMaxWidth()
                                 .clickable {
                                     queryText = parsed.displayModel
-                                    selectedPart = parsed.partType
+                                    selectedPart = parsed.sparePart
                                     activeResult = parsed
                                     activeLookupUrl = parsed.sourceUrl.ifBlank {
-                                        DisplayComboEngine.buildAiModeUrl(parsed.displayModel, parsed.partType)
+                                        DisplayComboEngine.buildPartAiModeUrl(parsed.displayModel, parsed.sparePart)
                                     }
                                     showRawExcerpt = false
                                     showLiveWebView = false
@@ -920,45 +951,36 @@ fun DisplayComboScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+                                    .padding(start = 10.dp, top = 9.dp, bottom = 9.dp, end = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(colors.accent.copy(alpha = 0.14f)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.PhonelinkSetup,
-                                        contentDescription = null,
-                                        tint = colors.accent,
-                                        modifier = Modifier.size(19.dp)
-                                    )
-                                }
+                                SparePartArtwork(
+                                    partType = parsed.sparePart,
+                                    size = 40.dp,
+                                    backingColor = if (colors.isDark) Color(0xFFF1F5F9) else Color(0xFFF4F6FB)
+                                )
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
                                         text = parsed.displayModel,
-                                        style = comboTextStyle(14f, FontWeight.Bold, colors.textPrimary),
+                                        style = partsTextStyle(14f, FontWeight.Bold, colors.textPrimary),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "${parsed.partType.shortLabel} • ${parsed.compatibleModels.size} models • ${DisplayComboEngine.formatRelativeTime(parsed.updatedAtMs)}",
-                                        style = comboTextStyle(11.5f, color = colors.textSecondary, tabular = true),
+                                        text = "${parsed.sparePart.label} • ${parsed.compatibleModels.size} models • ${DisplayComboEngine.formatRelativeTime(parsed.updatedAtMs)}",
+                                        style = partsTextStyle(11.5f, color = colors.textSecondary, tabular = true),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 IconButton(
                                     onClick = {
-                                        scope.launch { repository.delete(parsed.modelKey, parsed.partType) }
+                                        scope.launch { repository.deleteForPart(parsed.modelKey, parsed.sparePart) }
                                     }
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.DeleteOutline,
+                                        Icons.Default.DeleteOutline,
                                         contentDescription = "Delete cached lookup",
                                         tint = colors.textSecondary,
                                         modifier = Modifier.size(19.dp)
@@ -969,7 +991,7 @@ fun DisplayComboScreen(
                     }
                 }
 
-                item(key = "footer_note") {
+                item(key = "footer_disclaimer") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -978,29 +1000,25 @@ fun DisplayComboScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Info,
+                            Icons.Default.Info,
                             contentDescription = null,
                             tint = colors.textSecondary.copy(alpha = 0.8f),
                             modifier = Modifier.size(15.dp)
                         )
                         Text(
-                            text = "Always verify flex connector, backlight & IC revision before pasting.",
-                            style = comboTextStyle(11.5f, color = colors.textSecondary.copy(alpha = 0.85f))
+                            text = "Always verify physical flex connector, IC revision, and screw mounts before fitting.",
+                            style = partsTextStyle(11.5f, color = colors.textSecondary.copy(alpha = 0.85f))
                         )
                     }
                 }
             }
 
-            // Hardened In-App WebView Host (background 1.dp while extracting, full-height when Live View / verification is open)
+            // Hardened In-App WebView Layer (1.dp transparent when auto-extracting, full-screen on Live View / CAPTCHA)
             Column(
                 modifier = if (showLiveWebView) {
-                    Modifier
-                        .fillMaxSize()
-                        .background(colors.background)
+                    Modifier.fillMaxSize().background(colors.background)
                 } else {
-                    Modifier
-                        .size(1.dp)
-                        .alpha(0f)
+                    Modifier.size(1.dp).alpha(0f)
                 }
             ) {
                 if (showLiveWebView) {
@@ -1016,16 +1034,11 @@ fun DisplayComboScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Language,
-                                contentDescription = null,
-                                tint = colors.accent,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Icon(Icons.Default.Language, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
                             Text(
                                 text = if (needsUserAction && userActionBanner.isNotBlank()) userActionBanner
-                                else "Google AI Mode (In-App)",
-                                style = comboTextStyle(12f, FontWeight.Medium, colors.textPrimary),
+                                else "Google AI Mode • ${activeLookupPart.label}",
+                                style = partsTextStyle(12f, FontWeight.Medium, colors.textPrimary),
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
@@ -1040,7 +1053,7 @@ fun DisplayComboScreen(
                             ) {
                                 Text(
                                     text = "Extract Now",
-                                    style = comboTextStyle(11.5f, FontWeight.Bold, colors.onAccent),
+                                    style = partsTextStyle(11.5f, FontWeight.Bold, colors.onAccent),
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                                 )
                             }
@@ -1059,9 +1072,7 @@ fun DisplayComboScreen(
                                 }
                             },
                             onPageFinished = { _ ->
-                                if (isSearching) {
-                                    webProgress = webProgress.coerceAtLeast(65)
-                                }
+                                if (isSearching) webProgress = webProgress.coerceAtLeast(65)
                             }
                         ).also { created ->
                             webViewRef = created
@@ -1073,6 +1084,379 @@ fun DisplayComboScreen(
                         .fillMaxWidth()
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun ProgressStepChip(
+    label: String,
+    active: Boolean,
+    done: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val colors = NeoTheme.colors
+    val bg = when {
+        done -> Color(0xFF22C55E).copy(alpha = 0.14f)
+        active -> colors.accent.copy(alpha = 0.16f)
+        else -> colors.secondaryCard
+    }
+    val fg = when {
+        done -> Color(0xFF22C55E)
+        active -> colors.accent
+        else -> colors.textSecondary
+    }
+    Surface(shape = RoundedCornerShape(8.dp), color = bg, modifier = modifier) {
+        Text(
+            text = label,
+            style = partsTextStyle(10.5f, FontWeight.SemiBold, fg, tabular = true),
+            maxLines = 1,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp)
+        )
+    }
+}
+
+@Composable
+private fun MasterCompatibilityCard(
+    result: DisplayComboResult,
+    masterSpec: DeviceSpecEntity?,
+    deviceSpecs: Map<String, DeviceSpecEntity?>,
+    showRawExcerpt: Boolean,
+    onToggleExcerpt: () -> Unit,
+    onCopyAll: () -> Unit,
+    onCopySingle: (String) -> Unit,
+    onShare: () -> Unit,
+    onRecheckLive: () -> Unit,
+    onViewSource: () -> Unit
+) {
+    val colors = NeoTheme.colors
+    val hasLiveModels = !result.fromCache && result.compatibleModels.isNotEmpty()
+    val statusLabel = when {
+        result.fromCache -> "Cached • ${DisplayComboEngine.formatRelativeTime(result.updatedAtMs)}"
+        hasLiveModels -> "Live • AI Mode"
+        else -> "No Models Parsed"
+    }
+    val statusTint = when {
+        hasLiveModels -> colors.accent
+        result.fromCache -> colors.textSecondary
+        else -> Color(0xFFF59E0B)
+    }
+
+    val realSpecLine = remember(masterSpec, result.sparePart, result.panelSummary) {
+        val parts = buildList {
+            if (masterSpec != null) {
+                if (masterSpec.displayInches > 0.0) {
+                    add(String.format(Locale.US, "%.2f\"", masterSpec.displayInches))
+                }
+                val panel = masterSpec.displayPanel?.trim().orEmpty()
+                if (panel.isNotBlank()) add(panel.take(24))
+                if (result.sparePart == SparePartType.BATTERY) {
+                    val bat = masterSpec.batteryCharging?.trim().orEmpty()
+                    if (bat.isNotBlank()) add(bat.take(28))
+                }
+            }
+            if (isEmpty() && result.panelSummary.isNotBlank()) {
+                add(result.panelSummary)
+            }
+        }
+        parts.joinToString(" • ")
+    }
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = colors.card,
+        border = BorderStroke(1.dp, colors.border),
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(tween(200))
+            .testTag("display_combo_result_card")
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            // Master Device Hero Row with real GSMArena photo + SparePart badge
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                DevicePhotoThumbnail(
+                    imageUrl = masterSpec?.imageUrl,
+                    contentDescription = result.displayModel,
+                    fallbackPart = result.sparePart,
+                    width = 64.dp,
+                    height = 80.dp
+                )
+
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = result.displayModel,
+                        style = partsTextStyle(18.5f, FontWeight.Bold, colors.textPrimary),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = result.sparePart.groupTitle,
+                        style = partsTextStyle(12f, FontWeight.SemiBold, colors.accent)
+                    )
+                    if (realSpecLine.isNotBlank()) {
+                        Text(
+                            text = realSpecLine,
+                            style = partsTextStyle(11.5f, color = colors.textSecondary, tabular = true),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = statusTint.copy(alpha = 0.14f),
+                        border = BorderStroke(0.5.dp, statusTint.copy(alpha = 0.35f))
+                    ) {
+                        Text(
+                            text = statusLabel,
+                            style = partsTextStyle(10.5f, FontWeight.SemiBold, statusTint, tabular = true),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+
+            // Action Row
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    ComboActionPill(
+                        icon = Icons.Default.Refresh,
+                        label = "Re-Check Live",
+                        tint = colors.accent,
+                        onClick = onRecheckLive,
+                        modifier = Modifier.testTag("display_combo_recheck_live")
+                    )
+                }
+                item { ComboActionPill(Icons.Default.ContentCopy, "Copy List", colors.textPrimary, onCopyAll) }
+                item { ComboActionPill(Icons.Default.Share, "Share", colors.textPrimary, onShare) }
+                item { ComboActionPill(Icons.Default.Language, "View Source", colors.textSecondary, onViewSource) }
+            }
+
+            NeoDivider()
+
+            // Matching Compatible Device Cards with real GSMArena photos
+            if (result.compatibleModels.isNotEmpty()) {
+                Text(
+                    text = "Matching Models (${result.compatibleModels.size})",
+                    style = partsTextStyle(13f, FontWeight.Bold, colors.textPrimary, tabular = true)
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    result.compatibleModels.forEachIndexed { idx, item ->
+                        val spec = deviceSpecs[DisplayComboEngine.normalizeModelKey(item.name)]
+                        val confColor = when (item.confidence) {
+                            ComboConfidence.DIRECT_FIT -> Color(0xFF22C55E)
+                            ComboConfidence.SAME_FRAME -> colors.accent
+                            ComboConfidence.VERIFY_FLEX -> Color(0xFFF59E0B)
+                        }
+                        val subLine = remember(spec, item.note) {
+                            buildList {
+                                if (spec != null && spec.displayInches > 0.0) {
+                                    add(String.format(Locale.US, "%.2f\"", spec.displayInches))
+                                }
+                                if (item.note.isNotBlank()) add(item.note)
+                            }.joinToString(" • ")
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = colors.secondaryCard,
+                            border = BorderStroke(0.5.dp, colors.border),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onCopySingle(item.name) }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                DevicePhotoThumbnail(
+                                    imageUrl = spec?.imageUrl,
+                                    contentDescription = item.name,
+                                    fallbackPart = result.sparePart,
+                                    width = 44.dp,
+                                    height = 54.dp
+                                )
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "${idx + 1}. ${item.name}",
+                                        style = partsTextStyle(13.5f, FontWeight.SemiBold, colors.textPrimary, tabular = true),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (subLine.isNotBlank()) {
+                                        Text(
+                                            text = subLine,
+                                            style = partsTextStyle(11.5f, color = colors.textSecondary, tabular = true),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = confColor.copy(alpha = 0.14f)
+                                ) {
+                                    Text(
+                                        text = item.confidence.label,
+                                        style = partsTextStyle(10f, FontWeight.Bold, confColor),
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                Text(
+                    text = "No distinct matching phone models were extracted automatically. Tap View Source or inspect the excerpt below.",
+                    style = partsTextStyle(12.5f, color = colors.textSecondary)
+                )
+            }
+
+            if (result.notes.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.accent.copy(alpha = 0.08f),
+                    border = BorderStroke(0.5.dp, colors.accent.copy(alpha = 0.28f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Fitment Notes", style = partsTextStyle(12f, FontWeight.Bold, colors.accent))
+                        Text(result.notes, style = partsTextStyle(12f, color = colors.textPrimary))
+                    }
+                }
+            }
+
+            if (result.rawExcerpt.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 44.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onToggleExcerpt)
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = if (showRawExcerpt) "Hide AI Mode Excerpt" else "Show AI Mode Excerpt",
+                        style = partsTextStyle(12f, FontWeight.SemiBold, colors.textSecondary)
+                    )
+                    Icon(
+                        imageVector = if (showRawExcerpt) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = null,
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                if (showRawExcerpt) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.background,
+                        border = BorderStroke(0.5.dp, colors.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = result.rawExcerpt,
+                            style = partsTextStyle(12f, color = colors.textSecondary),
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Loads real device photos using the app's existing `GsmArenaRepository` image headers + Coil caches.
+ * Falls back cleanly to the active [SparePartArtwork] when no photo exists or while loading.
+ */
+@Composable
+private fun DevicePhotoThumbnail(
+    imageUrl: String?,
+    contentDescription: String,
+    fallbackPart: SparePartType,
+    width: Dp,
+    height: Dp
+) {
+    val context = LocalContext.current
+    val colors = NeoTheme.colors
+    val safeUrl = imageUrl?.trim()?.takeIf { GsmArenaRepository.isTrustedDeviceImageUrl(it) }
+
+    Box(
+        modifier = Modifier
+            .size(width = width, height = height)
+            .clip(RoundedCornerShape(11.dp))
+            .background(if (colors.isDark) Color(0xFFF3F5FA) else Color(0xFFF4F6FB)),
+        contentAlignment = Alignment.Center
+    ) {
+        if (safeUrl != null) {
+            val request = remember(safeUrl) {
+                ImageRequest.Builder(context)
+                    .data(safeUrl)
+                    .addHeader("User-Agent", GsmArenaRepository.userAgentForImageUrl(safeUrl))
+                    .addHeader("Referer", GsmArenaRepository.refererForImageUrl(safeUrl))
+                    .crossfade(200)
+                    .memoryCachePolicy(CachePolicy.ENABLED)
+                    .diskCachePolicy(CachePolicy.ENABLED)
+                    .build()
+            }
+            SubcomposeAsyncImage(
+                model = request,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Fit,
+                loading = {
+                    Icon(
+                        imageVector = Icons.Default.Smartphone,
+                        contentDescription = null,
+                        tint = Color(0xFF94A3B8),
+                        modifier = Modifier.size(width * 0.45f)
+                    )
+                },
+                error = {
+                    SparePartArtwork(partType = fallbackPart, size = minOf(width, height) * 0.85f)
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(3.dp)
+            )
+        } else {
+            SparePartArtwork(partType = fallbackPart, size = minOf(width, height) * 0.85f)
+        }
+    }
+}
+
+@Composable
+private fun ComboActionPill(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = NeoTheme.colors
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = colors.secondaryCard,
+        border = BorderStroke(0.5.dp, colors.border),
+        modifier = modifier.defaultMinSize(minHeight = 40.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(15.dp))
+            Text(label, style = partsTextStyle(11.5f, FontWeight.SemiBold, tint))
         }
     }
 }
@@ -1094,7 +1478,6 @@ private fun createHardenedAiModeWebView(
             javaScriptEnabled = true
             domStorageEnabled = true
             userAgentString = MOBILE_CHROME_UA
-            // Security hardening: no file/content access, no popups, HTTPS-only content
             allowFileAccess = false
             allowContentAccess = false
             javaScriptCanOpenWindowsAutomatically = false
@@ -1110,9 +1493,7 @@ private fun createHardenedAiModeWebView(
         }
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                val url = request?.url?.toString()
-                // Stay strictly inside Google HTTPS hosts — zero external Chrome or intent launches
-                return !DisplayComboEngine.isAllowedAutoNavigationUrl(url)
+                return !DisplayComboEngine.isAllowedAutoNavigationUrl(request?.url?.toString())
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -1126,317 +1507,12 @@ private fun createHardenedAiModeWebView(
     }
 }
 
-@Composable
-private fun DisplayComboResultCard(
-    result: DisplayComboResult,
-    showRawExcerpt: Boolean,
-    onToggleExcerpt: () -> Unit,
-    onCopyAll: () -> Unit,
-    onCopySingle: (String) -> Unit,
-    onShare: () -> Unit,
-    onRecheckLive: () -> Unit,
-    onViewSource: () -> Unit
-) {
-    val colors = NeoTheme.colors
-    val hasLiveModels = !result.fromCache && result.compatibleModels.isNotEmpty()
-    val statusLabel = when {
-        result.fromCache -> "Cached • ${DisplayComboEngine.formatRelativeTime(result.updatedAtMs)}"
-        hasLiveModels -> "Live • AI Mode"
-        else -> "No Models Parsed"
-    }
-    val statusBg = when {
-        hasLiveModels -> colors.accent.copy(alpha = 0.16f)
-        result.fromCache -> colors.secondaryCard
-        else -> Color(0xFFF59E0B).copy(alpha = 0.14f)
-    }
-    val statusBorder = when {
-        hasLiveModels -> colors.accent.copy(alpha = 0.4f)
-        result.fromCache -> colors.border
-        else -> Color(0xFFF59E0B).copy(alpha = 0.4f)
-    }
-    val statusTint = when {
-        hasLiveModels -> colors.accent
-        result.fromCache -> colors.textSecondary
-        else -> Color(0xFFF59E0B)
-    }
-
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = colors.card,
-        border = BorderStroke(1.dp, colors.border),
-        modifier = Modifier
-            .fillMaxWidth()
-            .animateContentSize(tween(200))
-            .testTag("display_combo_result_card")
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            // Header
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = result.displayModel,
-                        style = comboTextStyle(19f, FontWeight.Bold, colors.textPrimary)
-                    )
-                    Text(
-                        text = result.partType.label,
-                        style = comboTextStyle(12.5f, FontWeight.Medium, colors.accent)
-                    )
-                }
-                Surface(
-                    shape = CircleShape,
-                    color = statusBg,
-                    border = BorderStroke(1.dp, statusBorder)
-                ) {
-                    Text(
-                        text = statusLabel,
-                        style = comboTextStyle(
-                            11f,
-                            FontWeight.SemiBold,
-                            statusTint,
-                            tabular = true
-                        ),
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
-                }
-            }
-
-            // Panel Summary Pill
-            if (result.panelSummary.isNotBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = colors.secondaryCard,
-                    border = BorderStroke(0.5.dp, colors.border)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Memory,
-                            contentDescription = null,
-                            tint = colors.accent,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = result.panelSummary,
-                            style = comboTextStyle(12.5f, FontWeight.SemiBold, colors.textPrimary, tabular = true)
-                        )
-                    }
-                }
-            }
-
-            // Action Row
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item {
-                    ActionPill(
-                        icon = Icons.Default.Refresh,
-                        label = "Re-Check Live",
-                        tint = colors.accent,
-                        onClick = onRecheckLive,
-                        modifier = Modifier.testTag("display_combo_recheck_live")
-                    )
-                }
-                item {
-                    ActionPill(
-                        icon = Icons.Default.ContentCopy,
-                        label = "Copy List",
-                        tint = colors.textPrimary,
-                        onClick = onCopyAll
-                    )
-                }
-                item {
-                    ActionPill(
-                        icon = Icons.Default.Share,
-                        label = "Share",
-                        tint = colors.textPrimary,
-                        onClick = onShare
-                    )
-                }
-                item {
-                    ActionPill(
-                        icon = Icons.Default.Language,
-                        label = "View Source",
-                        tint = colors.textSecondary,
-                        onClick = onViewSource
-                    )
-                }
-            }
-
-            NeoDivider()
-
-            // Cross-compatible models list
-            if (result.compatibleModels.isNotEmpty()) {
-                Text(
-                    text = "Cross-Compatible Models (${result.compatibleModels.size})",
-                    style = comboTextStyle(13f, FontWeight.Bold, colors.textPrimary, tabular = true)
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    result.compatibleModels.forEachIndexed { idx, item ->
-                        val confColor = when (item.confidence) {
-                            ComboConfidence.DIRECT_FIT -> Color(0xFF22C55E)
-                            ComboConfidence.SAME_FRAME -> colors.accent
-                            ComboConfidence.VERIFY_FLEX -> Color(0xFFF59E0B)
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = colors.secondaryCard,
-                            border = BorderStroke(0.5.dp, colors.border),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onCopySingle(item.name) }
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Text(
-                                    text = "${idx + 1}",
-                                    style = comboTextStyle(12f, FontWeight.Bold, colors.textSecondary, tabular = true),
-                                    modifier = Modifier.width(20.dp)
-                                )
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = item.name,
-                                        style = comboTextStyle(14f, FontWeight.SemiBold, colors.textPrimary)
-                                    )
-                                    if (item.note.isNotBlank()) {
-                                        Text(
-                                            text = item.note,
-                                            style = comboTextStyle(11.5f, color = colors.textSecondary),
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                                Surface(
-                                    shape = CircleShape,
-                                    color = confColor.copy(alpha = 0.14f)
-                                ) {
-                                    Text(
-                                        text = item.confidence.label,
-                                        style = comboTextStyle(10f, FontWeight.Bold, confColor),
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                Text(
-                    text = "No distinct bulleted phone models parsed automatically. Open the AI Mode excerpt below or tap View Source to inspect the exact reply.",
-                    style = comboTextStyle(12.5f, color = colors.textSecondary)
-                )
-            }
-
-            // Technician Notes
-            if (result.notes.isNotBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = colors.accent.copy(alpha = 0.08f),
-                    border = BorderStroke(0.5.dp, colors.accent.copy(alpha = 0.28f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text("Fitment Notes", style = comboTextStyle(12f, FontWeight.Bold, colors.accent))
-                        Text(
-                            text = result.notes,
-                            style = comboTextStyle(12f, color = colors.textPrimary)
-                        )
-                    }
-                }
-            }
-
-            // Expandable raw excerpt
-            if (result.rawExcerpt.isNotBlank()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 44.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(onClick = onToggleExcerpt)
-                        .padding(horizontal = 4.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = if (showRawExcerpt) "Hide AI Mode Excerpt" else "Show AI Mode Excerpt",
-                        style = comboTextStyle(12f, FontWeight.SemiBold, colors.textSecondary)
-                    )
-                    Icon(
-                        imageVector = if (showRawExcerpt) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        contentDescription = null,
-                        tint = colors.textSecondary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                if (showRawExcerpt) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = colors.background,
-                        border = BorderStroke(0.5.dp, colors.border),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = result.rawExcerpt,
-                            style = comboTextStyle(12f, color = colors.textSecondary),
-                            modifier = Modifier.padding(12.dp)
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ActionPill(
-    icon: ImageVector,
-    label: String,
-    tint: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val colors = NeoTheme.colors
-    Surface(
-        onClick = onClick,
-        shape = CircleShape,
-        color = colors.secondaryCard,
-        border = BorderStroke(0.5.dp, colors.border),
-        modifier = modifier.defaultMinSize(minHeight = 40.dp)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(15.dp))
-            Text(label, style = comboTextStyle(11.5f, FontWeight.SemiBold, tint))
-        }
-    }
-}
-
 private fun buildShareText(result: DisplayComboResult): String {
     return buildString {
-        appendLine("${result.displayModel} — ${result.partType.label}")
-        if (result.panelSummary.isNotBlank()) appendLine("Panel: ${result.panelSummary}")
+        appendLine("${result.displayModel} — ${result.sparePart.groupTitle}")
         if (result.compatibleModels.isNotEmpty()) {
             appendLine()
-            appendLine("Compatible Models:")
+            appendLine("Matching Models:")
             result.compatibleModels.forEachIndexed { i, m ->
                 val extra = if (m.note.isNotBlank()) " (${m.note})" else ""
                 appendLine("${i + 1}. ${m.name}$extra")

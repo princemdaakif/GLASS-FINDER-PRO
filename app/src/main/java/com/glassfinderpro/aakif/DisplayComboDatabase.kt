@@ -64,13 +64,28 @@ class DisplayComboRepository(private val dao: DisplayComboDao) {
         return DisplayComboEngine.entityToResult(entity, fromCache = true)
     }
 
+    suspend fun getCachedForPart(modelKey: String, partType: SparePartType): DisplayComboResult? {
+        val key = DisplayComboEngine.buildPartCacheKey(modelKey, partType)
+        val entity = dao.getByCacheKey(key) ?: return null
+        return DisplayComboEngine.entityToResult(entity, fromCache = true)
+    }
+
     suspend fun saveResult(result: DisplayComboResult) {
         val entity = DisplayComboEngine.resultToEntity(result)
         dao.upsert(entity)
     }
 
+    suspend fun savePartResult(result: DisplayComboResult) {
+        val entity = DisplayComboEngine.resultToPartEntity(result)
+        dao.upsert(entity)
+    }
+
     suspend fun delete(modelKey: String, partType: ComboPartType) {
         dao.deleteByCacheKey(DisplayComboEngine.buildCacheKey(modelKey, partType))
+    }
+
+    suspend fun deleteForPart(modelKey: String, partType: SparePartType) {
+        dao.deleteByCacheKey(DisplayComboEngine.buildPartCacheKey(modelKey, partType))
     }
 
     suspend fun clearAll() {

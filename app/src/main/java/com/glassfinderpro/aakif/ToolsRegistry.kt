@@ -112,8 +112,8 @@ object AppToolsRegistry {
         ),
         ToolMenuItem(
             id = "display_combo",
-            title = "AI Display Combo",
-            subtitle = "Auto AI Mode lookup • Cross-compatible LCD/OLED list",
+            title = "Parts & Display Combo",
+            subtitle = "Display, Battery, CC Board, Frame & more",
             icon = Icons.Default.PhonelinkSetup,
             category = ToolCategory.PHOTO,
             action = ToolAction.OpenToolScreen(AppToolId.DISPLAY_COMBO),
@@ -369,7 +369,7 @@ internal fun ToolkitSheetContent(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    text = "AI Display Combo",
+                                    text = "Parts & Display Combo",
                                     style = TextStyle(
                                         fontFamily = FontFamily.SansSerif,
                                         fontSize = 15.5.sp,
@@ -399,7 +399,7 @@ internal fun ToolkitSheetContent(
                                 }
                             }
                             Text(
-                                text = "Auto AI Mode lookup • Cross-compatible LCD/OLED list",
+                                text = "Display, Battery, CC Board, Frame & more",
                                 style = TextStyle(
                                     fontFamily = FontFamily.SansSerif,
                                     fontSize = 12.5.sp,
@@ -414,7 +414,7 @@ internal fun ToolkitSheetContent(
 
                         Icon(
                             imageVector = Icons.Default.ChevronRight,
-                            contentDescription = "Open AI Display Combo",
+                            contentDescription = "Open Parts & Display Combo",
                             tint = colors.accent,
                             modifier = Modifier.size(22.dp)
                         )

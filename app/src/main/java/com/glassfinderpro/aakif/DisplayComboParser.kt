@@ -21,6 +21,17 @@ object DisplayComboParser {
         "indian repair technicians",
         "when i send a phone model name",
         "aftermarket lcd/oled display combo",
+        "internal mobile battery",
+        "same capacity, dimensions",
+        "charging connector sub-board",
+        "middle frame / housing",
+        "sim card tray / holder",
+        "ringer module / loudspeaker",
+        "ear speaker / earpiece",
+        "back panel / rear battery",
+        "rear camera lens glass",
+        "power on-off & volume",
+        "infinix, tecno, itel",
         "output only a clean bulleted list",
         "zero introductory text",
         "zero explanations",
@@ -95,6 +106,22 @@ object DisplayComboParser {
         val joined = nonEchoLines.joinToString("\n")
         return joined.length >= 30 && PHONE_BRAND_REGEX.containsMatchIn(joined)
     }
+
+    fun extractComboResultForPart(
+        rawText: String,
+        queryModel: String,
+        sparePart: SparePartType,
+        sourceUrl: String,
+        bullets: List<String> = emptyList(),
+        timestampMs: Long = System.currentTimeMillis()
+    ): DisplayComboResult = extractComboResult(
+        rawText = rawText,
+        queryModel = queryModel,
+        partType = ComboPartType.fromSparePart(sparePart),
+        sourceUrl = sourceUrl,
+        bullets = bullets,
+        timestampMs = timestampMs
+    ).copy(sparePart = sparePart)
 
     /**
      * Extracts structured panel info, cross-compatible phone models, and notes from
