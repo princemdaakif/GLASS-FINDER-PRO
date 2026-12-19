@@ -12,15 +12,27 @@ enum class PartGroup {
     COVER
 }
 
+@Immutable
+data class PromptStep(
+    val index: Int,
+    val label: String,
+    val prompt: String,
+    val defaultTierTag: String? = null,
+    val isSiteFallback: Boolean = false,
+    val isCodePivot: Boolean = false,
+    val pivotCode: String? = null
+)
+
 /**
  * Spare-part & protective-cover categories supported by **Glass Finder** (*Developed by Mohammed Aakif*).
- * Provides high-recall Google Search AI Mode prompts that surface OEM, aftermarket, and
- * universal cross-compatible models across India and Global markets, plus 2-step code lookups.
+ * Provides concise, high-recall Google Search AI Mode prompts that surface OEM, aftermarket, and
+ * universal cross-compatible models across India and Global markets, plus dynamic code-pivot lookups.
  */
 @Immutable
 enum class SparePartType(
     val label: String,
     val shortLabel: String,
+    val shortQueryTerm: String,
     val groupTitle: String,
     val partTerms: String,
     val promptPhrase: String,
@@ -30,106 +42,118 @@ enum class SparePartType(
     DISPLAY(
         label = "Display",
         shortLabel = "display combo",
+        shortQueryTerm = "display",
         groupTitle = "Combo / Display Group",
         partTerms = "LCD/OLED display combo folder",
         promptPhrase = "universal compatible display combo folder models list — include OEM, aftermarket, loose/without-frame, India and global shared models",
-        exampleHint = "Vivo T2 Pro"
+        exampleHint = "phone model"
     ),
     BATTERY(
         label = "Battery",
         shortLabel = "battery",
+        shortQueryTerm = "battery",
         groupTitle = "Battery Group",
         partTerms = "internal battery cell & code",
         promptPhrase = "battery model code and compatible phone models list — include OEM and aftermarket universal replacement batteries (India and global)",
-        exampleHint = "Vivo T3x"
+        exampleHint = "phone model"
     ),
     CC_BOARD(
         label = "CC Board",
         shortLabel = "charging board",
+        shortQueryTerm = "charging board CC board",
         groupTitle = "CC / Charging Board Group",
         partTerms = "charging connector CC sub-board PCB",
         promptPhrase = "charging board CC board sub-PCB compatible phone models list — include OEM and aftermarket universal matching models (India and global)",
-        exampleHint = "Redmi Note 13"
+        exampleHint = "phone model"
     ),
     MIDDLE_FRAME(
         label = "Middle Frame",
         shortLabel = "middle frame",
+        shortQueryTerm = "middle frame housing",
         groupTitle = "Middle Frame Group",
         partTerms = "middle frame housing chassis",
         promptPhrase = "middle frame housing chassis compatible phone models list — include OEM and aftermarket fitting models (India and global)",
-        exampleHint = "Realme C55"
+        exampleHint = "phone model"
     ),
     SIM_TRAY(
         label = "SIM Tray",
         shortLabel = "SIM tray",
+        shortQueryTerm = "SIM tray",
         groupTitle = "SIM Tray Group",
         partTerms = "SIM card tray holder",
         promptPhrase = "SIM tray holder compatible phone models list — include OEM and aftermarket matching models (India and global)",
-        exampleHint = "Samsung A14 5G"
+        exampleHint = "phone model"
     ),
     RINGER(
         label = "Ringer",
         shortLabel = "ringer",
+        shortQueryTerm = "ringer loudspeaker",
         groupTitle = "Ringer / Buzzer Group",
         partTerms = "ringer loudspeaker buzzer box",
         promptPhrase = "ringer loudspeaker buzzer box compatible phone models list — include OEM and aftermarket matching models (India and global)",
-        exampleHint = "Vivo Y28"
+        exampleHint = "phone model"
     ),
     SPEAKER(
         label = "Speaker",
         shortLabel = "ear speaker",
+        shortQueryTerm = "ear speaker",
         groupTitle = "Ear Speaker Group",
         partTerms = "ear speaker earpiece receiver",
         promptPhrase = "ear speaker earpiece receiver compatible phone models list — include OEM and aftermarket matching models (India and global)",
-        exampleHint = "OPPO A59"
+        exampleHint = "phone model"
     ),
     BACK_PANEL(
         label = "Back Panel",
         shortLabel = "back panel",
+        shortQueryTerm = "back panel",
         groupTitle = "Back Glass / Panel Group",
         partTerms = "back panel rear glass cover",
         promptPhrase = "back panel rear glass door compatible phone models list — include OEM and aftermarket matching models (India and global)",
-        exampleHint = "OnePlus Nord CE 3 Lite"
+        exampleHint = "phone model"
     ),
     CAMERA_GLASS(
         label = "Cam Glass",
         shortLabel = "camera lens glass",
+        shortQueryTerm = "camera lens glass",
         groupTitle = "Camera Glass Group",
         partTerms = "rear camera lens glass frame",
         promptPhrase = "camera lens glass frame compatible phone models list — include OEM and aftermarket matching models (India and global)",
-        exampleHint = "Redmi 12 5G"
+        exampleHint = "phone model"
     ),
     POWER_FLEX(
         label = "Flex",
         shortLabel = "power volume flex",
+        shortQueryTerm = "power volume flex",
         groupTitle = "Power / Vol Flex Group",
         partTerms = "power volume button flex strip",
         promptPhrase = "power volume button flex strip compatible phone models list — include OEM and aftermarket matching models (India and global)",
-        exampleHint = "Realme Narzo 60"
+        exampleHint = "phone model"
     ),
     BACK_COVER(
         label = "Back Cover",
         shortLabel = "back cover",
+        shortQueryTerm = "back cover",
         groupTitle = "Back Cover Group",
         partTerms = "back cover TPU silicone matte hard case pouch",
         promptPhrase = "universal compatible back cover TPU silicone matte hard case pouch phone models list — include exact body fits and online wholesaler cross-matches",
-        exampleHint = "Vivo T2 Pro",
+        exampleHint = "phone model",
         group = PartGroup.COVER
     ),
     FLIP_COVER(
         label = "Flip Cover",
         shortLabel = "flip cover",
+        shortQueryTerm = "flip cover",
         groupTitle = "Flip Cover Group",
         partTerms = "flip cover wallet book magnetic flap case",
         promptPhrase = "universal compatible flip cover wallet book magnetic flap case phone models list — include exact body fits and online wholesaler cross-matches",
-        exampleHint = "Vivo T2 Pro",
+        exampleHint = "phone model",
         group = PartGroup.COVER
     );
 
     val isCover: Boolean
         get() = group == PartGroup.COVER
 
-    fun placeholderText(): String = "Search $label for $exampleHint"
+    fun placeholderText(): String = "Search $label for any $exampleHint"
 
     fun actionButtonText(): String = "Find Compatible $label"
 
@@ -139,7 +163,7 @@ enum class SparePartType(
         "\"$code\" $label compatible OEM and aftermarket phone models list India and global"
 
     fun buildCodePivotPrompt(code: String): String =
-        "\"$code\" $shortLabel compatible OEM and aftermarket phone models list India and global"
+        "${code.trim()} $shortQueryTerm matching phone models list without extra message"
 
     fun buildSearchPrompts(model: String): List<String> = buildSearchPrompts(model, this)
 
@@ -149,6 +173,89 @@ enum class SparePartType(
 
         val coverEntries: List<SparePartType>
             get() = entries.filter { it.group == PartGroup.COVER }
+
+        /**
+         * Universal short 8-prompt max-recall ladder (Prompts 1–7 always run; Prompt 8 runs
+         * automatically when merged models `< 10`). Up to 2 dynamic code-pivot steps (9–10)
+         * are appended at runtime via [buildCodePivotStep] whenever hardware codes are found.
+         */
+        fun buildMaxRecallPrompts(model: String, part: SparePartType): List<PromptStep> {
+            val clean = model.trim()
+            val term = part.shortQueryTerm
+            val catalogPrompt = if (part.isCover) {
+                "$clean $term compatible models mobilepartsfinder combodekho flipkart amazon meesho"
+            } else {
+                "$clean $term compatibility universaldisplay combodekho mobilepartsfinder proglide"
+            }
+            val siteFallbackPrompt = if (part.isCover) {
+                "site:mobilepartsfinder.com OR site:combodekho.com OR site:proglide.in \"$clean\" $term"
+            } else {
+                "site:universaldisplay.in OR site:combodekho.com OR site:mobilepartsfinder.com OR site:proglide.in \"$clean\" $term"
+            }
+            return listOf(
+                PromptStep(
+                    index = 0,
+                    label = "Quick Exact",
+                    prompt = "$clean Matching $term list without extra message",
+                    defaultTierTag = "Direct"
+                ),
+                PromptStep(
+                    index = 1,
+                    label = "Universal / Aftermarket",
+                    prompt = "$clean universal aftermarket $term compatible models list India",
+                    defaultTierTag = "Universal"
+                ),
+                PromptStep(
+                    index = 2,
+                    label = "All Cross-Brand",
+                    prompt = "$clean cross brand compatible $term models other brands list",
+                    defaultTierTag = "Universal"
+                ),
+                PromptStep(
+                    index = 3,
+                    label = "Catalog Databases",
+                    prompt = catalogPrompt,
+                    defaultTierTag = null
+                ),
+                PromptStep(
+                    index = 4,
+                    label = "All Variants",
+                    prompt = "$clean all matching $term models 4G 5G Pro Plus s e t i a g Standard global China",
+                    defaultTierTag = null
+                ),
+                PromptStep(
+                    index = 5,
+                    label = "All Brands",
+                    prompt = "$clean $term compatible Vivo iQOO OPPO Realme OnePlus Redmi POCO Samsung Moto Lenovo Infinix Tecno itel Honor Nokia",
+                    defaultTierTag = "Universal"
+                ),
+                PromptStep(
+                    index = 6,
+                    label = "Part & Chassis Codes",
+                    prompt = "$clean $term model codes OEM part code chassis code compatible phones",
+                    defaultTierTag = if (part.isCover) "Verify Cutout" else "Verify IC"
+                ),
+                PromptStep(
+                    index = 7,
+                    label = "Site Search",
+                    prompt = siteFallbackPrompt,
+                    defaultTierTag = null,
+                    isSiteFallback = true
+                )
+            )
+        }
+
+        fun buildCodePivotStep(code: String, part: SparePartType, index: Int): PromptStep {
+            val cleanCode = code.trim().uppercase()
+            return PromptStep(
+                index = index,
+                label = "Code Pivot ($cleanCode)",
+                prompt = part.buildCodePivotPrompt(cleanCode),
+                defaultTierTag = "Direct",
+                isCodePivot = true,
+                pivotCode = cleanCode
+            )
+        }
 
         fun buildSearchPrompts(model: String, part: SparePartType): List<String> {
             val clean = model.trim()

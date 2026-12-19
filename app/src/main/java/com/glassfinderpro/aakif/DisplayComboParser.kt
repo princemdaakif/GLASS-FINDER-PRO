@@ -50,7 +50,7 @@ object DisplayComboParser {
     private val SHORTHAND_MODEL_TOKEN_REGEX = Regex("""^[A-Za-z]{1,3}\d{1,4}[A-Za-z+]{0,3}(?:\s|$)""")
     private val ALPHANUM_CODE_SHAPE_REGEX = Regex("""^[A-Z]{2,3}-?[A-Z0-9]{2,11}$""")
     private val INNER_PROSE_WORDS_REGEX = Regex(
-        """(?:\s+(?:uses|has|have|is|are|was|were|can|could|will|would|should|shares|features|comes|fits|works|listed|means|differs|requires)\s+|\b(?:database|databases|reference|references)\b)""",
+        """(?:\s+(?:uses|has|have|is|are|was|were|can|could|will|would|should|shares|features|comes|fits|works|listed|means|differs|requires|vs|vs\.)\s+|\b(?:database|databases|reference|references|service-center|service center)\b)""",
         RegexOption.IGNORE_CASE
     )
     private val LEADING_PROSE_WORDS = setOf(
@@ -59,7 +59,8 @@ object DisplayComboParser {
         "also", "note", "check", "verify", "always", "never", "however", "although", "full",
         "reference", "please", "sorry", "got", "do", "don't", "avoid", "ensure", "remember",
         "every", "each", "all", "both", "same", "other", "only", "using", "used", "since",
-        "before", "after", "because", "though", "such", "just", "still", "even", "tier"
+        "before", "after", "because", "though", "such", "just", "still", "even", "tier",
+        "preference", "let"
     )
     private val COLON_PROSE_PREFIX_KEYWORDS = listOf(
         "with-frame", "without-frame", "without frame", "with frame", "important",
@@ -89,16 +90,14 @@ object DisplayComboParser {
         "part codes", "board code", "battery code", "model code"
     )
 
+    // Generic shape filters replacing any hardcoded phone-model list
+    private val KNOWN_PART_CODE_PREFIX_REGEX = Regex("""^(?:BB\d{2,3}|BLP\d{3}|BM\d[A-Z0-9]{1,3}|BN\d{2,3}|BP\d[A-Z0-9]{1,3}|BA\d{3,4}|EB-B[A-Z0-9]+)$""")
+    private val GENERIC_MODEL_SHORTHAND_CODE_REGEX = Regex("""^(?:[A-Z]\d{1,3}[A-Z]?|\d{1,3}[RX]|20\d{2}|\d{2,3}(?:HZ|W|GB|MB|TB|MAH|MM))$""")
+
     private val EXCLUDED_PART_CODES = setOf(
         "4G", "5G", "3G", "2G", "LTE", "NFC", "USB", "LCD", "TFT", "IPS", "OLED", "AMOLED",
         "FHD", "UHD", "HDR", "PCB", "LED", "SIM", "PIN", "OEM", "ODM", "CPU", "GPU", "RAM", "ROM",
-        "MAH", "HZ", "MHZ", "GHZ", "FHD+", "HD+", "CC", "IC", "FE", "GT", "SE", "PRO", "MAX", "LITE",
-        "A14", "A15", "A16", "A54", "A55", "A59", "A3X", "A6X", "A6S", "A6T", "A6", "A3", "A3S",
-        "T2", "T3X", "T4X", "T5", "T3", "T4", "Y28", "Y29", "Y56", "Y78", "Y200", "Y300",
-        "S16", "S17E", "V27", "V29", "V29E", "V30", "V30E", "V40", "V50", "V50E", "V70", "Z7", "Z10",
-        "C55", "C63", "C65", "C85", "F14", "F25", "F27", "G84", "G85", "S23", "S24", "S25", "Z9", "Z9X",
-        "12R", "13R", "15X", "90X", "2023", "2024", "2025", "2026", "2027", "2028",
-        "60HZ", "90HZ", "120HZ", "144HZ", "165HZ", "18W", "33W", "44W", "45W", "65W", "67W", "80W", "100W", "120W"
+        "MAH", "HZ", "MHZ", "GHZ", "FHD+", "HD+", "CC", "IC", "FE", "GT", "SE", "PRO", "MAX", "LITE"
     )
 
     // Generic brand canonicalization table
@@ -203,7 +202,7 @@ object DisplayComboParser {
     )
 
     private val PRESERVED_REGION_OR_TAG_TOKENS = setOf(
-        "india", "indian", "global", "china", "cn", "in", "eu", "us",
+        "india", "indian", "global", "china", "cn", "in", "gl", "eu", "us",
         "4g", "5g", "4g / 5g", "4g/5g", "5g / 4g",
         "nfc", "lte", "lcd", "amoled", "oled", "ips lcd", "dual sim",
         "pro", "plus", "lite", "neo", "se"
@@ -258,6 +257,18 @@ object DisplayComboParser {
         "same screen/body/part across different brands",
         "lenovo, moto, motorola, zte, nubia, hmd, tcl",
         "flipkart/amazon/meesho fits-also models",
+        "without extra message",
+        "cross brand compatible",
+        "other brands list",
+        "mobilepartsfinder",
+        "proglide",
+        "site:universaldisplay.in",
+        "site:combodekho.com",
+        "site:mobilepartsfinder.com",
+        "site:proglide.in",
+        "4g 5g pro plus s e t i a g",
+        "model codes oem part code chassis code",
+        "matching phone models list without extra message",
         "ai mode reply for",
         "ask anything",
         "all mode"
@@ -306,7 +317,13 @@ object DisplayComboParser {
         "important fitment",
         "fitment rules",
         "full reference",
-        "reference database"
+        "reference database",
+        "preference for",
+        "service-center",
+        "service center",
+        "which variant",
+        "ask me",
+        "vs."
     )
 
     private val JUNK_SUBSTRINGS = listOf(
@@ -392,6 +409,8 @@ object DisplayComboParser {
         if (clean.contains(' ') || clean.length !in 4..14) return false
         if (!clean.any { it.isLetter() } || !clean.any { it.isDigit() }) return false
         if (clean in EXCLUDED_PART_CODES) return false
+        if (KNOWN_PART_CODE_PREFIX_REGEX.matches(clean)) return true
+        if (GENERIC_MODEL_SHORTHAND_CODE_REGEX.matches(clean)) return false
         if (PHONE_MODEL_NUMBER_CODE.matches(clean)) return false
         if (PHONE_BRAND_REGEX.containsMatchIn(clean)) return false
         if (!ALPHANUM_CODE_SHAPE_REGEX.matches(clean)) return false
@@ -1598,7 +1617,7 @@ object DisplayComboParser {
 
         working = stripTrailingDomain(working)
 
-        if (working.length !in 3..46) return null
+        if (working.length !in 3..42) return null
         if (BARE_NUMBER_REGEX.matches(working)) return null
         if (containsJunk(working)) return null
         if (INNER_PROSE_WORDS_REGEX.containsMatchIn(working)) return null

@@ -98,7 +98,7 @@ enum class ComboConfidence(val label: String) {
 }
 
 enum class SweepMode(val id: String, val label: String, val shortLabel: String) {
-    DEEP("DEEP", "Deep (5–6 prompts)", "Deep 5×"),
+    DEEP("DEEP", "Max Recall (8–10 prompts)", "Max Recall"),
     QUICK("QUICK", "Quick (1 prompt)", "Quick");
 
     companion object {
@@ -123,6 +123,7 @@ data class SweepRoundSpec(
     val label: String,
     val prompt: String,
     val defaultTierTag: String? = null,
+    val isSiteFallback: Boolean = false,
     val isCodePivot: Boolean = false,
     val pivotCode: String? = null
 )
@@ -215,8 +216,10 @@ data class AiModeProbePayload(
 object DisplayComboEngine {
 
     private val MULTI_SPACE = Regex("\\s+")
+    // Block ONLY heavy video streams & analytics trackers during normal hidden sweeps
+    // (never block CSS, fonts, images, or Google/reCAPTCHA JS).
     private val BLOCKED_ASSET_EXT_REGEX = Regex(
-        """\.(?:png|jpe?g|webp|gif|svg|woff2?|ttf|otf|mp4|webm|mp3|m4a|ogg|avif|ico)(?:\?|#|$)""",
+        """\.(?:mp4|webm|m4a|mp3|ogg)(?:\?|#|$)""",
         RegexOption.IGNORE_CASE
     )
     private val BLOCKED_TRACKER_TOKENS = listOf(
@@ -231,19 +234,27 @@ object DisplayComboEngine {
 
     const val PROBE_INTERVAL_MS = 400L
     const val POLL_INTERVAL_MS = 400L
-    const val HARD_TIMEOUT_MS = 11_000L
-    const val PER_PROMPT_TIMEOUT_MS = 11_000L
+    const val HARD_TIMEOUT_MS = 12_000L
+    const val PER_PROMPT_TIMEOUT_MS = 12_000L
     const val LANE_STAGGER_DELAY_MS = 900L
     const val SAME_LANE_HANDOFF_DELAY_MS = 850L
+    const val MIN_JITTERED_PACING_MS = 850L
+    const val MAX_JITTERED_PACING_MS = 1_450L
     const val POST_CAPTCHA_HANDOFF_DELAY_MS = 1_300L
     const val SWEEP_PACING_DELAY_MS = 850L
+    const val LOW_RECALL_SITE_FALLBACK_THRESHOLD = 10
+    const val MAX_DYNAMIC_CODE_PIVOTS = 2
+
+    fun nextJitteredPacingDelayMs(): Long =
+        MIN_JITTERED_PACING_MS + kotlin.random.Random.nextLong(
+            until = (MAX_JITTERED_PACING_MS - MIN_JITTERED_PACING_MS) + 1L
+        )
 
     fun normalizeModelKey(raw: String): String = DisplayComboParser.normalizeModelKey(raw)
 
     /**
-     * Blocks heavy image, font, audio/video, and analytics requests while the WebView is hidden.
-     * Deliberately keeps CSS AND all reCAPTCHA/Google challenge assets intact so Google's
-     * risk check and `getComputedStyle` carousel checks remain accurate.
+     * Blocks only heavy video and analytics requests while the WebView is hidden.
+     * Deliberately keeps CSS, fonts, images, and ALL Google/reCAPTCHA scripts intact.
      */
     fun isBlockedAssetUrl(url: String?): Boolean {
         if (url.isNullOrBlank()) return false
@@ -256,28 +267,55 @@ object DisplayComboEngine {
     }
 
     /**
-     * Adaptive early-exit rule so multi-website sweeps stop cleanly once a strong cross-brand
-     * set is already gathered, saving latency and dramatically cutting Google AI Mode requests.
+     * Short, high-recall 8-prompt core ladder (Prompts 1–7 always run; Prompt 8 runs
+     * automatically when merged models `< 10`; dynamic Prompts 9–10 append at runtime
+     * via [buildCodePivotRoundSpec] when unique hardware/OEM codes are extracted).
      */
-    fun shouldSkipRemainingSweep(
-        completedRounds: Int,
-        totalModels: Int,
-        consecutiveEmptyRounds: Int,
-        recentCaptchaCooldown: Boolean
-    ): Boolean {
-        if (recentCaptchaCooldown && completedRounds >= 2 && totalModels >= 10) return true
-        if (completedRounds >= 3 && totalModels >= 24) return true
-        if (completedRounds >= 3 && totalModels >= 10 && consecutiveEmptyRounds >= 2) return true
-        return false
+    fun buildMaxRecallSweepPlan(
+        model: String,
+        partType: SparePartType
+    ): List<SweepRoundSpec> {
+        val clean = model.trim().replace(MULTI_SPACE, " ").uppercase(Locale.US)
+        if (DisplayComboParser.looksLikePartCode(clean)) {
+            return listOf(buildCodePivotRoundSpec(clean, partType, index = 0))
+        }
+        return SparePartType.buildMaxRecallPrompts(clean, partType).map { step ->
+            SweepRoundSpec(
+                index = step.index,
+                label = step.label,
+                prompt = step.prompt,
+                defaultTierTag = step.defaultTierTag,
+                isSiteFallback = step.isSiteFallback,
+                isCodePivot = step.isCodePivot,
+                pivotCode = step.pivotCode
+            )
+        }
+    }
+
+    fun buildCodePivotRoundSpec(
+        code: String,
+        partType: SparePartType,
+        index: Int
+    ): SweepRoundSpec {
+        val step = SparePartType.buildCodePivotStep(code, partType, index)
+        return SweepRoundSpec(
+            index = step.index,
+            label = step.label,
+            prompt = step.prompt,
+            defaultTierTag = step.defaultTierTag,
+            isSiteFallback = false,
+            isCodePivot = true,
+            pivotCode = step.pivotCode
+        )
     }
 
     /**
-     * Always-on 5-prompt deep sweep plan (or 1 focused code-lookup round if the input is an OEM code).
+     * Always-on short 8–10 prompt max-recall ladder (or 1 focused code-pivot round if input is an OEM code).
      */
     fun buildAlwaysOnSweepPlan(
         model: String,
         partType: SparePartType
-    ): List<SweepRoundSpec> = buildSweepPlan(model, partType, SweepMode.DEEP)
+    ): List<SweepRoundSpec> = buildMaxRecallSweepPlan(model, partType)
 
     /**
      * Phase A ultra-light O(1) DOM probe run every `350ms` with ZERO `cloneNode` allocation.
@@ -717,6 +755,18 @@ object DisplayComboEngine {
                     'same screen/body/part across different brands',
                     'lenovo, moto, motorola, zte, nubia, hmd, tcl',
                     'flipkart/amazon/meesho fits-also models',
+                    'without extra message',
+                    'cross brand compatible',
+                    'other brands list',
+                    'mobilepartsfinder',
+                    'proglide',
+                    'site:universaldisplay.in',
+                    'site:combodekho.com',
+                    'site:mobilepartsfinder.com',
+                    'site:proglide.in',
+                    '4g 5g pro plus s e t i a g',
+                    'model codes oem part code chassis code',
+                    'matching phone models list without extra message',
                     'ai mode reply for',
                     'ask anything',
                     'all mode'
@@ -1122,6 +1172,78 @@ object DisplayComboEngine {
                         items.push({ text: text, sectionHeading: heading });
                     }
                     if (items.length >= 240) break;
+                }
+
+                // Multi-format pass 2: HTML <table> rows joined with " | "
+                var tableRows = [];
+                var seenTableRows = [];
+                if (answerRoots.length > 0) {
+                    for (var trRoot = 0; trRoot < answerRoots.length; trRoot++) {
+                        collectAcrossShadows(answerRoots[trRoot], 'table tr', tableRows, seenTableRows);
+                    }
+                } else {
+                    collectAcrossShadows(document, 'table tr', tableRows, seenTableRows);
+                }
+                for (var tIdx = 0; tIdx < tableRows.length && items.length < 260; tIdx++) {
+                    var row = tableRows[tIdx];
+                    if (isInsideExcludedContainer(row)) continue;
+                    var cells = row.querySelectorAll('th, td');
+                    if (!cells || cells.length === 0) continue;
+                    var rowParts = [];
+                    for (var cIdx = 0; cIdx < cells.length; cIdx++) {
+                        var cellText = cleanCandidateText(cells[cIdx]);
+                        if (cellText && !isEcho(cellText) && !shoppingCardRegex.test(cellText)) {
+                            rowParts.push(cellText);
+                        }
+                    }
+                    var rowJoined = rowParts.join(' | ').trim();
+                    if (rowJoined.length >= 4 && rowJoined.length <= 600 && !isEcho(rowJoined) && phoneBrandHint.test(rowJoined)) {
+                        var rowHeading = findSectionHeadingForListItem(row);
+                        if (!isSkippedHeading(rowHeading)) {
+                            var rowKey = rowHeading.toLowerCase() + '||' + rowJoined.toLowerCase();
+                            if (!seenItems[rowKey] && !seenItemTexts[rowJoined.toLowerCase()]) {
+                                seenItems[rowKey] = true;
+                                seenItemTexts[rowJoined.toLowerCase()] = true;
+                                items.push({ text: rowJoined, sectionHeading: rowHeading });
+                            }
+                        }
+                    }
+                }
+
+                // Multi-format pass 3: <p> and leaf <div> blocks containing bullets, colon-prefix series,
+                // or slash-separated multi-model runs (preserving inline dotted-underline entities!)
+                var blockNodes = [];
+                var seenBlockNodes = [];
+                if (answerRoots.length > 0) {
+                    for (var br = 0; br < answerRoots.length; br++) {
+                        collectAcrossShadows(answerRoots[br], 'p, div', blockNodes, seenBlockNodes);
+                    }
+                } else {
+                    collectAcrossShadows(document, 'p, div', blockNodes, seenBlockNodes);
+                }
+                for (var bIdx = 0; bIdx < blockNodes.length && items.length < 280; bIdx++) {
+                    var blk = blockNodes[bIdx];
+                    if (isInsideExcludedContainer(blk) || isShoppingOrMediaCard(blk)) continue;
+                    // Skip container divs wrapping lists/tables/paragraphs to avoid duplicate mega-blocks
+                    if (blk.querySelector && blk.querySelector('li, table, ul, ol, p')) continue;
+                    var blkRaw = (blk.innerText || blk.textContent || '').replace(/[\u00A0\s]+/g, ' ').trim();
+                    if (blkRaw.length < 4 || blkRaw.length > 600 || isEcho(blkRaw) || shoppingCardRegex.test(blkRaw)) continue;
+                    var blkLower = blkRaw.toLowerCase();
+                    if (blkLower.indexOf('let me know') !== -1 || blkLower.indexOf('ask anything') !== -1 || blkLower.indexOf('if you need') !== -1) continue;
+                    var isBulletBlock = /^[•\-*▪▸→·]\s+/.test(blkRaw);
+                    var isColonSeriesBlock = /^[A-Za-z0-9 &()\/-]{2,42}:\s+\S+/.test(blkRaw) && phoneBrandHint.test(blkRaw);
+                    var isSlashModelRun = blkRaw.indexOf('/') !== -1 && phoneBrandHint.test(blkRaw);
+                    if (!isBulletBlock && !isColonSeriesBlock && !isSlashModelRun) continue;
+                    var blkClean = cleanCandidateText(blk);
+                    if (blkClean.length < 4 || blkClean.length > 600 || isEcho(blkClean) || referenceDbRegex.test(blkClean)) continue;
+                    var blkHeading = findSectionHeadingForListItem(blk);
+                    if (isSkippedHeading(blkHeading)) continue;
+                    var bkKey = blkHeading.toLowerCase() + '||' + blkClean.toLowerCase();
+                    if (!seenItems[bkKey] && !seenItemTexts[blkClean.toLowerCase()]) {
+                        seenItems[bkKey] = true;
+                        seenItemTexts[blkClean.toLowerCase()] = true;
+                        items.push({ text: blkClean, sectionHeading: blkHeading });
+                    }
                 }
 
                 // Read cleaned non-echo answer text across ALL turn containers (for part codes, follow-ups & noDataMessage)
@@ -1705,8 +1827,8 @@ object AiModeWebViewPool {
                     setSupportZoom(true)
                     builtInZoomControls = true
                     displayZoomControls = false
-                    loadsImagesAutomatically = interactive
-                    blockNetworkImage = !interactive
+                    loadsImagesAutomatically = true
+                    blockNetworkImage = false
                 }
                 if (interactive) {
                     wv.setInitialScale(0)
@@ -1796,8 +1918,10 @@ object AiModeWebViewPool {
                     javaScriptCanOpenWindowsAutomatically = false
                     setSupportMultipleWindows(false)
                     mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                    loadsImagesAutomatically = false
-                    blockNetworkImage = true
+                    // Keep CSS, fonts, and images intact during normal sweeps & verification
+                    // (only heavy video + analytics are filtered via isBlockedAssetUrl).
+                    loadsImagesAutomatically = true
+                    blockNetworkImage = false
                     mediaPlaybackRequiresUserGesture = true
                     cacheMode = WebSettings.LOAD_DEFAULT
                     // Keep genuine default Android System WebView User-Agent (no spoofed UA strings).
@@ -1893,8 +2017,8 @@ object AiModeWebViewPool {
                 val wv = lanes[i] ?: continue
                 runCatching {
                     wv.stopLoading()
-                    wv.settings.loadsImagesAutomatically = false
-                    wv.settings.blockNetworkImage = true
+                    wv.settings.loadsImagesAutomatically = true
+                    wv.settings.blockNetworkImage = false
                     wv.loadUrl("about:blank")
                     attachToRootHostLocked(wv)
                 }

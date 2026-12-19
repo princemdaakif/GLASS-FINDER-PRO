@@ -357,20 +357,16 @@ private fun partsTextStyle(
 )
 
 private suspend fun evaluateJsSuspended(webView: WebView, script: String): String? =
-    withTimeoutOrNull(900L) {
-        suspendCancellableCoroutine { cont ->
-            try {
-                webView.post {
-                    try {
-                        webView.evaluateJavascript(script) { raw ->
-                            if (cont.isActive) cont.resume(raw)
-                        }
-                    } catch (_: Exception) {
-                        if (cont.isActive) cont.resume(null)
+    withContext(Dispatchers.Main.immediate) {
+        withTimeoutOrNull(900L) {
+            suspendCancellableCoroutine { cont ->
+                try {
+                    webView.evaluateJavascript(script) { raw ->
+                        if (cont.isActive) cont.resume(raw)
                     }
+                } catch (_: Exception) {
+                    if (cont.isActive) cont.resume(null)
                 }
-            } catch (_: Exception) {
-                if (cont.isActive) cont.resume(null)
             }
         }
     }
@@ -683,24 +679,11 @@ fun DisplayComboScreen(
         promptsTotal = total.coerceAtLeast(1)
     )
 
-    fun mergeRoundIntoAccumulator(
-        payload: AiModeExtractionPayload,
-        roundSpec: SweepRoundSpec?,
-        targetModel: String,
-        targetPart: SparePartType,
-        currentUrl: String,
-        nowMs: Long = System.currentTimeMillis()
+    fun mergeExtractedResultIntoAccumulator(
+        parsed: DisplayComboResult,
+        payloadSources: List<String>,
+        roundSpec: SweepRoundSpec?
     ): Pair<Int, Int> {
-        val parsed = DisplayComboParser.extractComboResultForPart(
-            rawText = payload.text,
-            queryModel = targetModel,
-            sparePart = targetPart,
-            sourceUrl = currentUrl,
-            bullets = payload.bullets,
-            bulletItems = payload.bulletItems,
-            timestampMs = nowMs,
-            defaultTierTag = roundSpec?.defaultTierTag
-        )
         if (parsed.compatibleModels.isNotEmpty()) {
             accumulatedModels = DisplayComboEngine.mergeCompatibleModelLists(
                 existing = accumulatedModels,
@@ -715,8 +698,8 @@ fun DisplayComboScreen(
                 .distinctBy { it.uppercase(Locale.US) }
                 .take(16)
         }
-        if (payload.sources.isNotEmpty()) {
-            accumulatedSources = (accumulatedSources + payload.sources).distinct().take(30)
+        if (payloadSources.isNotEmpty()) {
+            accumulatedSources = (accumulatedSources + payloadSources).distinct().take(30)
         }
         if (parsed.notes.isNotBlank()) {
             val newNotes = parsed.notes.lineSequence()
@@ -743,6 +726,58 @@ fun DisplayComboScreen(
             accumulatedExcerpt = combined.take(8000)
         }
         return parsed.compatibleModels.size to parsed.partCodes.size
+    }
+
+    suspend fun mergeParsedRoundIntoAccumulator(
+        payload: AiModeExtractionPayload,
+        roundSpec: SweepRoundSpec?,
+        targetModel: String,
+        targetPart: SparePartType,
+        currentUrl: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): Pair<Int, Int> {
+        val parsed = withContext(Dispatchers.Default) {
+            DisplayComboParser.extractComboResultForPart(
+                rawText = payload.text,
+                queryModel = targetModel,
+                sparePart = targetPart,
+                sourceUrl = currentUrl,
+                bullets = payload.bullets,
+                bulletItems = payload.bulletItems,
+                timestampMs = nowMs,
+                defaultTierTag = roundSpec?.defaultTierTag
+            )
+        }
+        return mergeExtractedResultIntoAccumulator(
+            parsed = parsed,
+            payloadSources = payload.sources,
+            roundSpec = roundSpec
+        )
+    }
+
+    fun mergeRoundIntoAccumulator(
+        payload: AiModeExtractionPayload,
+        roundSpec: SweepRoundSpec?,
+        targetModel: String,
+        targetPart: SparePartType,
+        currentUrl: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): Pair<Int, Int> {
+        val parsed = DisplayComboParser.extractComboResultForPart(
+            rawText = payload.text,
+            queryModel = targetModel,
+            sparePart = targetPart,
+            sourceUrl = currentUrl,
+            bullets = payload.bullets,
+            bulletItems = payload.bulletItems,
+            timestampMs = nowMs,
+            defaultTierTag = roundSpec?.defaultTierTag
+        )
+        return mergeExtractedResultIntoAccumulator(
+            parsed = parsed,
+            payloadSources = payload.sources,
+            roundSpec = roundSpec
+        )
     }
 
     fun commitSweepResults(
@@ -816,9 +851,12 @@ fun DisplayComboScreen(
     }
 
     /**
-     * Launches the 2-lane staggered parallel sweep starting from [startIndices].
-     * Each lane executes Phase A (`350ms` O(1) probe) -> Phase B (full extractor only when
-     * `hasBar == true` OR `len` stabilized for `2` ticks = `700ms`).
+     * Launches the single persistent pooled `WebView` sequential **8–10 prompt max-recall ladder**
+     * starting from [startIndices]:
+     * - Always runs Prompts 1–7.
+     * - Runs Prompt 8 (`Site Search` fallback) automatically when merged models `< 10`.
+     * - Dynamically appends up to 2 `Code-Pivot` rounds (Prompts 9–10) when unique hardware codes are found.
+     * - Flushes cookies after every successful prompt and paces with jittered `850..1450 ms` delays.
      */
     fun launchSweepFromQueue(
         gen: Int,
@@ -828,247 +866,245 @@ fun DisplayComboScreen(
         targetPart: SparePartType,
         reuseCurrentPageFirstForRound: Int? = null
     ) {
-        val mergeMutex = Mutex()
-        val completedAtomic = AtomicInteger(sweepCompletedRounds)
-        val consecutiveEmptyAtomic = AtomicInteger(0)
+        val dynamicPlan = plan.toMutableList()
         val pendingQueue = ArrayDeque(startIndices)
-        val pausedFlag = java.util.concurrent.atomic.AtomicBoolean(false)
-        val adaptedEarlyStop = java.util.concurrent.atomic.AtomicBoolean(false)
+        val pivotedCodes = dynamicPlan.mapNotNull { it.pivotCode?.uppercase(Locale.US) }.toMutableSet()
+        var dynamicPivotsAdded = dynamicPlan.count { it.isCodePivot && it.index >= 8 }
+        var completedCount = sweepCompletedRounds
+        val isSingleCodeOnlyPlan = dynamicPlan.size == 1 && dynamicPlan.first().isCodePivot
 
         sweepJob?.cancel()
         sweepJob = scope.launch {
             try {
-                val laneCount = minOf(AiModeWebViewPool.currentMaxLanes(), pendingQueue.size.coerceAtLeast(1))
-                coroutineScope {
-                    for (laneIdx in 0 until laneCount) {
-                        launch {
-                            // Stagger Lane 1 gently so Google never sees burst concurrent hits
-                            if (laneIdx == 1) delay(DisplayComboEngine.LANE_STAGGER_DELAY_MS)
-                            var handledCount = 0
-                            while (isActive && sweepGeneration == gen && !pausedFlag.get() && !adaptedEarlyStop.get()) {
-                                val roundIdx = mergeMutex.withLock {
-                                    if (pendingQueue.isEmpty()) null else pendingQueue.removeFirst()
-                                } ?: break
-                                val roundSpec = plan[roundIdx]
-                                val url = DisplayComboEngine.buildSearchPromptUrl(roundSpec.prompt)
-                                val wv = AiModeWebViewPool.acquireOrCreate(context, laneIdx) ?: break
+                var handledCount = 0
+                val laneIdx = 0
+                while (isActive && sweepGeneration == gen && pendingQueue.isNotEmpty()) {
+                    val roundIdx = pendingQueue.removeFirst()
+                    if (roundIdx !in dynamicPlan.indices) continue
+                    val roundSpec = dynamicPlan[roundIdx]
 
-                                val shouldReuseCurrentPage = reuseCurrentPageFirstForRound == roundIdx && handledCount == 0
-                                if (handledCount > 0) {
-                                    val handoffDelay = if (AiModeWebViewPool.hasRecentCaptchaCooldown()) {
-                                        DisplayComboEngine.POST_CAPTCHA_HANDOFF_DELAY_MS
-                                    } else {
-                                        DisplayComboEngine.SAME_LANE_HANDOFF_DELAY_MS
-                                    }
-                                    delay(handoffDelay)
-                                    if (!isActive || sweepGeneration != gen || pausedFlag.get() || adaptedEarlyStop.get()) break
-                                }
-                                handledCount++
+                    // Prompt 8 (Site Search Fallback): auto-run ONLY when merged models < 10
+                    if (roundSpec.isSiteFallback &&
+                        accumulatedModels.size >= DisplayComboEngine.LOW_RECALL_SITE_FALLBACK_THRESHOLD
+                    ) {
+                        completedCount++
+                        sweepCompletedRounds = completedCount
+                        sweepStatuses = sweepStatuses.mapIndexed { i, st ->
+                            if (i == roundIdx) SweepRoundStatus.DONE_EMPTY else st
+                        }
+                        continue
+                    }
 
-                                mergeMutex.withLock {
-                                    if (sweepGeneration != gen || pausedFlag.get()) return@withLock
-                                    sweepStatuses = sweepStatuses.mapIndexed { i, st ->
-                                        if (i == roundIdx) SweepRoundStatus.RUNNING else st
-                                    }
-                                    val doneCount = completedAtomic.get()
-                                    val totalCount = plan.size
-                                    statusText = if (totalCount > 1) {
-                                        "Step ${(doneCount + 1).coerceAtMost(totalCount)}/$totalCount • Finding models…"
-                                    } else {
-                                        "Finding matches for $model…"
-                                    }
-                                    if (laneIdx == 0) activeLookupUrl = url
-                                }
+                    val wv = withContext(Dispatchers.Main.immediate) {
+                        AiModeWebViewPool.acquireOrCreate(context, laneIdx)
+                    } ?: break
 
-                                // If the user just solved CAPTCHA on this WebView, check whether
-                                // Google already redirected to the AI Mode results page before reloading.
-                                var needsLoadUrl = true
-                                if (shouldReuseCurrentPage) {
-                                    val postCaptchaProbe = DisplayComboEngine.parseProbePayload(
-                                        evaluateJsSuspended(wv, DisplayComboEngine.buildLightProbeJs())
-                                    )
-                                    val currentHref = wv.url.orEmpty().lowercase(Locale.US)
-                                    val alreadyOnSearch = currentHref.contains("/search?") && !currentHref.contains("/sorry/")
-                                    if (!postCaptchaProbe.blocked && alreadyOnSearch) {
-                                        needsLoadUrl = false
-                                    }
-                                }
-                                if (needsLoadUrl) {
-                                    wv.post {
-                                        try {
-                                            wv.loadUrl(url)
-                                        } catch (_: Exception) {
-                                        }
-                                    }
-                                }
+                    val shouldReuseCurrentPage = reuseCurrentPageFirstForRound == roundIdx && handledCount == 0
+                    if (handledCount > 0) {
+                        val jitterDelay = DisplayComboEngine.nextJitteredPacingDelayMs()
+                        delay(jitterDelay)
+                        if (!isActive || sweepGeneration != gen) break
+                    }
+                    handledCount++
 
-                                val roundStart = System.currentTimeMillis()
-                                var lastLen = -1
-                                var lenStableTicks = 0
-                                var barStableTicks = 0
-                                var lastPayload: AiModeExtractionPayload? = null
-                                var hitBlock = false
-                                var blockReason = ""
+                    val url = DisplayComboEngine.buildSearchPromptUrl(roundSpec.prompt)
+                    sweepStatuses = sweepStatuses.mapIndexed { i, st ->
+                        if (i == roundIdx) SweepRoundStatus.RUNNING else st
+                    }
+                    activeLookupUrl = url
+                    statusText = if (dynamicPlan.size > 1) {
+                        "Step ${(completedCount + 1).coerceAtMost(dynamicPlan.size)}/${dynamicPlan.size} • ${roundSpec.label}"
+                    } else {
+                        roundSpec.label
+                    }
+                    lane0Progress = 12
 
-                                delay(DisplayComboEngine.PROBE_INTERVAL_MS)
-                                while (isActive && sweepGeneration == gen && !pausedFlag.get()) {
-                                    val elapsed = (System.currentTimeMillis() - roundStart).coerceAtLeast(0L)
-                                    if (elapsed >= DisplayComboEngine.PER_PROMPT_TIMEOUT_MS) break
-
-                                    // Phase A: O(1) ultra-light JS probe (zero cloneNode allocation!)
-                                    val rawProbe = evaluateJsSuspended(wv, DisplayComboEngine.buildLightProbeJs())
-                                    if (!isActive || sweepGeneration != gen || pausedFlag.get()) break
-                                    val probe = DisplayComboEngine.parseProbePayload(rawProbe)
-
-                                    if (probe.blocked) {
-                                        hitBlock = true
-                                        blockReason = probe.blockReason
-                                        break
-                                    }
-
-                                    if (probe.len > 0 && probe.len == lastLen) {
-                                        lenStableTicks++
-                                    } else {
-                                        lastLen = probe.len
-                                        lenStableTicks = if (probe.len > 0) 1 else 0
-                                    }
-                                    if (probe.hasBar) {
-                                        barStableTicks++
-                                    } else {
-                                        barStableTicks = 0
-                                    }
-
-                                    val shouldExtractNow = probe.hasBar || probe.noData || (probe.len > 40 && lenStableTicks >= 2)
-                                    if (shouldExtractNow) {
-                                        // Phase B: Full DOM extractor run ONLY when stable or feedback bar appears
-                                        val rawExtract = evaluateJsSuspended(wv, DisplayComboEngine.buildExtractionJs())
-                                        if (!isActive || sweepGeneration != gen || pausedFlag.get()) break
-                                        val payload = DisplayComboEngine.parseJsPayloadDetailed(rawExtract)
-                                        if (payload.blocked) {
-                                            hitBlock = true
-                                            blockReason = payload.blockReason
-                                            break
-                                        }
-                                        if (payload.bullets.isNotEmpty() || payload.noDataMessage || payload.hasFeedbackBar || payload.text.length >= 40) {
-                                            lastPayload = payload
-                                        }
-                                        // Stop immediately on feedback bar (1 stability tick = 350ms) OR noDataMessage
-                                        if ((probe.hasBar && barStableTicks >= 1) || payload.noDataMessage) {
-                                            break
-                                        }
-                                    }
-
-                                    delay(DisplayComboEngine.PROBE_INTERVAL_MS)
-                                }
-
-                                if (hitBlock) {
-                                    // Safety Guard: mark cooldown, drop to 1 gentle lane, preserve every merged model
-                                    if (pausedFlag.compareAndSet(false, true)) {
-                                        AiModeWebViewPool.markCaptchaTriggered()
-                                        mergeMutex.withLock {
-                                            sweepPausedAtIndex = roundIdx
-                                            isSweepPaused = true
-                                            needsUserAction = true
-                                            captchaLaneIndex = laneIdx
-                                            showCaptchaSheet = true
-                                            userActionBanner = if (blockReason == "consent") {
-                                                "Accept consent below, then tap Continue."
-                                            } else {
-                                                "Complete verification below, then tap Continue."
-                                            }
-                                            statusText = if (blockReason == "consent") "Paused for consent" else "Paused for verification"
-                                            sweepStatuses = sweepStatuses.mapIndexed { i, st ->
-                                                if (i == roundIdx) SweepRoundStatus.PAUSED_BLOCKED else st
-                                            }
-                                        }
-                                    }
-                                    break
-                                }
-
-                                if (!isActive || sweepGeneration != gen || pausedFlag.get()) break
-
-                                // Final extraction safety pass if probe timed out before Phase B ran
-                                if (lastPayload == null) {
-                                    val finalRaw = evaluateJsSuspended(wv, DisplayComboEngine.buildExtractionJs())
-                                    val finalPayload = DisplayComboEngine.parseJsPayloadDetailed(finalRaw)
-                                    if (finalPayload.bullets.isNotEmpty() || finalPayload.text.length >= 20) {
-                                        lastPayload = finalPayload
-                                    }
-                                }
-
-                                val currentUrl = wv.url ?: url
-                                var foundInRound = false
-                                mergeMutex.withLock {
-                                    if (sweepGeneration != gen || pausedFlag.get()) return@withLock
-                                    val prevModelCount = accumulatedModels.size
-                                    val roundPayload = lastPayload
-                                    if (roundPayload != null) {
-                                        val (rm, rc) = mergeRoundIntoAccumulator(
-                                            payload = roundPayload,
-                                            roundSpec = roundSpec,
-                                            targetModel = model,
-                                            targetPart = targetPart,
-                                            currentUrl = currentUrl
-                                        )
-                                        foundInRound = rm > 0 || rc > 0
-                                    }
-                                    val gainedModels = (accumulatedModels.size - prevModelCount) > 0
-                                    val emptyStreak = if (gainedModels) {
-                                        consecutiveEmptyAtomic.set(0)
-                                        0
-                                    } else {
-                                        consecutiveEmptyAtomic.incrementAndGet()
-                                    }
-                                    val doneNow = completedAtomic.incrementAndGet()
-                                    sweepCompletedRounds = doneNow
-                                    sweepStatuses = sweepStatuses.mapIndexed { i, st ->
-                                        if (i == roundIdx) {
-                                            if (foundInRound) SweepRoundStatus.DONE_WITH_MODELS else SweepRoundStatus.DONE_EMPTY
-                                        } else st
-                                    }
-                                    // Progressive Live Streaming: push results right after ANY prompt finishes with >= 1 model!
-                                    if (accumulatedModels.isNotEmpty() || accumulatedCodes.isNotEmpty()) {
-                                        activeResult = buildLiveResultSnapshot(
-                                            model = model,
-                                            targetPart = targetPart,
-                                            completed = doneNow,
-                                            total = plan.size,
-                                            sourceUrl = currentUrl
-                                        )
-                                        activeSources = accumulatedSources
-                                    }
-                                    val canEarlyStop = pendingQueue.isNotEmpty() &&
-                                        DisplayComboEngine.shouldSkipRemainingSweep(
-                                            completedRounds = doneNow,
-                                            totalModels = accumulatedModels.size,
-                                            consecutiveEmptyRounds = emptyStreak,
-                                            recentCaptchaCooldown = AiModeWebViewPool.hasRecentCaptchaCooldown()
-                                        )
-                                    if (canEarlyStop) {
-                                        pendingQueue.clear()
-                                        adaptedEarlyStop.set(true)
-                                        statusText = "Found ${accumulatedModels.size} models (fast sweep)"
-                                    } else {
-                                        statusText = if (plan.size > 1 && doneNow < plan.size) {
-                                            "Step ${(doneNow + 1).coerceAtMost(plan.size)}/${plan.size} • Finding models…"
-                                        } else {
-                                            "Finalizing ${accumulatedModels.size} models…"
-                                        }
-                                    }
-                                }
+                    // If user just solved CAPTCHA on this WebView, check whether Google already
+                    // redirected to the AI Mode results page before reloading.
+                    var needsLoadUrl = true
+                    if (shouldReuseCurrentPage) {
+                        val rawReuse = evaluateJsSuspended(wv, DisplayComboEngine.buildLightProbeJs())
+                        val reuseProbe = withContext(Dispatchers.Default) {
+                            DisplayComboEngine.parseProbePayload(rawReuse)
+                        }
+                        val currentHref = withContext(Dispatchers.Main.immediate) {
+                            wv.url.orEmpty().lowercase(Locale.US)
+                        }
+                        if (!reuseProbe.blocked && currentHref.contains("/search?") && !currentHref.contains("/sorry/")) {
+                            needsLoadUrl = false
+                        }
+                    }
+                    if (needsLoadUrl) {
+                        withContext(Dispatchers.Main.immediate) {
+                            try {
+                                wv.loadUrl(url)
+                            } catch (_: Exception) {
                             }
                         }
                     }
+
+                    val roundStart = System.currentTimeMillis()
+                    var lastLen = -1
+                    var lenStableTicks = 0
+                    var barStableTicks = 0
+                    var lastPayload: AiModeExtractionPayload? = null
+                    var hitBlock = false
+                    var blockReason = ""
+
+                    delay(DisplayComboEngine.PROBE_INTERVAL_MS)
+                    while (isActive && sweepGeneration == gen) {
+                        val elapsed = (System.currentTimeMillis() - roundStart).coerceAtLeast(0L)
+                        lane0Progress = (12 + ((elapsed * 82L) / DisplayComboEngine.PER_PROMPT_TIMEOUT_MS).toInt()).coerceIn(12, 95)
+                        if (elapsed >= DisplayComboEngine.PER_PROMPT_TIMEOUT_MS) break
+
+                        // Phase A: lightweight 400ms probe
+                        val rawProbe = evaluateJsSuspended(wv, DisplayComboEngine.buildLightProbeJs())
+                        if (!isActive || sweepGeneration != gen) break
+                        val probe = withContext(Dispatchers.Default) {
+                            DisplayComboEngine.parseProbePayload(rawProbe)
+                        }
+
+                        if (probe.blocked) {
+                            hitBlock = true
+                            blockReason = probe.blockReason
+                            break
+                        }
+
+                        if (probe.len > 0 && probe.len == lastLen) {
+                            lenStableTicks++
+                        } else {
+                            lastLen = probe.len
+                            lenStableTicks = if (probe.len > 0) 1 else 0
+                        }
+                        if (probe.hasBar) barStableTicks++ else barStableTicks = 0
+
+                        val shouldExtractNow = probe.hasBar || probe.noData || (probe.len > 40 && lenStableTicks >= 2)
+                        if (shouldExtractNow) {
+                            // Phase B: full multi-format DOM parse on Dispatchers.Default
+                            val rawExtract = evaluateJsSuspended(wv, DisplayComboEngine.buildExtractionJs())
+                            if (!isActive || sweepGeneration != gen) break
+                            val payload = withContext(Dispatchers.Default) {
+                                DisplayComboEngine.parseJsPayloadDetailed(rawExtract)
+                            }
+                            if (payload.blocked) {
+                                hitBlock = true
+                                blockReason = payload.blockReason
+                                break
+                            }
+                            if (payload.bullets.isNotEmpty() || payload.noDataMessage || payload.hasFeedbackBar || payload.text.length >= 40) {
+                                lastPayload = payload
+                            }
+                            if ((probe.hasBar && barStableTicks >= 1) || payload.noDataMessage) {
+                                break
+                            }
+                        }
+
+                        delay(DisplayComboEngine.PROBE_INTERVAL_MS)
+                    }
+
+                    if (hitBlock) {
+                        AiModeWebViewPool.markCaptchaTriggered()
+                        sweepPausedAtIndex = roundIdx
+                        isSweepPaused = true
+                        needsUserAction = true
+                        captchaLaneIndex = laneIdx
+                        showCaptchaSheet = true
+                        userActionBanner = if (blockReason == "consent") {
+                            "Accept consent below to continue automatically."
+                        } else {
+                            "Verify below — remaining steps resume automatically once done."
+                        }
+                        statusText = if (blockReason == "consent") "Paused for consent" else "Paused for verification"
+                        sweepStatuses = sweepStatuses.mapIndexed { i, st ->
+                            if (i == roundIdx) SweepRoundStatus.PAUSED_BLOCKED else st
+                        }
+                        return@launch
+                    }
+
+                    if (!isActive || sweepGeneration != gen) return@launch
+
+                    // Final extraction safety pass if probe timed out before Phase B completed
+                    if (lastPayload == null) {
+                        val finalRaw = evaluateJsSuspended(wv, DisplayComboEngine.buildExtractionJs())
+                        val finalPayload = withContext(Dispatchers.Default) {
+                            DisplayComboEngine.parseJsPayloadDetailed(finalRaw)
+                        }
+                        if (finalPayload.bullets.isNotEmpty() || finalPayload.text.length >= 20) {
+                            lastPayload = finalPayload
+                        }
+                    }
+
+                    // Persist session cookies after every successful prompt
+                    AiModeWebViewPool.flushCookies()
+
+                    val currentUrl = withContext(Dispatchers.Main.immediate) { wv.url ?: url }
+                    var gainedInRound = false
+                    val prevModels = accumulatedModels.size
+                    val roundPayload = lastPayload
+                    if (roundPayload != null) {
+                        val (rm, rc) = mergeParsedRoundIntoAccumulator(
+                            payload = roundPayload,
+                            roundSpec = roundSpec,
+                            targetModel = model,
+                            targetPart = targetPart,
+                            currentUrl = currentUrl
+                        )
+                        gainedInRound = (accumulatedModels.size > prevModels) || (rm > 0 || rc > 0)
+                    }
+
+                    // Dynamic Code-Pivot #1 & #2 (Prompts 9–10 max) when unique hardware codes are found
+                    if (!isSingleCodeOnlyPlan && dynamicPivotsAdded < DisplayComboEngine.MAX_DYNAMIC_CODE_PIVOTS && dynamicPlan.size < 10) {
+                        val nextCode = DisplayComboEngine.selectTopCodePivot(
+                            codes = accumulatedCodes,
+                            alreadyPivoted = pivotedCodes,
+                            queryModel = model
+                        )
+                        if (nextCode != null) {
+                            pivotedCodes.add(nextCode.uppercase(Locale.US))
+                            val newSpec = DisplayComboEngine.buildCodePivotRoundSpec(
+                                code = nextCode,
+                                partType = targetPart,
+                                index = dynamicPlan.size
+                            )
+                            dynamicPlan.add(newSpec)
+                            pendingQueue.addLast(newSpec.index)
+                            sweepQueue = dynamicPlan.toList()
+                            sweepStatuses = sweepStatuses + SweepRoundStatus.PENDING
+                            dynamicPivotsAdded++
+                        }
+                    }
+
+                    completedCount++
+                    sweepCompletedRounds = completedCount
+                    sweepStatuses = sweepStatuses.mapIndexed { i, st ->
+                        if (i == roundIdx) {
+                            if (gainedInRound) SweepRoundStatus.DONE_WITH_MODELS else SweepRoundStatus.DONE_EMPTY
+                        } else st
+                    }
+                    // Stream results live immediately after Prompt 1 finishes!
+                    if (accumulatedModels.isNotEmpty() || accumulatedCodes.isNotEmpty()) {
+                        activeResult = buildLiveResultSnapshot(
+                            model = model,
+                            targetPart = targetPart,
+                            completed = completedCount,
+                            total = dynamicPlan.size,
+                            sourceUrl = currentUrl
+                        )
+                        activeSources = accumulatedSources
+                    }
+                    statusText = if (pendingQueue.isNotEmpty()) {
+                        val nextSpec = dynamicPlan.getOrNull(pendingQueue.first())
+                        "Step ${(completedCount + 1).coerceAtMost(dynamicPlan.size)}/${dynamicPlan.size} • ${nextSpec?.label ?: "Finding models…"}"
+                    } else {
+                        "Finalizing ${accumulatedModels.size} models…"
+                    }
                 }
 
-                if (sweepGeneration == gen && !pausedFlag.get() && isActive) {
-                    val toast = if (adaptedEarlyStop.get() && accumulatedModels.isNotEmpty()) {
-                        "Found ${accumulatedModels.size} models (smart adaptive sweep)"
-                    } else null
-                    commitSweepResults(isPartialStop = false, customToast = toast)
+                if (sweepGeneration == gen && isActive && !isSweepPaused) {
+                    commitSweepResults(isPartialStop = false)
                 }
-            } catch (_: CancellationException) {
-                // Cancelled cleanly by user Stop & Show, Cancel, or leaving screen
+            } catch (ce: CancellationException) {
+                throw ce
             }
         }
     }
@@ -1191,17 +1227,117 @@ fun DisplayComboScreen(
         )
     }
 
-    fun submitCodeLookup(code: String, partType: SparePartType) {
+    fun submitCodeLookup(code: String, partType: SparePartType, mergeIntoCurrent: Boolean = true) {
         val cleanCode = DisplayComboEngine.normalizeModelKey(code)
         if (cleanCode.length < 3) return
-        queryText = cleanCode
-        selectedPart = partType
-        if (partType in EXTRA_SPARE_PARTS) showMoreParts = true
         focusManager.clearFocus()
         keyboard?.hide()
         errorBanner = null
         activeTab = DisplayComboTab.SEARCH
+
+        val existing = activeResult
+        if (mergeIntoCurrent && existing != null && existing.sparePart == partType) {
+            // Merge new code-lookup matches into the existing result list without wiping it
+            sweepGeneration++
+            val myGen = sweepGeneration
+            sweepJob?.cancel()
+            sweepJob = null
+            AiModeWebViewPool.claimSweep(ownerTag) {
+                sweepGeneration++
+                sweepJob?.cancel()
+                sweepJob = null
+                isSearching = false
+                isSweepPaused = false
+                needsUserAction = false
+                userActionBanner = ""
+            }
+            accumulatedModels = existing.compatibleModels
+            accumulatedCodes = existing.partCodes
+            accumulatedSources = activeSources
+            accumulatedNotes = existing.notes.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
+            accumulatedPanelSummary = existing.panelSummary
+            accumulatedExcerpt = existing.rawExcerpt
+            activeLookupModel = existing.displayModel
+            activeLookupPart = partType
+
+            val codePlan = listOf(DisplayComboEngine.buildCodePivotRoundSpec(cleanCode, partType, index = 0))
+            sweepQueue = codePlan
+            sweepCompletedRounds = 0
+            sweepPausedAtIndex = -1
+            sweepStatuses = listOf(SweepRoundStatus.PENDING)
+            isSweepPaused = false
+            isSearching = true
+            lookupStartedAtMs = System.currentTimeMillis()
+            lookupElapsedSec = 0
+            statusText = "Checking code $cleanCode…"
+            launchSweepFromQueue(
+                gen = myGen,
+                plan = codePlan,
+                startIndices = listOf(0),
+                model = existing.displayModel,
+                targetPart = partType
+            )
+            return
+        }
+
+        queryText = cleanCode
+        selectedPart = partType
+        if (partType in EXTRA_SPARE_PARTS) showMoreParts = true
         triggerLiveLookup(cleanCode, partType, isCodeLookup = true)
+    }
+
+    fun searchAllPartCodes(codes: List<String>, partType: SparePartType) {
+        val unique = codes.map { DisplayComboEngine.normalizeModelKey(it) }
+            .filter { it.length >= 3 }
+            .distinct()
+            .take(4)
+        if (unique.isEmpty()) return
+        val existing = activeResult ?: return
+        focusManager.clearFocus()
+        keyboard?.hide()
+        errorBanner = null
+        activeTab = DisplayComboTab.SEARCH
+
+        sweepGeneration++
+        val myGen = sweepGeneration
+        sweepJob?.cancel()
+        sweepJob = null
+        AiModeWebViewPool.claimSweep(ownerTag) {
+            sweepGeneration++
+            sweepJob?.cancel()
+            sweepJob = null
+            isSearching = false
+            isSweepPaused = false
+            needsUserAction = false
+            userActionBanner = ""
+        }
+
+        accumulatedModels = existing.compatibleModels
+        accumulatedCodes = existing.partCodes
+        accumulatedSources = activeSources
+        accumulatedNotes = existing.notes.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
+        accumulatedPanelSummary = existing.panelSummary
+        accumulatedExcerpt = existing.rawExcerpt
+        activeLookupModel = existing.displayModel
+        activeLookupPart = partType
+
+        val plan = unique.mapIndexed { idx, c -> DisplayComboEngine.buildCodePivotRoundSpec(c, partType, idx) }
+        sweepQueue = plan
+        sweepCompletedRounds = 0
+        sweepPausedAtIndex = -1
+        sweepStatuses = plan.indices.map { SweepRoundStatus.PENDING }
+        isSweepPaused = false
+        isSearching = true
+        lookupStartedAtMs = System.currentTimeMillis()
+        lookupElapsedSec = 0
+        statusText = "Step 1/${plan.size} • Code Pivot (${unique.first()})"
+        launchSweepFromQueue(
+            gen = myGen,
+            plan = plan,
+            startIndices = plan.indices.toList(),
+            model = existing.displayModel,
+            targetPart = partType
+        )
     }
 
     fun submitSearch(rawModel: String, partOverride: SparePartType = selectedPart, forceLive: Boolean = false) {
@@ -1836,9 +1972,10 @@ fun DisplayComboScreen(
                                                             .testTag("sweep_stop_and_show_btn")
                                                     ) {
                                                         Text(
-                                                            "Stop & Show",
-                                                            style = partsTextStyle(12f, FontWeight.Bold, colors.onAccent),
-                                                            maxLines = 1
+                                                            "Stop & Show (${accumulatedModels.size})",
+                                                            style = partsTextStyle(12f, FontWeight.Bold, colors.onAccent, tabular = true),
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
                                                         )
                                                     }
                                                     if (needsUserAction && isSweepPaused) {
@@ -2006,8 +2143,9 @@ fun DisplayComboScreen(
                                                     }
                                                 },
                                                 onShareWhatsApp = shareWhatsApp,
-                                                onRecheckLive = { triggerLiveLookup(res.displayModel, res.sparePart) },
-                                                onSearchCode = { code -> submitCodeLookup(code, res.sparePart) },
+                                                onRecheckLive = { submitSearch(res.displayModel, res.sparePart, forceLive = true) },
+                                                onSearchCode = { code -> submitCodeLookup(code, res.sparePart, mergeIntoCurrent = true) },
+                                                onSearchAllCodes = { codes -> searchAllPartCodes(codes, res.sparePart) },
                                                 onSearchModel = { modelName -> submitSearch(modelName, res.sparePart) }
                                             )
                                         }
@@ -2567,6 +2705,7 @@ private fun MasterCompatibilityCard(
     onShareWhatsApp: () -> Unit,
     onRecheckLive: () -> Unit,
     onSearchCode: (String) -> Unit,
+    onSearchAllCodes: (List<String>) -> Unit,
     onSearchModel: (String) -> Unit
 ) {
     val colors = NeoTheme.colors
@@ -2698,10 +2837,29 @@ private fun MasterCompatibilityCard(
             }
             if (uniqueCodes.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Part Codes (${uniqueCodes.size})",
-                        style = partsTextStyle(12.5f, FontWeight.Bold, colors.textPrimary, tabular = true)
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Part Codes (${uniqueCodes.size})",
+                            style = partsTextStyle(12.5f, FontWeight.Bold, colors.textPrimary, tabular = true)
+                        )
+                        if (result.compatibleModels.isEmpty() && !isStreaming) {
+                            TextButton(
+                                onClick = { onSearchAllCodes(uniqueCodes) },
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 40.dp)
+                                    .testTag("search_all_part_codes_btn")
+                            ) {
+                                Text(
+                                    text = "Search All Part Codes",
+                                    style = partsTextStyle(12f, FontWeight.Bold, colors.accent)
+                                )
+                            }
+                        }
+                    }
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         itemsIndexed(
                             items = uniqueCodes,
@@ -3368,7 +3526,7 @@ private fun MasterCompatibilityCard(
                                                     "verify ic", "verify cutout" -> Color(0xFFF59E0B)
                                                     else -> if (isConfirmedSameCode) Color(0xFF22C55E) else colors.textSecondary
                                                 }
-                                                val showConsensus = item.hitCount >= 2 && result.promptsCompleted >= 2
+                                                val showConsensus = item.hitCount >= 2
                                                 Row(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(3.dp)
@@ -3387,7 +3545,7 @@ private fun MasterCompatibilityCard(
                                                     if (showConsensus) {
                                                         Surface(shape = CircleShape, color = colors.accent.copy(alpha = 0.14f)) {
                                                             Text(
-                                                                text = "${item.hitCount}/${result.promptsCompleted}",
+                                                                text = "${item.hitCount}x",
                                                                 style = partsTextStyle(9f, FontWeight.Bold, colors.accent, tabular = true),
                                                                 maxLines = 1,
                                                                 modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.5.dp)
@@ -3438,7 +3596,7 @@ private fun MasterCompatibilityCard(
                         }
                     )
                 }
-            } else {
+            } else if (!isStreaming) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = colors.secondaryCard,
@@ -3450,21 +3608,35 @@ private fun MasterCompatibilityCard(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = "No verified cross-compatible ${result.sparePart.label.lowercase(Locale.US)} models found yet",
+                            text = if (uniqueCodes.isNotEmpty()) {
+                                "Found ${uniqueCodes.size} hardware ${if (uniqueCodes.size == 1) "code" else "codes"} — search them to discover matching models"
+                            } else {
+                                "No verified cross-compatible ${result.sparePart.label.lowercase(Locale.US)} models found yet"
+                            },
                             style = partsTextStyle(13f, FontWeight.SemiBold, colors.textPrimary)
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            if (uniqueCodes.isNotEmpty()) {
+                                Button(
+                                    onClick = { onSearchAllCodes(uniqueCodes) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+                                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                                ) {
+                                    Text("Search All Part Codes", style = partsTextStyle(12f, FontWeight.Bold, colors.onAccent), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
                             OutlinedButton(
                                 onClick = onRecheckLive,
                                 shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+                                modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
                             ) {
                                 Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Re-Check Live", style = partsTextStyle(12.5f, FontWeight.SemiBold))
+                                Text("Re-Check Live", style = partsTextStyle(12f, FontWeight.SemiBold), maxLines = 1)
                             }
                         }
                     }
@@ -3523,6 +3695,31 @@ private fun CaptchaVerificationSheet(
         AiModeWebViewPool.setLaneInteractive(laneIndex, true)
         onDispose {
             AiModeWebViewPool.returnLaneToRootHost(laneIndex)
+        }
+    }
+
+    // Auto-flush cookies & auto-resume remaining prompts as soon as URL leaves /sorry/ and isn't blocked
+    LaunchedEffect(laneIndex) {
+        var sawChallenge = true
+        while (isActive) {
+            delay(1_200L)
+            val wv = AiModeWebViewPool.getLane(laneIndex) ?: continue
+            val currentUrl = withContext(Dispatchers.Main.immediate) { wv.url.orEmpty().lowercase(Locale.US) }
+            if (currentUrl.contains("/sorry/")) {
+                sawChallenge = true
+                continue
+            }
+            if (sawChallenge && currentUrl.contains("/search?")) {
+                val rawProbe = evaluateJsSuspended(wv, DisplayComboEngine.buildLightProbeJs())
+                val probe = withContext(Dispatchers.Default) {
+                    DisplayComboEngine.parseProbePayload(rawProbe)
+                }
+                if (!probe.blocked) {
+                    AiModeWebViewPool.flushCookies()
+                    onContinue()
+                    break
+                }
+            }
         }
     }
 

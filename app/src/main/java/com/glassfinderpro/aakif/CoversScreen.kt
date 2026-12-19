@@ -5,7 +5,7 @@ import androidx.compose.runtime.Composable
 /**
  * **Covers** (`Back Cover & Flip Cover`) tab for **Glass Finder** (*Developed by Mohammed Aakif*).
  *
- * Reuses the exact same always-on 5× staggered 2-`WebView` pool ([AiModeWebViewPool]),
+ * Reuses the exact same always-on 8–10 prompt max-recall single-`WebView` engine ([AiModeWebViewPool]),
  * progressive live streaming, Room cache/history layer, and `GsmArenaRepository` photo/spec
  * hydration as **Spare Parts** — strictly isolated under [PartGroup.COVER] with custom cover
  * artwork, cover-specific prompts, `All | Back Cover | Flip Cover` history filtering, and
