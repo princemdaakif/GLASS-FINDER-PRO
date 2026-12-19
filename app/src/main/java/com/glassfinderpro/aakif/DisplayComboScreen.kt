@@ -239,6 +239,7 @@ private enum class CompatibleModelFilter(val label: String) {
     VERIFY_CUTOUT("Verify Cutout"),
     MATCHING_SPECS("Exact Specs"),
     EXACT_BODY("Exact Body"),
+    SIZE_MISMATCH("Size Mismatch"),
     INDIA("India"),
     GLOBAL("Global")
 }
@@ -310,6 +311,35 @@ internal fun hasCoverDimensionMismatch(
     } else {
         hDiff >= 0.8 || wDiff >= 0.6 || tDiff >= 0.7
     }
+}
+
+/**
+ * Flags extreme physical size outliers (e.g. a 4.50" / 133 mm device vs a 6.77" / 163 mm master)
+ * when GSMArena specs are available for both devices so unrelated phones move into the
+ * dedicated `Size Mismatch` filter instead of polluting `All` / `Cross-Brand` cover grids.
+ */
+internal fun isExtremeCoverSizeOutlier(
+    part: SparePartType,
+    masterSpec: DeviceSpecEntity?,
+    candidateSpec: DeviceSpecEntity?
+): Boolean {
+    if (!part.isCover || masterSpec == null || candidateSpec == null) return false
+    val masterDims = masterSpec.extractBodyDimensionsMm()
+    val candDims = candidateSpec.extractBodyDimensionsMm()
+    if (masterDims != null && candDims != null) {
+        val hDiff = kotlin.math.abs(candDims.heightMm - masterDims.heightMm)
+        val wDiff = kotlin.math.abs(candDims.widthMm - masterDims.widthMm)
+        val tDiff = if (masterDims.thicknessMm != null && candDims.thicknessMm != null) {
+            kotlin.math.abs(candDims.thicknessMm - masterDims.thicknessMm)
+        } else 0.0
+        if (hDiff >= 5.0 || wDiff >= 3.5 || tDiff >= 2.5) return true
+    }
+    val mIn = masterSpec.displayInches
+    val cIn = candidateSpec.displayInches
+    if (mIn >= 4.0 && cIn >= 3.5 && kotlin.math.abs(cIn - mIn) >= 0.45) {
+        return true
+    }
+    return false
 }
 
 private fun normalizeDisplayTech(panel: String?): String? {
@@ -704,7 +734,7 @@ fun DisplayComboScreen(
         if (parsed.notes.isNotBlank()) {
             val newNotes = parsed.notes.lineSequence()
                 .map { it.trim() }
-                .filter { DisplayComboParser.isGenuineTechnicianNote(it) }
+                .filter { DisplayComboParser.isGenuineTechnicianNote(it, isCoverPart = activeLookupPart.isCover) }
                 .toList()
             if (newNotes.isNotEmpty()) {
                 accumulatedNotes = (accumulatedNotes + newNotes).distinct().take(2)
@@ -1057,7 +1087,8 @@ fun DisplayComboScreen(
                         val nextCode = DisplayComboEngine.selectTopCodePivot(
                             codes = accumulatedCodes,
                             alreadyPivoted = pivotedCodes,
-                            queryModel = model
+                            queryModel = model,
+                            partType = targetPart
                         )
                         if (nextCode != null) {
                             pivotedCodes.add(nextCode.uppercase(Locale.US))
@@ -1229,7 +1260,8 @@ fun DisplayComboScreen(
 
     fun submitCodeLookup(code: String, partType: SparePartType, mergeIntoCurrent: Boolean = true) {
         val cleanCode = DisplayComboEngine.normalizeModelKey(code)
-        if (cleanCode.length < 3) return
+        if (cleanCode.length < 3 || DisplayComboParser.isIpRating(cleanCode)) return
+        if (partType.isCover && !DisplayComboParser.isRealHardwareOrModelSku(cleanCode)) return
         focusManager.clearFocus()
         keyboard?.hide()
         errorBanner = null
@@ -1288,7 +1320,11 @@ fun DisplayComboScreen(
 
     fun searchAllPartCodes(codes: List<String>, partType: SparePartType) {
         val unique = codes.map { DisplayComboEngine.normalizeModelKey(it) }
-            .filter { it.length >= 3 }
+            .filter { code ->
+                code.length >= 3 &&
+                    !DisplayComboParser.isIpRating(code) &&
+                    (!partType.isCover || DisplayComboParser.isRealHardwareOrModelSku(code))
+            }
             .distinct()
             .take(4)
         if (unique.isEmpty()) return
@@ -2828,11 +2864,15 @@ private fun MasterCompatibilityCard(
 
             NeoDivider()
 
-            // Compact single-line OEM Part Code Chips (deduplicated case-insensitively)
-            val uniqueCodes = remember(result.partCodes) {
+            // Compact single-line OEM Part Code Chips (deduplicated case-insensitively, excluding IP ratings)
+            val uniqueCodes = remember(result.partCodes, result.sparePart) {
                 result.partCodes
                     .map { it.trim() }
-                    .filter { it.isNotEmpty() }
+                    .filter { code ->
+                        code.isNotEmpty() &&
+                            !DisplayComboParser.isIpRating(code) &&
+                            (!result.sparePart.isCover || DisplayComboParser.isRealHardwareOrModelSku(code))
+                    }
                     .distinctBy { it.uppercase(Locale.US) }
             }
             if (uniqueCodes.isNotEmpty()) {
@@ -2901,52 +2941,81 @@ private fun MasterCompatibilityCard(
                 }
                 val amberWarningColor = Color(0xFFF59E0B)
                 val visibleModels = result.compatibleModels
-
-                val filterCounts by remember(visibleModels, result.sparePart, deviceSpecs, masterTech, masterInches, masterDims, result.displayModel) {
+                val outlierKeys by remember(visibleModels, result.sparePart, masterSpec, deviceSpecs) {
                     derivedStateOf {
-                        val sameBrandCount = visibleModels.count { item ->
+                        if (!result.sparePart.isCover || masterSpec == null) {
+                            emptySet()
+                        } else {
+                            visibleModels
+                                .asSequence()
+                                .map { it.name }
+                                .filter { name ->
+                                    val candSpec = deviceSpecs[DisplayComboEngine.normalizeModelKey(name)]
+                                    isExtremeCoverSizeOutlier(result.sparePart, masterSpec, candSpec)
+                                }
+                                .map { DisplayComboEngine.normalizeModelKey(it) }
+                                .toSet()
+                        }
+                    }
+                }
+                val primaryModels by remember(visibleModels, outlierKeys) {
+                    derivedStateOf {
+                        if (outlierKeys.isEmpty()) visibleModels
+                        else visibleModels.filter { DisplayComboEngine.normalizeModelKey(it.name) !in outlierKeys }
+                    }
+                }
+                val sizeMismatchModels by remember(visibleModels, outlierKeys) {
+                    derivedStateOf {
+                        if (outlierKeys.isEmpty()) emptyList()
+                        else visibleModels.filter { DisplayComboEngine.normalizeModelKey(it.name) in outlierKeys }
+                    }
+                }
+
+                val filterCounts by remember(primaryModels, sizeMismatchModels, result.sparePart, deviceSpecs, masterTech, masterInches, masterDims, result.displayModel) {
+                    derivedStateOf {
+                        val sameBrandCount = primaryModels.count { item ->
                             val rel = item.crossBrandRelation.takeIf { it != CrossBrandRelation.SAME_BRAND || item.canonicalBrand.isNotBlank() }
                                 ?: DisplayComboParser.resolveCrossBrandRelation(result.displayModel, item.name)
                             rel == CrossBrandRelation.SAME_BRAND
                         }
-                        val siblingCount = visibleModels.count { item ->
+                        val siblingCount = primaryModels.count { item ->
                             val rel = item.crossBrandRelation.takeIf { it != CrossBrandRelation.SAME_BRAND || item.canonicalBrand.isNotBlank() }
                                 ?: DisplayComboParser.resolveCrossBrandRelation(result.displayModel, item.name)
                             rel == CrossBrandRelation.SIBLING_BRAND
                         }
-                        val crossBrandCount = visibleModels.count { item ->
+                        val crossBrandCount = primaryModels.count { item ->
                             val rel = item.crossBrandRelation.takeIf { it != CrossBrandRelation.SAME_BRAND || item.canonicalBrand.isNotBlank() }
                                 ?: DisplayComboParser.resolveCrossBrandRelation(result.displayModel, item.name)
                             rel == CrossBrandRelation.CROSS_BRAND
                         }
                         val matchingSpecsCount = if (result.sparePart == SparePartType.DISPLAY) {
-                            visibleModels.count { item ->
+                            primaryModels.count { item ->
                                 val spec = deviceSpecs[DisplayComboEngine.normalizeModelKey(item.name)]
                                 val itemTech = normalizeDisplayTech(spec?.displayPanel)
                                 val itemInches = spec?.displayInches ?: 0.0
                                 !hasDisplaySpecMismatch(result.sparePart, masterTech, masterInches, itemTech, itemInches)
                             }
                         } else {
-                            visibleModels.size
+                            primaryModels.size
                         }
                         val exactBodyCount = if (result.sparePart.isCover) {
-                            visibleModels.count { item ->
+                            primaryModels.count { item ->
                                 val spec = deviceSpecs[DisplayComboEngine.normalizeModelKey(item.name)]
                                 !hasCoverDimensionMismatch(result.sparePart, masterDims, spec?.extractBodyDimensionsMm())
                             }
                         } else {
-                            visibleModels.size
+                            primaryModels.size
                         }
-                        val bodyMismatchCount = visibleModels.size - exactBodyCount
-                        val mismatchCount = visibleModels.size - matchingSpecsCount
-                        val directCount = visibleModels.count { it.tierTag.equals("Direct", ignoreCase = true) }
-                        val universalCount = visibleModels.count { it.tierTag.equals("Universal", ignoreCase = true) }
-                        val verifyIcCount = visibleModels.count { it.tierTag.equals("Verify IC", ignoreCase = true) }
-                        val verifyCutoutCount = visibleModels.count { it.tierTag.equals("Verify Cutout", ignoreCase = true) }
-                        val india = visibleModels.count { it.marketTag.equals("India", ignoreCase = true) }
-                        val global = visibleModels.count { it.marketTag.equals("Global", ignoreCase = true) }
+                        val bodyMismatchCount = primaryModels.size - exactBodyCount
+                        val mismatchCount = primaryModels.size - matchingSpecsCount
+                        val directCount = primaryModels.count { it.tierTag.equals("Direct", ignoreCase = true) }
+                        val universalCount = primaryModels.count { it.tierTag.equals("Universal", ignoreCase = true) }
+                        val verifyIcCount = primaryModels.count { it.tierTag.equals("Verify IC", ignoreCase = true) }
+                        val verifyCutoutCount = primaryModels.count { it.tierTag.equals("Verify Cutout", ignoreCase = true) }
+                        val india = primaryModels.count { it.marketTag.equals("India", ignoreCase = true) }
+                        val global = primaryModels.count { it.marketTag.equals("Global", ignoreCase = true) }
                         buildList {
-                            add(Triple(CompatibleModelFilter.ALL, "All (${visibleModels.size})", true))
+                            add(Triple(CompatibleModelFilter.ALL, "All (${primaryModels.size})", true))
                             if (sameBrandCount > 0 && (siblingCount > 0 || crossBrandCount > 0)) {
                                 add(Triple(CompatibleModelFilter.SAME_BRAND, "Same Brand ($sameBrandCount)", true))
                             }
@@ -2957,6 +3026,9 @@ private fun MasterCompatibilityCard(
                             if (result.sparePart.isCover) {
                                 if (verifyCutoutCount > 0) add(Triple(CompatibleModelFilter.VERIFY_CUTOUT, "Verify ($verifyCutoutCount)", true))
                                 if (bodyMismatchCount > 0) add(Triple(CompatibleModelFilter.EXACT_BODY, "Exact Body ($exactBodyCount)", true))
+                                if (sizeMismatchModels.isNotEmpty()) {
+                                    add(Triple(CompatibleModelFilter.SIZE_MISMATCH, "Size Mismatch (${sizeMismatchModels.size})", true))
+                                }
                             } else {
                                 if (verifyIcCount > 0) add(Triple(CompatibleModelFilter.VERIFY_IC, "Verify ($verifyIcCount)", true))
                                 if (result.sparePart == SparePartType.DISPLAY && mismatchCount > 0) {
@@ -2977,41 +3049,42 @@ private fun MasterCompatibilityCard(
                 }
                 var activeVariantNoteItem by remember { mutableStateOf<CompatibleComboModel?>(null) }
 
-                val filteredModels by remember(visibleModels, activeFilter, result.sparePart, deviceSpecs, masterTech, masterInches, masterDims, result.displayModel) {
+                val filteredModels by remember(primaryModels, sizeMismatchModels, activeFilter, result.sparePart, deviceSpecs, masterTech, masterInches, masterDims, result.displayModel) {
                     derivedStateOf {
                         when (activeFilter) {
-                            CompatibleModelFilter.ALL -> visibleModels
-                            CompatibleModelFilter.SAME_BRAND -> visibleModels.filter { item ->
+                            CompatibleModelFilter.ALL -> primaryModels
+                            CompatibleModelFilter.SIZE_MISMATCH -> sizeMismatchModels
+                            CompatibleModelFilter.SAME_BRAND -> primaryModels.filter { item ->
                                 val rel = item.crossBrandRelation.takeIf { it != CrossBrandRelation.SAME_BRAND || item.canonicalBrand.isNotBlank() }
                                     ?: DisplayComboParser.resolveCrossBrandRelation(result.displayModel, item.name)
                                 rel == CrossBrandRelation.SAME_BRAND
                             }
-                            CompatibleModelFilter.SIBLING -> visibleModels.filter { item ->
+                            CompatibleModelFilter.SIBLING -> primaryModels.filter { item ->
                                 val rel = item.crossBrandRelation.takeIf { it != CrossBrandRelation.SAME_BRAND || item.canonicalBrand.isNotBlank() }
                                     ?: DisplayComboParser.resolveCrossBrandRelation(result.displayModel, item.name)
                                 rel == CrossBrandRelation.SIBLING_BRAND
                             }
-                            CompatibleModelFilter.CROSS_BRAND -> visibleModels.filter { item ->
+                            CompatibleModelFilter.CROSS_BRAND -> primaryModels.filter { item ->
                                 val rel = item.crossBrandRelation.takeIf { it != CrossBrandRelation.SAME_BRAND || item.canonicalBrand.isNotBlank() }
                                     ?: DisplayComboParser.resolveCrossBrandRelation(result.displayModel, item.name)
                                 rel == CrossBrandRelation.CROSS_BRAND
                             }
-                            CompatibleModelFilter.DIRECT -> visibleModels.filter { it.tierTag.equals("Direct", ignoreCase = true) }
-                            CompatibleModelFilter.UNIVERSAL -> visibleModels.filter { it.tierTag.equals("Universal", ignoreCase = true) }
-                            CompatibleModelFilter.VERIFY_IC -> visibleModels.filter { it.tierTag.equals("Verify IC", ignoreCase = true) }
-                            CompatibleModelFilter.VERIFY_CUTOUT -> visibleModels.filter { it.tierTag.equals("Verify Cutout", ignoreCase = true) }
-                            CompatibleModelFilter.MATCHING_SPECS -> visibleModels.filter { item ->
+                            CompatibleModelFilter.DIRECT -> primaryModels.filter { it.tierTag.equals("Direct", ignoreCase = true) }
+                            CompatibleModelFilter.UNIVERSAL -> primaryModels.filter { it.tierTag.equals("Universal", ignoreCase = true) }
+                            CompatibleModelFilter.VERIFY_IC -> primaryModels.filter { it.tierTag.equals("Verify IC", ignoreCase = true) }
+                            CompatibleModelFilter.VERIFY_CUTOUT -> primaryModels.filter { it.tierTag.equals("Verify Cutout", ignoreCase = true) }
+                            CompatibleModelFilter.MATCHING_SPECS -> primaryModels.filter { item ->
                                 val spec = deviceSpecs[DisplayComboEngine.normalizeModelKey(item.name)]
                                 val itemTech = normalizeDisplayTech(spec?.displayPanel)
                                 val itemInches = spec?.displayInches ?: 0.0
                                 !hasDisplaySpecMismatch(result.sparePart, masterTech, masterInches, itemTech, itemInches)
                             }
-                            CompatibleModelFilter.EXACT_BODY -> visibleModels.filter { item ->
+                            CompatibleModelFilter.EXACT_BODY -> primaryModels.filter { item ->
                                 val spec = deviceSpecs[DisplayComboEngine.normalizeModelKey(item.name)]
                                 !hasCoverDimensionMismatch(result.sparePart, masterDims, spec?.extractBodyDimensionsMm())
                             }
-                            CompatibleModelFilter.INDIA -> visibleModels.filter { it.marketTag.equals("India", ignoreCase = true) }
-                            CompatibleModelFilter.GLOBAL -> visibleModels.filter { it.marketTag.equals("Global", ignoreCase = true) }
+                            CompatibleModelFilter.INDIA -> primaryModels.filter { it.marketTag.equals("India", ignoreCase = true) }
+                            CompatibleModelFilter.GLOBAL -> primaryModels.filter { it.marketTag.equals("Global", ignoreCase = true) }
                         }
                     }
                 }
@@ -3024,10 +3097,15 @@ private fun MasterCompatibilityCard(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = if (activeFilter == CompatibleModelFilter.ALL) {
-                                "Compatible Devices (${visibleModels.size})"
-                            } else {
-                                "Compatible (${filteredModels.size}/${visibleModels.size})"
+                            text = when {
+                                activeFilter == CompatibleModelFilter.SIZE_MISMATCH ->
+                                    "Size Mismatch (${sizeMismatchModels.size}/${visibleModels.size})"
+                                activeFilter == CompatibleModelFilter.ALL && sizeMismatchModels.isNotEmpty() ->
+                                    "Compatible Devices (${primaryModels.size}) • ${sizeMismatchModels.size} size outlier${if (sizeMismatchModels.size == 1) "" else "s"}"
+                                activeFilter == CompatibleModelFilter.ALL ->
+                                    "Compatible Devices (${primaryModels.size})"
+                                else ->
+                                    "Compatible (${filteredModels.size}/${primaryModels.size})"
                             },
                             style = partsTextStyle(13f, FontWeight.Bold, colors.textPrimary, tabular = true),
                             maxLines = 1,
@@ -3098,13 +3176,23 @@ private fun MasterCompatibilityCard(
                     ) {
                         items(filterCounts, key = { it.first.name }, contentType = { "model_filter_chip" }) { (filter, chipLabel, _) ->
                             val isSelected = activeFilter == filter
+                            val isMismatchChip = filter == CompatibleModelFilter.SIZE_MISMATCH
+                            val chipTint = if (isMismatchChip) amberWarningColor else colors.accent
                             Surface(
                                 onClick = { activeFilter = filter },
                                 shape = CircleShape,
-                                color = if (isSelected) colors.accent.copy(alpha = 0.16f) else colors.secondaryCard,
+                                color = when {
+                                    isSelected -> chipTint.copy(alpha = 0.18f)
+                                    isMismatchChip -> amberWarningColor.copy(alpha = 0.08f)
+                                    else -> colors.secondaryCard
+                                },
                                 border = BorderStroke(
                                     width = if (isSelected) 1.dp else 0.5.dp,
-                                    color = if (isSelected) colors.accent else colors.border
+                                    color = when {
+                                        isSelected -> chipTint
+                                        isMismatchChip -> amberWarningColor.copy(alpha = 0.45f)
+                                        else -> colors.border
+                                    }
                                 ),
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
@@ -3115,7 +3203,11 @@ private fun MasterCompatibilityCard(
                                     style = partsTextStyle(
                                         11f,
                                         if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                        if (isSelected) colors.accent else colors.textSecondary,
+                                        when {
+                                            isSelected -> chipTint
+                                            isMismatchChip -> amberWarningColor
+                                            else -> colors.textSecondary
+                                        },
                                         tabular = true
                                     ),
                                     maxLines = 1,
@@ -3187,10 +3279,10 @@ private fun MasterCompatibilityCard(
                                         imageUrl = spec?.imageUrl,
                                         gsmArenaUrl = spec?.gsmArenaUrl,
                                         specFetched = spec != null,
-                                        isSizeMismatch = result.sparePart == SparePartType.DISPLAY &&
+                                        isSizeMismatch = (result.sparePart == SparePartType.DISPLAY &&
                                             masterInches > 0.0 && itemInches > 0.0 &&
-                                            kotlin.math.abs(itemInches - masterInches) >= 0.08,
-                                        isBodyMismatch = hasCoverDimensionMismatch(result.sparePart, masterDimsObj, dims),
+                                            kotlin.math.abs(itemInches - masterInches) >= 0.08) || (key in outlierKeys),
+                                        isBodyMismatch = hasCoverDimensionMismatch(result.sparePart, masterDimsObj, dims) || (key in outlierKeys),
                                         isPanelMismatch = result.sparePart == SparePartType.DISPLAY &&
                                             masterTech != null && itemTech != null && masterTech != itemTech,
                                         spec = spec
@@ -3225,13 +3317,14 @@ private fun MasterCompatibilityCard(
                                         val key = DisplayComboEngine.normalizeModelKey(item.name)
                                         val spec = deviceSpecs[key]
                                         val itemDims = spec?.extractBodyDimensionsMm()
+                                        val isOutlier = key in outlierKeys
                                         val rel = item.crossBrandRelation.takeIf { it != CrossBrandRelation.SAME_BRAND || item.canonicalBrand.isNotBlank() }
                                             ?: DisplayComboParser.resolveCrossBrandRelation(result.displayModel, item.name)
                                         Surface(
                                             onClick = { onCopySingle(item.name) },
                                             shape = RoundedCornerShape(16.dp),
                                             color = colors.secondaryCard,
-                                            border = BorderStroke(0.5.dp, colors.border),
+                                            border = BorderStroke(if (isOutlier) 1.dp else 0.5.dp, if (isOutlier) amberWarningColor.copy(alpha = 0.65f) else colors.border),
                                             modifier = Modifier.weight(1f)
                                         ) {
                                             Column(
@@ -3254,7 +3347,7 @@ private fun MasterCompatibilityCard(
                                                     textAlign = TextAlign.Center
                                                 )
                                                 val specMeta = buildList {
-                                                    if ((spec?.displayInches ?: 0.0) > 4.0) {
+                                                    if ((spec?.displayInches ?: 0.0) > 3.5) {
                                                         add(String.format(Locale.US, "%.2f\"", spec?.displayInches ?: 0.0))
                                                     }
                                                     itemDims?.let { add(it.formatCompactNoUnit() + " mm") }
@@ -3262,12 +3355,25 @@ private fun MasterCompatibilityCard(
                                                 if (specMeta.isNotBlank()) {
                                                     Text(
                                                         text = specMeta,
-                                                        style = partsTextStyle(10f, FontWeight.Medium, colors.textSecondary, tabular = true),
+                                                        style = partsTextStyle(
+                                                            10f,
+                                                            if (isOutlier) FontWeight.Bold else FontWeight.Medium,
+                                                            if (isOutlier) amberWarningColor else colors.textSecondary,
+                                                            tabular = true
+                                                        ),
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis
                                                     )
                                                 }
-                                                if (rel != CrossBrandRelation.SAME_BRAND) {
+                                                if (isOutlier) {
+                                                    Surface(shape = CircleShape, color = amberWarningColor.copy(alpha = 0.16f)) {
+                                                        Text(
+                                                            text = "Size Mismatch",
+                                                            style = partsTextStyle(9f, FontWeight.Bold, amberWarningColor),
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                } else if (rel != CrossBrandRelation.SAME_BRAND) {
                                                     val relTint = if (rel == CrossBrandRelation.CROSS_BRAND) Color(0xFFA855F7) else Color(0xFF38BDF8)
                                                     Surface(shape = CircleShape, color = relTint.copy(alpha = 0.16f)) {
                                                         Text(
@@ -3297,12 +3403,13 @@ private fun MasterCompatibilityCard(
                                 val itemDims = spec?.extractBodyDimensionsMm()
                                 val itemInches = spec?.displayInches ?: 0.0
                                 val itemTech = normalizeDisplayTech(spec?.displayPanel)
-                                val dimMismatch = hasCoverDimensionMismatch(result.sparePart, masterDims, itemDims)
+                                val isOutlier = key in outlierKeys
+                                val dimMismatch = hasCoverDimensionMismatch(result.sparePart, masterDims, itemDims) || isOutlier
                                 val panelMismatch = result.sparePart == SparePartType.DISPLAY &&
                                     masterTech != null && itemTech != null && masterTech != itemTech
-                                val sizeMismatch = result.sparePart == SparePartType.DISPLAY &&
+                                val sizeMismatch = (result.sparePart == SparePartType.DISPLAY &&
                                     masterInches > 0.0 && itemInches > 0.0 &&
-                                    kotlin.math.abs(itemInches - masterInches) >= 0.08
+                                    kotlin.math.abs(itemInches - masterInches) >= 0.08) || isOutlier
                                 val rel = item.crossBrandRelation.takeIf { it != CrossBrandRelation.SAME_BRAND || item.canonicalBrand.isNotBlank() }
                                     ?: DisplayComboParser.resolveCrossBrandRelation(result.displayModel, item.name)
                                 val hasWarn = dimMismatch || panelMismatch || sizeMismatch
@@ -3388,11 +3495,13 @@ private fun MasterCompatibilityCard(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     rowItems.forEach { item ->
-                                        val spec = deviceSpecs[DisplayComboEngine.normalizeModelKey(item.name)]
+                                        val key = DisplayComboEngine.normalizeModelKey(item.name)
+                                        val spec = deviceSpecs[key]
                                         val isConfirmedSameCode = item.confidence == ComboConfidence.SAME_CODE
                                         val itemInches = spec?.displayInches ?: 0.0
                                         val itemTech = normalizeDisplayTech(spec?.displayPanel)
                                         val itemDims = spec?.extractBodyDimensionsMm()
+                                        val isOutlier = key in outlierKeys
                                         val rel = item.crossBrandRelation.takeIf { it != CrossBrandRelation.SAME_BRAND || item.canonicalBrand.isNotBlank() }
                                             ?: DisplayComboParser.resolveCrossBrandRelation(result.displayModel, item.name)
                                         val hasCoverDimMismatch = hasCoverDimensionMismatch(result.sparePart, masterDims, itemDims)
@@ -3401,16 +3510,21 @@ private fun MasterCompatibilityCard(
                                         val hasDisplaySizeMismatch = result.sparePart == SparePartType.DISPLAY &&
                                             masterInches > 0.0 && itemInches > 0.0 &&
                                             kotlin.math.abs(itemInches - masterInches) >= 0.08
-                                        val hasAnySpecMismatch = hasDisplayPanelMismatch || hasDisplaySizeMismatch || hasCoverDimMismatch
+                                        val hasAnySpecMismatch = hasDisplayPanelMismatch || hasDisplaySizeMismatch || hasCoverDimMismatch || isOutlier
                                         val panelMismatchLabel = if (hasDisplayPanelMismatch) "$itemTech ≠ $masterTech" else null
-                                        val dimMismatchLabel = if (hasCoverDimMismatch && itemDims != null && masterDims != null) {
-                                            "${itemDims.formatCompactNoUnit()} ≠ ${masterDims.formatCompactNoUnit()} mm"
-                                        } else null
-                                        val sizeLabel = remember(spec, hasDisplaySizeMismatch, masterInches, result.sparePart, itemDims, hasCoverDimMismatch) {
-                                            if (result.sparePart.isCover && itemDims != null && !hasCoverDimMismatch) {
+                                        val dimMismatchLabel = when {
+                                            hasCoverDimMismatch && itemDims != null && masterDims != null ->
+                                                "${itemDims.formatCompactNoUnit()} ≠ ${masterDims.formatCompactNoUnit()} mm"
+                                            isOutlier && itemInches > 0.0 && masterInches > 0.0 ->
+                                                String.format(Locale.US, "%.2f\" ≠ %.2f\"", itemInches, masterInches)
+                                            isOutlier -> "Size Mismatch"
+                                            else -> null
+                                        }
+                                        val sizeLabel = remember(spec, hasDisplaySizeMismatch, masterInches, result.sparePart, itemDims, hasCoverDimMismatch, isOutlier) {
+                                            if (result.sparePart.isCover && itemDims != null && !hasCoverDimMismatch && !isOutlier) {
                                                 itemDims.formatShort()
-                                            } else if (itemInches > 0.0 && !result.sparePart.isCover) {
-                                                if (hasDisplaySizeMismatch) String.format(Locale.US, "%.2f\" ≠ %.2f\"", itemInches, masterInches)
+                                            } else if (itemInches > 0.0 && (!result.sparePart.isCover || isOutlier)) {
+                                                if (hasDisplaySizeMismatch || isOutlier) String.format(Locale.US, "%.2f\" ≠ %.2f\"", itemInches, masterInches)
                                                 else String.format(Locale.US, "%.2f\"", itemInches)
                                             } else null
                                         }
@@ -3643,11 +3757,11 @@ private fun MasterCompatibilityCard(
                 }
             }
 
-            // Hide Fitment Notes completely if blank or fails fragment validation
-            val validNotes = remember(result.notes) {
+            // Hide Fitment Notes completely if blank or fails fragment/boilerplate validation
+            val validNotes = remember(result.notes, result.sparePart) {
                 result.notes.lineSequence()
                     .map { it.trim() }
-                    .filter { DisplayComboParser.isGenuineTechnicianNote(it) }
+                    .filter { DisplayComboParser.isGenuineTechnicianNote(it, isCoverPart = result.sparePart.isCover) }
                     .distinct()
                     .take(2)
                     .joinToString("\n")

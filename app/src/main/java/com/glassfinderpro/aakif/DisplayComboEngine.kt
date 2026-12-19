@@ -501,12 +501,16 @@ object DisplayComboEngine {
     }
 
     /**
-     * Selects the strongest un-pivoted OEM/part code to append as an automatic 6th pivot prompt.
+     * Selects the strongest un-pivoted OEM/part code to append as a dynamic pivot prompt.
+     * - Always rejects ingress-protection ratings (`IP65`, `IP68`, `IP69`, etc.).
+     * - Skips code-pivot rounds on covers (`BACK_COVER` / `FLIP_COVER`) unless an actual
+     *   hardware/model SKU is present.
      */
     fun selectTopCodePivot(
         codes: List<String>,
         alreadyPivoted: Set<String>,
-        queryModel: String
+        queryModel: String,
+        partType: SparePartType? = null
     ): String? {
         val normQuery = normalizeModelKey(queryModel)
         val candidates = codes
@@ -514,10 +518,16 @@ object DisplayComboEngine {
             .filter { code ->
                 code.length >= 4 &&
                     code !in alreadyPivoted &&
-                    !code.equals(normQuery, ignoreCase = true)
+                    !code.equals(normQuery, ignoreCase = true) &&
+                    !DisplayComboParser.isIpRating(code)
             }
-        return candidates.firstOrNull { DisplayComboParser.looksLikePartCode(it) }
-            ?: candidates.firstOrNull()
+        if (partType?.isCover == true) {
+            return candidates.firstOrNull { DisplayComboParser.isRealHardwareOrModelSku(it) && DisplayComboParser.looksLikePartCode(it) }
+                ?: candidates.firstOrNull { DisplayComboParser.isRealHardwareOrModelSku(it) }
+        }
+        return candidates.firstOrNull { DisplayComboParser.isRealHardwareOrModelSku(it) && DisplayComboParser.looksLikePartCode(it) }
+            ?: candidates.firstOrNull { DisplayComboParser.looksLikePartCode(it) }
+            ?: candidates.firstOrNull { DisplayComboParser.isRealHardwareOrModelSku(it) }
     }
 
     /**
@@ -1546,8 +1556,22 @@ object DisplayComboEngine {
      * `"${result.sparePart.name}::${normalizedQuery}"`.
      */
     fun resultToPartEntity(result: DisplayComboResult): DisplayComboEntity {
+        val cleanCodes = result.partCodes
+            .map { it.trim() }
+            .filter { code ->
+                code.isNotEmpty() &&
+                    !DisplayComboParser.isIpRating(code) &&
+                    (!result.sparePart.isCover || DisplayComboParser.isRealHardwareOrModelSku(code))
+            }
+            .distinctBy { it.uppercase(Locale.US) }
+        val cleanNotes = result.notes.lineSequence()
+            .map { it.trim() }
+            .filter { DisplayComboParser.isGenuineTechnicianNote(it, isCoverPart = result.sparePart.isCover) }
+            .distinct()
+            .take(2)
+            .joinToString("\n")
         val codesArr = JSONArray().apply {
-            result.partCodes.forEach { put(it) }
+            cleanCodes.forEach { put(it) }
         }
         return DisplayComboEntity(
             cacheKey = buildPartCacheKey(result.modelKey, result.sparePart),
@@ -1556,7 +1580,7 @@ object DisplayComboEngine {
             partType = result.sparePart.name,
             panelSummary = result.panelSummary,
             compatibleModelsJson = serializeCompatibleModels(result.compatibleModels),
-            notes = result.notes,
+            notes = cleanNotes,
             rawExcerpt = result.rawExcerpt,
             sourceUrl = result.sourceUrl,
             updatedAtMs = result.updatedAtMs,
@@ -1603,24 +1627,35 @@ object DisplayComboEngine {
             }
         } catch (_: Exception) {
         }
+        val sparePart = SparePartType.fromStoredKey(entity.partType)
         val codes = mutableListOf<String>()
         try {
             val cArr = JSONArray(entity.partCodesJson)
             for (i in 0 until cArr.length()) {
                 val code = cArr.optString(i).trim()
-                if (code.isNotEmpty()) codes.add(code)
+                if (code.isNotEmpty() &&
+                    !DisplayComboParser.isIpRating(code) &&
+                    (!sparePart.isCover || DisplayComboParser.isRealHardwareOrModelSku(code))
+                ) {
+                    codes.add(code)
+                }
             }
         } catch (_: Exception) {
         }
-        val sparePart = SparePartType.fromStoredKey(entity.partType)
+        val cleanNotes = entity.notes.lineSequence()
+            .map { it.trim() }
+            .filter { DisplayComboParser.isGenuineTechnicianNote(it, isCoverPart = sparePart.isCover) }
+            .distinct()
+            .take(2)
+            .joinToString("\n")
         return DisplayComboResult(
             modelKey = entity.modelKey,
             displayModel = entity.displayModel,
             partType = ComboPartType.fromId(entity.partType),
             panelSummary = entity.panelSummary,
             compatibleModels = models,
-            partCodes = codes,
-            notes = entity.notes,
+            partCodes = codes.distinctBy { it.uppercase(Locale.US) },
+            notes = cleanNotes,
             rawExcerpt = entity.rawExcerpt,
             sourceUrl = entity.sourceUrl,
             updatedAtMs = entity.updatedAtMs,

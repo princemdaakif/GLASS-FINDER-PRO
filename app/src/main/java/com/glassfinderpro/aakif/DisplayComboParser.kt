@@ -42,6 +42,10 @@ object DisplayComboParser {
         RegexOption.IGNORE_CASE
     )
     private val NETWORK_SLASH_PAREN_REGEX = Regex("""^(?:4G|5G|LTE)(?:\s*/\s*(?:4G|5G|LTE))+$""", RegexOption.IGNORE_CASE)
+    private val REGION_VARIANT_PAREN_REGEX = Regex(
+        """^(?:india|indian|global|china|cn|in|gl|eu|us|intl|international|asia|japan|japanese|jp)(?:\s+(?:variant|version|edition|model|region|rom|unit))?(?:\s*[/,&]\s*(?:india|indian|global|china|cn|in|gl|eu|us|intl|international|asia|4g|5g|lte))?$""",
+        RegexOption.IGNORE_CASE
+    )
     private val RELEASED_YEAR_REGEX = Regex("""\b(?:released|announced)\s+20\d{2}\b""", RegexOption.IGNORE_CASE)
     private val YEAR_PAREN_REGEX = Regex("""^(?:19|20)\d{2}$""")
     private val OEM_WORD_REGEX = Regex("""\b(oem|original)\b""", RegexOption.IGNORE_CASE)
@@ -93,11 +97,17 @@ object DisplayComboParser {
     // Generic shape filters replacing any hardcoded phone-model list
     private val KNOWN_PART_CODE_PREFIX_REGEX = Regex("""^(?:BB\d{2,3}|BLP\d{3}|BM\d[A-Z0-9]{1,3}|BN\d{2,3}|BP\d[A-Z0-9]{1,3}|BA\d{3,4}|EB-B[A-Z0-9]+)$""")
     private val GENERIC_MODEL_SHORTHAND_CODE_REGEX = Regex("""^(?:[A-Z]\d{1,3}[A-Z]?|\d{1,3}[RX]|20\d{2}|\d{2,3}(?:HZ|W|GB|MB|TB|MAH|MM))$""")
+    private val IP_RATING_REGEX = Regex("""^IP(?:\d{1,2}|X\d|\dX)[A-Z]?$""")
+    private val SPEC_TOKEN_CODE_REGEX = Regex("""^(?:BT\d{1,2}|UFS\d{1,2}|LPDDR\dX?|DDR\dX?|LP\dX?|PD\d{2,3}W?|QC\d{1,2}|USB\d{1,2}|WIFI\d{1,2}|OS\d{1,2}|MIUI\d{1,2}|FHD\d*|HD\d*|MIL\d+[A-Z]?|STD\d+[A-Z]?)$""")
+    private val STRICT_MODEL_OR_HW_SKU_REGEX = Regex(
+        """^(?:V\d{4}[A-Z]?|CPH\d{4}|RMX\d{4}|SM-[A-Z]\d{3}[A-Z0-9]*|M\d{4}[A-Z0-9]{2,5}|2\d{3}[A-Z0-9]{4,6}|BB\d{2,3}|BLP\d{3}|BM\d[A-Z0-9]{1,3}|BN\d{2,3}|BP\d[A-Z0-9]{1,3}|BA\d{3,4}|EB-B[A-Z0-9]+|[A-Z]{2,4}-[A-Z0-9]{3,10})$"""
+    )
 
     private val EXCLUDED_PART_CODES = setOf(
         "4G", "5G", "3G", "2G", "LTE", "NFC", "USB", "LCD", "TFT", "IPS", "OLED", "AMOLED",
         "FHD", "UHD", "HDR", "PCB", "LED", "SIM", "PIN", "OEM", "ODM", "CPU", "GPU", "RAM", "ROM",
-        "MAH", "HZ", "MHZ", "GHZ", "FHD+", "HD+", "CC", "IC", "FE", "GT", "SE", "PRO", "MAX", "LITE"
+        "MAH", "HZ", "MHZ", "GHZ", "FHD+", "HD+", "CC", "IC", "FE", "GT", "SE", "PRO", "MAX", "LITE",
+        "IP53", "IP54", "IP55", "IP64", "IP65", "IP66", "IP67", "IP68", "IP69", "IP69K"
     )
 
     // Generic brand canonicalization table
@@ -401,6 +411,30 @@ object DisplayComboParser {
     }
 
     /**
+     * Returns true when [raw] is an ingress-protection rating (e.g. `IP65`, `IP68`, `IP69`, `IP54`,
+     * `IP67`, `IP69K`, `IPX8`, `IP6X`) which must NEVER be treated as a spare-part code or pivot.
+     */
+    fun isIpRating(raw: String): Boolean {
+        val clean = raw.trim().uppercase(Locale.US)
+        return clean.isNotEmpty() && IP_RATING_REGEX.matches(clean)
+    }
+
+    /**
+     * Returns true only for genuine OEM/hardware/model/battery/chassis SKU codes
+     * (e.g. `V2407`, `V2456A`, `CPH2725`, `RMX3890`, `SM-A546B`, `BLP923`, `BM5T`, `EB-BA546ABY`).
+     */
+    fun isRealHardwareOrModelSku(raw: String): Boolean {
+        val clean = raw.trim().uppercase(Locale.US)
+        if (clean.contains(' ') || clean.length !in 4..14) return false
+        if (isIpRating(clean)) return false
+        if (clean in EXCLUDED_PART_CODES) return false
+        if (GENERIC_MODEL_SHORTHAND_CODE_REGEX.matches(clean)) return false
+        if (SPEC_TOKEN_CODE_REGEX.matches(clean)) return false
+        if (PHONE_BRAND_REGEX.containsMatchIn(clean)) return false
+        return STRICT_MODEL_OR_HW_SKU_REGEX.matches(clean)
+    }
+
+    /**
      * Returns true if the user's input itself is a standalone OEM/aftermarket part code
      * (e.g. `BB50`, `BLP923`, `BM5T`, `EB-BA546ABY`).
      */
@@ -408,9 +442,11 @@ object DisplayComboParser {
         val clean = raw.trim().uppercase(Locale.US)
         if (clean.contains(' ') || clean.length !in 4..14) return false
         if (!clean.any { it.isLetter() } || !clean.any { it.isDigit() }) return false
+        if (isIpRating(clean)) return false
         if (clean in EXCLUDED_PART_CODES) return false
         if (KNOWN_PART_CODE_PREFIX_REGEX.matches(clean)) return true
         if (GENERIC_MODEL_SHORTHAND_CODE_REGEX.matches(clean)) return false
+        if (SPEC_TOKEN_CODE_REGEX.matches(clean)) return false
         if (PHONE_MODEL_NUMBER_CODE.matches(clean)) return false
         if (PHONE_BRAND_REGEX.containsMatchIn(clean)) return false
         if (!ALPHANUM_CODE_SHAPE_REGEX.matches(clean)) return false
@@ -672,7 +708,7 @@ object DisplayComboParser {
             val colonResult = resolveColonPrefix(strippedRaw)
             if (colonResult != null && colonResult.skipLine) return
 
-            if (colonResult == null && isGenuineTechnicianNote(line) && noteLines.size < 2) {
+            if (colonResult == null && isGenuineTechnicianNote(line, isCoverPart = isCoverPart) && noteLines.size < 2) {
                 noteLines.add(cleanBulletPrefix(line))
             }
 
@@ -786,11 +822,15 @@ object DisplayComboParser {
 
         val cleanPartCodes = extractedCodes
             .map { it.trim() }
-            .filter { it.isNotEmpty() }
+            .filter { code ->
+                code.isNotEmpty() &&
+                    !isIpRating(code) &&
+                    (!isCoverPart || isRealHardwareOrModelSku(code))
+            }
             .distinctBy { it.uppercase(Locale.US) }
 
         val cleanNotes = noteLines
-            .filter { isGenuineTechnicianNote(it) }
+            .filter { isGenuineTechnicianNote(it, isCoverPart = isCoverPart) }
             .distinct()
             .take(2)
             .joinToString("\n")
@@ -831,7 +871,9 @@ object DisplayComboParser {
             if (isCodeList || looksLikePartCode(line)) {
                 HARDWARE_PART_CODE_REGEX.findAll(line).forEach { match ->
                     val token = match.groupValues[1].uppercase(Locale.US)
+                    if (isIpRating(token)) return@forEach
                     if (token in EXCLUDED_PART_CODES) return@forEach
+                    if (SPEC_TOKEN_CODE_REGEX.matches(token)) return@forEach
                     if (PHONE_BRAND_REGEX.containsMatchIn(token)) return@forEach
                     val rawTok = match.value
                     if (rawTok.any { it.isLowerCase() }) return@forEach
@@ -843,6 +885,7 @@ object DisplayComboParser {
             // General OEM/aftermarket part-code extractor (BB50, BLP923, BM5T, BN57, EB-BA546ABY, BP4K, BA957)
             PART_CODE_REGEX.findAll(line).forEach { match ->
                 val token = match.groupValues[1].uppercase(Locale.US)
+                if (isIpRating(token)) return@forEach
                 if (!looksLikePartCode(token)) return@forEach
 
                 val before = line.substring(0, match.range.first).trimEnd()
@@ -911,11 +954,13 @@ object DisplayComboParser {
     }
 
     private fun isProseParenthetical(inner: String): Boolean {
-        if (REGION_OR_CODE_PAREN_REGEX.matches(inner.trim())) return false
-        val lower = inner.lowercase(Locale.US)
+        val trimmed = inner.trim()
+        if (REGION_OR_CODE_PAREN_REGEX.matches(trimmed)) return false
+        if (REGION_VARIANT_PAREN_REGEX.matches(trimmed)) return false
+        val lower = trimmed.lowercase(Locale.US)
         if (lower.contains(';')) return true
         if (PROSE_PAREN_KEYWORDS.any { lower.contains(it) }) return true
-        return inner.length > 22 && inner.contains(' ')
+        return trimmed.length > 22 && trimmed.contains(' ')
     }
 
     private fun extractConciseVariantNote(rawInner: String): String? {
@@ -1244,16 +1289,20 @@ object DisplayComboParser {
         val incomingIsYear = incomingParen != null && isYearParen(incomingParen)
         if (existingIsYear != incomingIsYear) return false
 
-        // Keep multi-word region+code parens like (China V2034A) and explicit region tags like (China)/(India)/(Global) separate from bare models
+        // Keep multi-word region+code parens like (China V2034A) and explicit region tags like (China variant)/(China)/(India)/(Global) separate from bare models
         val existingInner = existingParen?.removeSurrounding("(", ")")?.trim()?.lowercase(Locale.US)
         val incomingInner = incomingParen?.removeSurrounding("(", ")")?.trim()?.lowercase(Locale.US)
         val regionTags = setOf("china", "cn", "india", "indian", "in", "global", "eu", "us", "intl", "international")
-        val existingIsRegion = existingInner != null && existingInner in regionTags
-        val incomingIsRegion = incomingInner != null && incomingInner in regionTags
+        val existingIsRegion = existingInner != null && (existingInner in regionTags || REGION_VARIANT_PAREN_REGEX.matches(existingInner))
+        val incomingIsRegion = incomingInner != null && (incomingInner in regionTags || REGION_VARIANT_PAREN_REGEX.matches(incomingInner))
         if (existingIsRegion != incomingIsRegion) return false
 
-        val existingIsRegionCode = existingParen != null && existingParen.contains(' ') && !NETWORK_SLASH_PAREN_REGEX.matches(existingParen.removeSurrounding("(", ")"))
-        val incomingIsRegionCode = incomingParen != null && incomingParen.contains(' ') && !NETWORK_SLASH_PAREN_REGEX.matches(incomingParen.removeSurrounding("(", ")"))
+        val existingIsRegionCode = existingParen != null && existingParen.contains(' ') &&
+            !NETWORK_SLASH_PAREN_REGEX.matches(existingInner.orEmpty()) &&
+            !REGION_VARIANT_PAREN_REGEX.matches(existingInner.orEmpty())
+        val incomingIsRegionCode = incomingParen != null && incomingParen.contains(' ') &&
+            !NETWORK_SLASH_PAREN_REGEX.matches(incomingInner.orEmpty()) &&
+            !REGION_VARIANT_PAREN_REGEX.matches(incomingInner.orEmpty())
         if (existingIsRegionCode != incomingIsRegionCode) return false
 
         if (existingParen != null && incomingParen != null && !existingParen.equals(incomingParen, ignoreCase = true)) {
@@ -1424,8 +1473,9 @@ object DisplayComboParser {
         return when {
             headingHasIndia && !headingHasGlobal -> "India"
             headingHasGlobal && !headingHasIndia -> "Global"
-            m.contains("(india)") || c.contains("(india)") || c.contains("india variant") -> "India"
-            m.contains("(global)") || c.contains("(global)") || c.contains("global variant") || c.contains("imported") -> "Global"
+            m.contains("(india") || c.contains("(india)") || c.contains("india variant") -> "India"
+            m.contains("(global") || m.contains("(china") || c.contains("(global)") || c.contains("(china)") ||
+                c.contains("global variant") || c.contains("china variant") || c.contains("imported") -> "Global"
             else -> null
         }
     }
@@ -1463,12 +1513,13 @@ object DisplayComboParser {
         return JUNK_SUBSTRINGS.any { lower.contains(it) }
     }
 
-    fun isGenuineTechnicianNote(line: String): Boolean {
+    fun isGenuineTechnicianNote(line: String, isCoverPart: Boolean = false): Boolean {
         val trimmed = line.trim()
         if (trimmed.length !in 16..140) return false
         val lower = trimmed.lowercase(Locale.US)
         if (trimmed.contains('?')) return false
         if (CONVERSATIONAL_NOTE_REJECTIONS.any { lower.contains(it) }) return false
+        if (MARKETING_BOILERPLATE_MARKERS.any { lower.contains(it) }) return false
         if (containsJunk(trimmed) || isPromptEcho(trimmed) || isUiNoiseLine(trimmed) || isReferenceDatabaseLine(trimmed)) return false
 
         // Reject lines with unmatched parentheses or quotes (truncated scraper fragments)
@@ -1487,6 +1538,11 @@ object DisplayComboParser {
         if (lastWord in NOTE_DANGLING_ENDINGS) return false
         if (trimmed.endsWith("...") || trimmed.endsWith("…") || trimmed.endsWith(":") || trimmed.endsWith(",")) return false
 
+        if (isCoverPart) {
+            if (DISPLAY_ONLY_NOTE_MARKERS.any { lower.contains(it) }) return false
+            return COVER_CONCRETE_FITMENT_MARKERS.any { lower.contains(it) }
+        }
+
         return lower.contains("without-frame") ||
             lower.contains("without frame") ||
             lower.contains("with-frame") ||
@@ -1503,6 +1559,37 @@ object DisplayComboParser {
             lower.contains("pasting") ||
             lower.contains("paste")
     }
+
+    private val DISPLAY_ONLY_NOTE_MARKERS = listOf(
+        "without-frame", "without frame", "with-frame", "with frame",
+        "loose) folder", "folder only", "amoled", "incell", "tft", "display flex",
+        "ic revision", "pasting", "paste"
+    )
+
+    private val MARKETING_BOILERPLATE_MARKERS = listOf(
+        "waterproof", "dustproof", "splash-proof", "splash proof",
+        "ip54", "ip64", "ip65", "ip66", "ip67", "ip68", "ip69",
+        "military-grade", "drop protection", "scratch-resistant", "scratch resistant",
+        "slim fit", "ultra-thin", "ultra thin", "soft tpu", "silicone matte",
+        "matte finish", "crystal clear", "transparent back", "anti-yellow", "anti yellow",
+        "stylish", "premium look", "best quality", "durable", "lightweight", "washable",
+        "easy to install", "easy installation", "comfortable grip", "pocket-friendly",
+        "pocket friendly", "everyday protection", "all-round protection", "360 protection",
+        "bumper protection", "air cushion", "wallet style", "magnetic closure",
+        "card slot", "lanyard", "available in", "multiple colors", "multiple colours",
+        "wireless charging friendly", "gift for"
+    )
+
+    private val COVER_CONCRETE_FITMENT_MARKERS = listOf(
+        "cutout", "camera bump", "camera island", "camera ring", "camera lens", "camera module",
+        "button placement", "volume button", "power button", "alert slider",
+        "fingerprint cutout", "side fingerprint", "side-mounted", "ir blaster",
+        "speaker cutout", "mic hole", "charging port", "usb-c", "3.5mm", "audio jack",
+        "body dimension", "dimensions", "thickness", "height", "width",
+        "raised lip", "raised edge", "curved edge", "flat edge",
+        "hinge", "fold cutout", "flip cutout", "tight fit", "loose fit",
+        "misaligned", "mismatch"
+    )
 
     private val NOTE_DANGLING_ENDINGS = setOf(
         "are", "is", "was", "were", "be", "been", "being",
@@ -1563,12 +1650,13 @@ object DisplayComboParser {
 
     private fun isPreservedParenTag(inner: String): Boolean {
         val trimmed = inner.trim()
-        if (trimmed.isEmpty() || trimmed.length > 22) return false
+        if (trimmed.isEmpty() || trimmed.length > 24) return false
         val lower = trimmed.lowercase(Locale.US)
         if (lower in PRESERVED_REGION_OR_TAG_TOKENS) return true
         if (YEAR_PAREN_REGEX.matches(trimmed)) return true
         if (HARDWARE_CODE_PAREN_REGEX.matches(trimmed)) return true
         if (REGION_OR_CODE_PAREN_REGEX.matches(trimmed)) return true
+        if (REGION_VARIANT_PAREN_REGEX.matches(trimmed)) return true
         if (NETWORK_SLASH_PAREN_REGEX.matches(trimmed)) return true
         return false
     }

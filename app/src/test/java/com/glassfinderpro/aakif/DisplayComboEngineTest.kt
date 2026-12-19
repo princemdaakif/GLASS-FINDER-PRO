@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -675,5 +676,111 @@ class DisplayComboEngineTest {
         assertFalse(DisplayComboParser.isGenuineTechnicianNote("Check IC revision for"))
         assertTrue(result.notes.contains("Without-frame", ignoreCase = true))
         assertFalse(result.notes.contains("are", ignoreCase = false) && result.notes.endsWith("are"))
+    }
+
+    @Test
+    fun coverFixes_rejectIpRatings_skipCoverPivotWithoutSku_preserveChinaVariant_andFilterBoilerplateNotes() {
+        val ipTokens = listOf("IP65", "IP68", "IP69", "IP54", "IP67", "IP69K", "IPX8", "IP6X")
+        for (ip in ipTokens) {
+            assertTrue("Expected isIpRating($ip) == true", DisplayComboParser.isIpRating(ip))
+            assertFalse("IP rating $ip must not look like a part code", DisplayComboParser.looksLikePartCode(ip))
+            assertFalse("IP rating $ip must not be accepted as a hardware SKU", DisplayComboParser.isRealHardwareOrModelSku(ip))
+        }
+        assertTrue(DisplayComboParser.isRealHardwareOrModelSku("V2407"))
+        assertTrue(DisplayComboParser.isRealHardwareOrModelSku("CPH2725"))
+        assertTrue(DisplayComboParser.isRealHardwareOrModelSku("BLP923"))
+        assertTrue(DisplayComboParser.isRealHardwareOrModelSku("EB-BA546ABY"))
+
+        // Code pivot must NEVER pick IP ratings and must skip covers when no real SKU exists
+        assertNull(
+            DisplayComboEngine.selectTopCodePivot(
+                codes = listOf("IP65", "IP68", "IP69"),
+                alreadyPivoted = emptySet(),
+                queryModel = "VIVO Y300 PRO+ 5G",
+                partType = SparePartType.BACK_COVER
+            )
+        )
+        assertNull(
+            DisplayComboEngine.selectTopCodePivot(
+                codes = listOf("IP68", "BT54", "UFS22"),
+                alreadyPivoted = emptySet(),
+                queryModel = "VIVO Y300 PRO+ 5G",
+                partType = SparePartType.FLIP_COVER
+            )
+        )
+        assertEquals(
+            "V2456A",
+            DisplayComboEngine.selectTopCodePivot(
+                codes = listOf("IP68", "V2456A"),
+                alreadyPivoted = emptySet(),
+                queryModel = "VIVO Y300 PRO+ 5G",
+                partType = SparePartType.BACK_COVER
+            )
+        )
+
+        val bullets = listOf(
+            "Internal codes: IP65, IP68, IP69, IP54, IP67, V2456A",
+            "Vivo Y300 Pro+ 5G (China variant)",
+            "Vivo Y300 Pro+ 5G",
+            "Vivo Y300 Pro+ 5G (India)",
+            "Vivo Y29 (4G / 5G)",
+            "Slim fit soft TPU matte finish with waterproof IP68 drop protection",
+            "Check camera island cutout alignment before installation"
+        )
+        val result = DisplayComboParser.extractComboResultForPart(
+            rawText = bullets.joinToString("\n"),
+            queryModel = "Vivo Y300 Pro 5G",
+            sparePart = SparePartType.BACK_COVER,
+            sourceUrl = "https://www.google.com/search?q=test&udm=50",
+            bullets = bullets
+        )
+        assertEquals(listOf("V2456A"), result.partCodes)
+
+        val names = result.compatibleModels.map { it.name }
+        assertTrue("Expected Vivo Y300 Pro+ 5G (China variant) preserved verbatim, got $names", names.contains("Vivo Y300 Pro+ 5G (China variant)"))
+        assertTrue("Expected Vivo Y300 Pro+ 5G (India) preserved verbatim, got $names", names.contains("Vivo Y300 Pro+ 5G (India)"))
+        assertTrue("Expected Vivo Y29 (4G / 5G) preserved verbatim, got $names", names.contains("Vivo Y29 (4G / 5G)"))
+
+        // Cover Fitment Notes must drop marketing/IP boilerplate and keep concrete cutout notes
+        assertFalse(DisplayComboParser.isGenuineTechnicianNote("Slim fit soft TPU matte finish with waterproof IP68 drop protection", isCoverPart = true))
+        assertFalse(DisplayComboParser.isGenuineTechnicianNote("Without-frame (loose) folder only with different bezel", isCoverPart = true))
+        assertTrue(DisplayComboParser.isGenuineTechnicianNote("Check camera island cutout alignment before installation", isCoverPart = true))
+        assertFalse(result.notes.contains("soft TPU", ignoreCase = true))
+        assertTrue(result.notes.contains("cutout", ignoreCase = true))
+
+        // Extreme size outlier detection (e.g. 4.50" / 133 mm vs 6.77" / 163 mm)
+        val master = DeviceSpecEntity(
+            modelKey = "VIVO MASTER",
+            model = "Vivo Master",
+            brand = "Vivo",
+            displayInches = 6.77,
+            heightMm = 163.0,
+            widthMm = 76.0,
+            thicknessMm = 7.9f,
+            lastUpdated = 0L
+        )
+        val tinyOutlier = DeviceSpecEntity(
+            modelKey = "TINY PHONE",
+            model = "Tiny Phone",
+            brand = "Other",
+            displayInches = 4.50,
+            heightMm = 133.0,
+            widthMm = 65.0,
+            thicknessMm = 9.0f,
+            lastUpdated = 0L
+        )
+        val closeMatch = DeviceSpecEntity(
+            modelKey = "CLOSE TWIN",
+            model = "Close Twin",
+            brand = "Other",
+            displayInches = 6.77,
+            heightMm = 163.4,
+            widthMm = 76.2,
+            thicknessMm = 8.0f,
+            lastUpdated = 0L
+        )
+        assertTrue(isExtremeCoverSizeOutlier(SparePartType.BACK_COVER, master, tinyOutlier))
+        assertFalse(isExtremeCoverSizeOutlier(SparePartType.BACK_COVER, master, closeMatch))
+        assertFalse(isExtremeCoverSizeOutlier(SparePartType.DISPLAY, master, tinyOutlier))
     }
 }
