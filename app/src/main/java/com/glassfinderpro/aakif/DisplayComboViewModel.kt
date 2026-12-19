@@ -58,7 +58,8 @@ class DisplayComboViewModel : ViewModel() {
     )
     val coversSessionState: StateFlow<DisplayComboSessionSnapshot> = _coversSessionState.asStateFlow()
 
-    val cachedDeviceSpecs = java.util.concurrent.ConcurrentHashMap<String, DeviceSpecEntity?>()
+    val cachedDeviceSpecs = java.util.concurrent.ConcurrentHashMap<String, DeviceSpecEntity>()
+    val cachedMissingSpecKeys: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     private var pooledWebView: WebView? = null
     private var interactiveChecker: () -> Boolean = { false }
@@ -170,6 +171,7 @@ class DisplayComboViewModel : ViewModel() {
             }
         }
         cachedDeviceSpecs.clear()
+        cachedMissingSpecKeys.clear()
     }
 }
 

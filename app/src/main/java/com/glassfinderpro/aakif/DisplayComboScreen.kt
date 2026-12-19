@@ -136,6 +136,7 @@ import com.glassfinderpro.aakif.ui.theme.NeoTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -145,6 +146,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
@@ -466,6 +468,9 @@ fun DisplayComboScreen(
     val deviceSpecs = remember {
         mutableStateMapOf<String, DeviceSpecEntity?>().apply {
             putAll(comboVm.cachedDeviceSpecs)
+            comboVm.cachedMissingSpecKeys.forEach { missingKey ->
+                putIfAbsent(missingKey, null)
+            }
         }
     }
     val fetchingSpecs = remember { mutableStateMapOf<String, Boolean>() }
@@ -583,11 +588,26 @@ fun DisplayComboScreen(
             launch(Dispatchers.IO) {
                 semaphore.withPermit {
                     try {
-                        val spec = runCatching { gsmRepo.getOrFetchDeviceSpec(modelName) }.getOrNull()
-                        deviceSpecs[key] = spec
-                        comboVm.cachedDeviceSpecs[key] = spec
+                        val spec = try {
+                            runCatching { gsmRepo.getOrFetchDeviceSpec(modelName) }.getOrNull()
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Exception) {
+                            null
+                        }
+                        if (spec != null) {
+                            comboVm.cachedDeviceSpecs[key] = spec
+                            comboVm.cachedMissingSpecKeys.remove(key)
+                        } else {
+                            comboVm.cachedMissingSpecKeys.add(key)
+                        }
+                        withContext(Dispatchers.Main.immediate) {
+                            deviceSpecs[key] = spec
+                        }
                     } finally {
-                        fetchingSpecs.remove(key)
+                        withContext(NonCancellable + Dispatchers.Main.immediate) {
+                            fetchingSpecs.remove(key)
+                        }
                     }
                 }
             }
