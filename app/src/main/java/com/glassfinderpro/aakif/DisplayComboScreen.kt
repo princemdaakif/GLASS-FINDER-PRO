@@ -172,10 +172,34 @@ private enum class HistoryPartFilter(val id: String, val label: String) {
 @Immutable
 private enum class CompatibleModelFilter(val label: String) {
     ALL("All"),
+    MATCHING_SPECS("Matching Specs"),
     INDIA("India"),
     GLOBAL("Global"),
     AFTERMARKET("Aftermarket / Universal"),
     OEM("OEM")
+}
+
+private fun normalizeDisplayTech(panel: String?): String? {
+    val p = panel?.trim()?.uppercase(Locale.US).orEmpty()
+    if (p.isEmpty()) return null
+    return when {
+        p.contains("AMOLED") || p.contains("OLED") || p.contains("POLED") || p.contains("P-OLED") || p.contains("LTPO") -> "AMOLED"
+        p.contains("IPS") || p.contains("LCD") || p.contains("TFT") || p.contains("PLS") || p.contains("LTPS") -> "LCD"
+        else -> null
+    }
+}
+
+private fun hasDisplaySpecMismatch(
+    sparePart: SparePartType,
+    masterTech: String?,
+    masterInches: Double,
+    itemTech: String?,
+    itemInches: Double
+): Boolean {
+    if (sparePart != SparePartType.DISPLAY) return false
+    val panelMismatch = masterTech != null && itemTech != null && masterTech != itemTech
+    val sizeMismatch = masterInches > 0.0 && itemInches > 0.0 && kotlin.math.abs(itemInches - masterInches) >= 0.08
+    return panelMismatch || sizeMismatch
 }
 
 private fun historyPartBadgeLabel(entity: DisplayComboEntity): String {
@@ -425,7 +449,15 @@ fun DisplayComboScreen(
 
         if (hasRealModels || hasPartCodes) {
             scope.launch {
-                repository.savePartResult(parsed)
+                // Never poison a good cached model list with a 0-model code-only fallback
+                if (hasRealModels) {
+                    repository.savePartResult(parsed)
+                } else {
+                    val existing = repository.getCachedForPart(targetModel, targetPart)
+                    if (existing == null || existing.compatibleModels.isEmpty()) {
+                        repository.savePartResult(parsed)
+                    }
+                }
             }
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             val msg = when {
@@ -537,22 +569,47 @@ fun DisplayComboScreen(
         val wv = webViewRef ?: return
         val model = activeLookupModel.ifBlank { DisplayComboEngine.normalizeModelKey(queryText) }
         if (model.isBlank()) return
+        val targetPart = activeLookupPart
+        val liveUrl = wv.url ?: activeLookupUrl.orEmpty()
         progressStep = 3
         statusText = "Extracting from page..."
         wv.evaluateJavascript(DisplayComboEngine.buildExtractionJs()) { evalResult ->
             val payload = DisplayComboEngine.parseJsPayloadDetailed(evalResult)
-            val accepted = finalizeExtractedPayload(
-                payload = payload,
-                targetModel = model,
-                targetPart = activeLookupPart,
-                url = wv.url ?: activeLookupUrl.orEmpty(),
-                allowPartialSave = true
-            )
-            if (!accepted) {
-                showSnackbar(
-                    if (payload.isStreaming) "AI Mode is still generating — wait a moment."
-                    else "No matching models found yet — scroll or wait on Live Page."
-                )
+            val nowMs = System.currentTimeMillis()
+            val parsed = DisplayComboParser.extractComboResultForPart(
+                rawText = payload.text,
+                queryModel = model,
+                sparePart = targetPart,
+                sourceUrl = liveUrl,
+                bullets = payload.bullets,
+                bulletItems = payload.bulletItems,
+                timestampMs = nowMs
+            ).copy(fromCache = false, updatedAtMs = nowMs)
+
+            if (parsed.compatibleModels.isNotEmpty()) {
+                webSessionId++ // stop active polling loop & timer
+                progressStep = 4
+                activeResult = parsed
+                activeSources = payload.sources
+                activeLookupUrl = liveUrl
+                isSearching = false
+                needsUserAction = false
+                userActionBanner = ""
+                showLiveWebView = false
+                activeTab = DisplayComboTab.SEARCH
+                errorBanner = null
+                showRawExcerpt = false
+                focusManager.clearFocus()
+                keyboard?.hide()
+                scope.launch {
+                    repository.savePartResult(parsed)
+                }
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                showSnackbar("Extracted ${parsed.compatibleModels.size} matching models")
+            } else {
+                // Keep Live Page open so the technician can wait/scroll without seeing stale cache
+                progressStep = 0
+                showSnackbar("No valid model bullets found on screen yet")
             }
         }
     }
@@ -2013,8 +2070,25 @@ private fun MasterCompatibilityCard(
 
             // Matching Compatible Devices: Market/Fit Filter Chips + 3-Column Phone-Photo Grid
             if (result.compatibleModels.isNotEmpty()) {
-                val filterCounts by remember(result.compatibleModels) {
+                val masterInches = masterSpec?.displayInches ?: 0.0
+                val masterTech = remember(masterSpec?.displayPanel) {
+                    normalizeDisplayTech(masterSpec?.displayPanel)
+                }
+                val amberWarningColor = Color(0xFFF59E0B)
+
+                val filterCounts by remember(result.compatibleModels, result.sparePart, deviceSpecs, masterTech, masterInches) {
                     derivedStateOf {
+                        val matchingSpecsCount = if (result.sparePart == SparePartType.DISPLAY) {
+                            result.compatibleModels.count { item ->
+                                val spec = deviceSpecs[DisplayComboEngine.normalizeModelKey(item.name)]
+                                val itemTech = normalizeDisplayTech(spec?.displayPanel)
+                                val itemInches = spec?.displayInches ?: 0.0
+                                !hasDisplaySpecMismatch(result.sparePart, masterTech, masterInches, itemTech, itemInches)
+                            }
+                        } else {
+                            result.compatibleModels.size
+                        }
+                        val mismatchCount = result.compatibleModels.size - matchingSpecsCount
                         val india = result.compatibleModels.count { it.marketTag.equals("India", ignoreCase = true) }
                         val global = result.compatibleModels.count { it.marketTag.equals("Global", ignoreCase = true) }
                         val aftermarket = result.compatibleModels.count {
@@ -2025,6 +2099,9 @@ private fun MasterCompatibilityCard(
                         val oem = result.compatibleModels.count { it.fitTag.equals("OEM", ignoreCase = true) }
                         buildList {
                             add(Triple(CompatibleModelFilter.ALL, "All (${result.compatibleModels.size})", true))
+                            if (result.sparePart == SparePartType.DISPLAY && mismatchCount > 0) {
+                                add(Triple(CompatibleModelFilter.MATCHING_SPECS, "Matching Specs ($matchingSpecsCount)", true))
+                            }
                             if (india > 0) add(Triple(CompatibleModelFilter.INDIA, "India ($india)", true))
                             if (global > 0) add(Triple(CompatibleModelFilter.GLOBAL, "Global ($global)", true))
                             if (aftermarket > 0) add(Triple(CompatibleModelFilter.AFTERMARKET, "Aftermarket / Universal", true))
@@ -2033,15 +2110,21 @@ private fun MasterCompatibilityCard(
                     }
                 }
 
-                var activeFilter by remember(result.modelKey, result.sparePart, result.compatibleModels.size) {
+                var activeFilter by remember(result.modelKey, result.sparePart, result.compatibleModels.size, result.updatedAtMs) {
                     mutableStateOf(CompatibleModelFilter.ALL)
                 }
                 var activeVariantNoteItem by remember { mutableStateOf<CompatibleComboModel?>(null) }
 
-                val filteredModels by remember(result.compatibleModels, activeFilter) {
+                val filteredModels by remember(result.compatibleModels, activeFilter, result.sparePart, deviceSpecs, masterTech, masterInches) {
                     derivedStateOf {
                         when (activeFilter) {
                             CompatibleModelFilter.ALL -> result.compatibleModels
+                            CompatibleModelFilter.MATCHING_SPECS -> result.compatibleModels.filter { item ->
+                                val spec = deviceSpecs[DisplayComboEngine.normalizeModelKey(item.name)]
+                                val itemTech = normalizeDisplayTech(spec?.displayPanel)
+                                val itemInches = spec?.displayInches ?: 0.0
+                                !hasDisplaySpecMismatch(result.sparePart, masterTech, masterInches, itemTech, itemInches)
+                            }
                             CompatibleModelFilter.INDIA -> result.compatibleModels.filter {
                                 it.marketTag.equals("India", ignoreCase = true)
                             }
@@ -2112,8 +2195,6 @@ private fun MasterCompatibilityCard(
                 val rows = remember(filteredModels) {
                     filteredModels.chunked(3)
                 }
-                val masterInches = masterSpec?.displayInches ?: 0.0
-                val amberWarningColor = Color(0xFFF59E0B)
 
                 Column(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -2128,10 +2209,21 @@ private fun MasterCompatibilityCard(
                                 val spec = deviceSpecs[DisplayComboEngine.normalizeModelKey(item.name)]
                                 val isConfirmedSameCode = item.confidence == ComboConfidence.SAME_CODE
                                 val itemInches = spec?.displayInches ?: 0.0
+                                val itemTech = normalizeDisplayTech(spec?.displayPanel)
+                                val hasDisplayPanelMismatch = result.sparePart == SparePartType.DISPLAY &&
+                                    masterTech != null &&
+                                    itemTech != null &&
+                                    masterTech != itemTech
                                 val hasDisplaySizeMismatch = result.sparePart == SparePartType.DISPLAY &&
                                     masterInches > 0.0 &&
                                     itemInches > 0.0 &&
                                     kotlin.math.abs(itemInches - masterInches) >= 0.08
+                                val hasAnySpecMismatch = hasDisplayPanelMismatch || hasDisplaySizeMismatch
+                                val panelMismatchLabel = if (hasDisplayPanelMismatch) {
+                                    "$itemTech ≠ $masterTech"
+                                } else {
+                                    null
+                                }
                                 val sizeLabel = remember(spec, hasDisplaySizeMismatch, masterInches) {
                                     if (itemInches > 0.0) {
                                         if (hasDisplaySizeMismatch) {
@@ -2154,7 +2246,7 @@ private fun MasterCompatibilityCard(
                                 }
 
                                 val borderColor = when {
-                                    hasDisplaySizeMismatch -> amberWarningColor.copy(alpha = 0.55f)
+                                    hasAnySpecMismatch -> amberWarningColor.copy(alpha = 0.60f)
                                     isConfirmedSameCode -> Color(0xFF22C55E).copy(alpha = 0.45f)
                                     else -> colors.border
                                 }
@@ -2164,7 +2256,7 @@ private fun MasterCompatibilityCard(
                                     shape = RoundedCornerShape(14.dp),
                                     color = colors.secondaryCard,
                                     border = BorderStroke(
-                                        width = if (hasDisplaySizeMismatch || isConfirmedSameCode) 1.dp else 0.5.dp,
+                                        width = if (hasAnySpecMismatch || isConfirmedSameCode) 1.dp else 0.5.dp,
                                         color = borderColor
                                     ),
                                     modifier = Modifier.weight(1f)
@@ -2191,6 +2283,21 @@ private fun MasterCompatibilityCard(
                                             overflow = TextOverflow.Ellipsis,
                                             textAlign = TextAlign.Center
                                         )
+                                        if (panelMismatchLabel != null) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = amberWarningColor.copy(alpha = 0.16f),
+                                                modifier = Modifier.testTag("panel_mismatch_badge_${DisplayComboEngine.normalizeModelKey(item.name)}")
+                                            ) {
+                                                Text(
+                                                    text = panelMismatchLabel,
+                                                    style = partsTextStyle(9f, FontWeight.Bold, amberWarningColor),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
                                         if (sizeLabel != null) {
                                             Text(
                                                 text = sizeLabel,

@@ -37,12 +37,29 @@ object DisplayComboParser {
     private val PRO_PLUS_NORM_REGEX = Regex("""\bPRO\s+PLUS\b""", RegexOption.IGNORE_CASE)
     private val HARDWARE_CODE_PAREN_REGEX = Regex("""^[A-Za-z]{1,4}-?\d{3,5}[A-Za-z0-9]*$""")
     private val NETWORK_SLASH_PAREN_REGEX = Regex("""^(?:4G|5G|LTE)(?:\s*/\s*(?:4G|5G|LTE))+$""", RegexOption.IGNORE_CASE)
-    private val RELEASED_YEAR_REGEX = Regex("""\breleased\s+20\d{2}\b""", RegexOption.IGNORE_CASE)
+    private val RELEASED_YEAR_REGEX = Regex("""\b(?:released|announced)\s+20\d{2}\b""", RegexOption.IGNORE_CASE)
+    private val YEAR_PAREN_REGEX = Regex("""^(?:19|20)\d{2}$""")
     private val OEM_WORD_REGEX = Regex("""\b(oem|original)\b""", RegexOption.IGNORE_CASE)
     private val NON_ALPHA_REGEX = Regex("[^A-Za-z]")
     private val BARE_SERIES_NUM_START_REGEX = Regex("""^\d{1,3}[A-Za-z+]?(?:\s|$)""")
     private val SHORTHAND_MODEL_TOKEN_REGEX = Regex("""^[A-Za-z]{1,3}\d{1,4}[A-Za-z+]{0,3}(?:\s|$)""")
     private val ALPHANUM_CODE_SHAPE_REGEX = Regex("""^[A-Z]{2,3}-?[A-Z0-9]{2,11}$""")
+    private val INNER_PROSE_WORDS_REGEX = Regex(
+        """(?:\s+(?:uses|has|have|is|are|was|were|can|could|will|would|should|shares|features|comes|fits|works|listed|means|differs|requires)\s+|\b(?:database|databases|reference|references)\b)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val LEADING_PROSE_WORDS = setOf(
+        "the", "a", "an", "this", "these", "that", "it", "in", "for", "with", "on",
+        "if", "when", "while", "most", "some", "many", "yes", "no", "based", "here",
+        "also", "note", "check", "verify", "always", "however", "although", "full",
+        "reference", "please", "sorry"
+    )
+    private val REFERENCE_DB_MARKERS = listOf(
+        "full reference database",
+        "reference databases",
+        "universal display and combodekho",
+        "combodekho and universal display"
+    )
 
     // Stage 1: Hardware / chassis / battery / board / OEM codes
     private val HARDWARE_PART_CODE_REGEX = Regex(
@@ -222,12 +239,9 @@ object DisplayComboParser {
     )
 
     private val DANGLING_STOP_WORDS = setOf(
-        "and", "with", "for", "the", "or", "in", "to", "from",
+        "a", "an", "the", "is", "are", "of", "in", "on", "to", "for", "with",
+        "and", "or", "by", "as", "at", "from", "into", "uses", "has", "via", "vs",
         "lcd", "display", "combo", "battery", "board", "original"
-    )
-
-    private val UPPERCASE_TOKENS = setOf(
-        "OPPO", "VIVO", "IQOO", "CMF", "ZTE", "LG", "SE", "FE", "GT", "4G", "5G", "HD", "FHD", "NFC", "POCO"
     )
 
     private val PHONE_BRAND_REGEX = Regex(
@@ -307,10 +321,16 @@ object DisplayComboParser {
         return SKIPPED_HEADING_MARKERS.any { lower.contains(it) }
     }
 
+    private fun isReferenceDatabaseLine(raw: String): Boolean {
+        val lower = raw.trim().lowercase(Locale.US)
+        if (lower.isEmpty()) return false
+        return REFERENCE_DB_MARKERS.any { lower.contains(it) }
+    }
+
     fun isMeaningfulAnswer(rawText: String, bullets: List<String> = emptyList()): Boolean {
         val cleanBullets = bullets
             .map { stripProseParentheticals(stripTrailingDomain(cleanBulletPrefix(it))).cleanedBody }
-            .filter { it.length in 3..180 && !isPromptEcho(it) && !isUiNoiseLine(it) && !containsJunk(it) }
+            .filter { it.length in 3..420 && !isPromptEcho(it) && !isUiNoiseLine(it) && !containsJunk(it) && !isReferenceDatabaseLine(it) }
         if (cleanBullets.any { PHONE_BRAND_REGEX.containsMatchIn(it) }) return true
 
         val nonEchoLines = rawText
@@ -369,9 +389,10 @@ object DisplayComboParser {
             .lineSequence()
             .map { stripTrailingDomain(it.trim().replace(MULTI_SPACE, " ")) }
             .filter { line ->
-                line.length in 3..280 &&
+                line.length in 3..420 &&
                     !isPromptEcho(line) &&
                     !isUiNoiseLine(line) &&
+                    !isReferenceDatabaseLine(line) &&
                     !BARE_DOMAIN_REGEX.matches(line) &&
                     !line.startsWith("Model:", ignoreCase = true)
             }
@@ -392,9 +413,10 @@ object DisplayComboParser {
                 )
             }
         }.filter { b ->
-            b.text.length in 3..260 &&
+            b.text.length in 3..420 &&
                 !isPromptEcho(b.text) &&
                 !isUiNoiseLine(b.text) &&
+                !isReferenceDatabaseLine(b.text) &&
                 !BARE_DOMAIN_REGEX.matches(b.text) &&
                 !b.text.startsWith("Model:", ignoreCase = true) &&
                 !isSkippedHeading(b.sectionHeading)
@@ -540,6 +562,10 @@ object DisplayComboParser {
                 val existingParen = extractTrailingParen(existingEntry.name)
                 val conflictingNet = existingNet != null && netTag != null && !existingNet.equals(netTag, ignoreCase = true)
                 if (conflictingNet) continue
+                val existingIsYear = existingParen != null && isYearParen(existingParen)
+                val incomingIsYear = parenTag != null && isYearParen(parenTag)
+                // Keep release-year variants (e.g. Vivo Y20 vs Vivo Y20 (2021)) separate!
+                if (existingIsYear != incomingIsYear) continue
                 val conflictingParen = existingParen != null && parenTag != null && !existingParen.equals(parenTag, ignoreCase = true)
                 if (conflictingParen) continue
 
@@ -561,7 +587,7 @@ object DisplayComboParser {
                 return
             }
 
-            if (resultsByKey.size >= 50) return
+            if (resultsByKey.size >= 120) return
             resultsByKey[candKey] = incoming
             baseIndexMap.getOrPut(baseKey) { mutableListOf() }.add(candKey)
         }
@@ -641,17 +667,17 @@ object DisplayComboParser {
                     strippedVariantNote = parenResult.variantNote,
                     isMultiModelLine = candidateChunks.size > 1
                 )
-                if (resultsByKey.size >= 50) return
+                if (resultsByKey.size >= 120) return
             }
         }
 
         // Priority 1: real DOM bullets WITH section heading context (including follow-up replies)
         for (item in effectiveStructuredBullets) {
             consumeCandidateLine(item.text, item.sectionHeading, fromDomBullet = true)
-            if (resultsByKey.size >= 50) break
+            if (resultsByKey.size >= 120) break
         }
         // Priority 2: fallback lines from cleaned non-echo answer text (tracking headings as we scan)
-        if (resultsByKey.size < 50) {
+        if (resultsByKey.size < 120) {
             var currentHeading = ""
             for (line in cleanedLines) {
                 if (isHeadingLine(line)) {
@@ -659,15 +685,15 @@ object DisplayComboParser {
                     continue
                 }
                 consumeCandidateLine(line, currentHeading, fromDomBullet = false)
-                if (resultsByKey.size >= 50) break
+                if (resultsByKey.size >= 120) break
             }
         }
 
         val excerptSource = if (cleanedBulletTexts.isNotEmpty()) {
-            cleanedBulletTexts.take(40).joinToString("\n") { "• ${cleanBulletPrefix(it)}" }
+            cleanedBulletTexts.take(80).joinToString("\n") { "• ${cleanBulletPrefix(it)}" }
         } else {
-            cleanedLines.filter { it.length >= 6 && !containsJunk(it) }.take(24).joinToString("\n")
-        }.take(2800)
+            cleanedLines.filter { it.length >= 6 && !containsJunk(it) }.take(40).joinToString("\n")
+        }.take(6000)
 
         return DisplayComboResult(
             modelKey = modelKey,
@@ -947,14 +973,17 @@ object DisplayComboParser {
     }
 
     private fun isHeadingLine(line: String): Boolean {
-        if (line.length !in 4..85) return false
-        val lower = line.lowercase(Locale.US)
-        if (line.endsWith(':')) return true
+        val trimmed = line.trim()
+        if (trimmed.length !in 4..65) return false
+        if (trimmed.endsWith('.')) return false
+        if (isReferenceDatabaseLine(trimmed)) return false
+        if (INNER_PROSE_WORDS_REGEX.containsMatchIn(trimmed)) return false
+        val lower = trimmed.lowercase(Locale.US)
+        if (trimmed.endsWith(':')) return true
         return lower.contains("sold in india") ||
             lower.contains("global models") ||
             lower.contains("imported models") ||
             lower.contains("international models") ||
-            lower.contains("aftermarket") ||
             lower.contains("why it might not match")
     }
 
@@ -976,23 +1005,35 @@ object DisplayComboParser {
     }
 
     private fun inferFitTag(sectionHeading: String, contextLine: String): String? {
-        val combined = "$sectionHeading $contextLine".lowercase(Locale.US)
+        val headingTag = if (sectionHeading.isNotBlank() && isHeadingLine(sectionHeading)) {
+            val h = sectionHeading.lowercase(Locale.US)
+            when {
+                h.contains("without-frame") || h.contains("without frame") || h.contains("loose") -> "Without-Frame"
+                h.contains("aftermarket") || h.contains("universal") -> "Aftermarket / Universal"
+                OEM_WORD_REGEX.containsMatchIn(h) && !h.contains("100% original") -> "OEM"
+                else -> null
+            }
+        } else null
+        if (headingTag != null) return headingTag
+
+        val c = contextLine.lowercase(Locale.US)
+        // Avoid bleeding tags from prose sentences; only match explicit bullet-level markers
+        if (c.length > 140 || INNER_PROSE_WORDS_REGEX.containsMatchIn(c)) return null
         return when {
-            combined.contains("without-frame") || combined.contains("without frame") || combined.contains("loose") ->
-                "Without-Frame"
-            combined.contains("aftermarket") || combined.contains("universal") ->
-                "Aftermarket / Universal"
-            OEM_WORD_REGEX.containsMatchIn(combined) && !combined.contains("100% original") ->
-                "OEM"
+            c.contains("without-frame") || c.contains("without frame") || c.contains("loose") -> "Without-Frame"
+            c.contains("aftermarket") || c.contains("universal") -> "Aftermarket / Universal"
+            OEM_WORD_REGEX.containsMatchIn(c) && !c.contains("100% original") -> "OEM"
             else -> null
         }
     }
 
     private fun containsJunk(raw: String): Boolean {
         val lower = raw.lowercase(Locale.US)
+        if (RELEASED_YEAR_REGEX.containsMatchIn(raw)) return true
         if (RATING_PAREN_REGEX.containsMatchIn(raw)) return true
         if (MAH_VALUE_REGEX.containsMatchIn(raw)) return true
         if (MM_VALUE_REGEX.containsMatchIn(raw)) return true
+        if (isReferenceDatabaseLine(raw)) return true
         return JUNK_SUBSTRINGS.any { lower.contains(it) }
     }
 
@@ -1001,7 +1042,7 @@ object DisplayComboParser {
         val lower = line.lowercase(Locale.US)
         if (line.contains('?')) return false
         if (CONVERSATIONAL_NOTE_REJECTIONS.any { lower.contains(it) }) return false
-        if (containsJunk(line) || isPromptEcho(line) || isUiNoiseLine(line)) return false
+        if (containsJunk(line) || isPromptEcho(line) || isUiNoiseLine(line) || isReferenceDatabaseLine(line)) return false
         return lower.contains("without-frame") ||
             lower.contains("without frame") ||
             lower.contains("with-frame") ||
@@ -1054,11 +1095,17 @@ object DisplayComboParser {
     private fun stripTrailingNetworkTag(coreName: String): String =
         coreName.replace(TRAILING_NET_REGEX, "").trim()
 
+    private fun isYearParen(parenWithBounds: String): Boolean {
+        val inner = parenWithBounds.trim().removePrefix("(").removeSuffix(")").trim()
+        return YEAR_PAREN_REGEX.matches(inner)
+    }
+
     private fun isPreservedParenTag(inner: String): Boolean {
         val trimmed = inner.trim()
         if (trimmed.isEmpty() || trimmed.length > 18) return false
         val lower = trimmed.lowercase(Locale.US)
         if (lower in PRESERVED_REGION_OR_TAG_TOKENS) return true
+        if (YEAR_PAREN_REGEX.matches(trimmed)) return true
         if (HARDWARE_CODE_PAREN_REGEX.matches(trimmed)) return true
         if (NETWORK_SLASH_PAREN_REGEX.matches(trimmed)) return true
         return false
@@ -1080,6 +1127,9 @@ object DisplayComboParser {
         if (working.length > 46 || working.endsWith('.')) return null
         if (containsJunk(working)) return null
 
+        // Reject prose sentences on the cleaned chunk before stripping tags
+        if (INNER_PROSE_WORDS_REGEX.containsMatchIn(working)) return null
+
         val preservedTag = TRAILING_PAREN_REGEX.find(working)?.let { match ->
             val inner = match.groupValues[1].trim()
             working = working.removeRange(match.range).trim()
@@ -1094,13 +1144,31 @@ object DisplayComboParser {
 
         if (working.length !in 3..42) return null
         if (BARE_NUMBER_REGEX.matches(working)) return null
-        if (!PHONE_BRAND_REGEX.containsMatchIn(working)) return null
         if (containsJunk(working)) return null
+        if (INNER_PROSE_WORDS_REGEX.containsMatchIn(working)) return null
 
         val words = working.split(' ').filter { it.isNotBlank() }
         if (words.isEmpty() || words.size > 6) return null
 
+        val firstLower = words[0].lowercase(Locale.US)
+        if (firstLower in LEADING_PROSE_WORDS) return null
         if (words.last().lowercase(Locale.US) in DANGLING_STOP_WORDS) return null
+
+        // Require every final parsed model to start with a recognized brand name
+        // (promoting known sub-series like "Narzo" / "Galaxy" only if needed).
+        val twoWordLower = if (words.size >= 2) "$firstLower ${words[1].lowercase(Locale.US)}" else ""
+        val brandTwoWord = BRAND_CANONICAL_MAP[twoWordLower]
+        val brandOneWord = BRAND_CANONICAL_MAP[firstLower]
+        val impliedParentBrand = if (brandTwoWord == null && brandOneWord == null) SUBSERIES_TO_BRAND[firstLower] else null
+
+        val canonicalBrand = brandTwoWord ?: brandOneWord ?: impliedParentBrand ?: return null
+
+        val normalizedWords = when {
+            brandTwoWord != null -> listOf(canonicalBrand) + words.drop(2)
+            brandOneWord != null -> listOf(canonicalBrand) + words.drop(1)
+            else -> listOf(canonicalBrand) + words
+        }
+        if (normalizedWords.size < 2 || normalizedWords.size > 6) return null
 
         if (working.count { it.isDigit() } == 0 &&
             !working.contains("Lite", ignoreCase = true) &&
@@ -1114,27 +1182,13 @@ object DisplayComboParser {
         }
 
         // Reject two unrelated brands glued together (allow Brand + Sub-series like "Samsung Galaxy", "Realme Narzo", "Google Pixel")
-        val leadingBrandWordCount = words.count { word ->
+        val leadingBrandWordCount = normalizedWords.count { word ->
             BRAND_CANONICAL_MAP.containsKey(word.lowercase(Locale.US))
         }
-        if (leadingBrandWordCount >= 2 && words.size >= 3) return null
+        if (leadingBrandWordCount >= 2 && normalizedWords.size >= 3) return null
 
-        val formattedWords = words.joinToString(" ") { w ->
-            val upper = w.uppercase(Locale.US)
-            val lower = w.lowercase(Locale.US)
-            when {
-                lower == "iqoo" -> "iQOO"
-                lower == "vivo" -> "Vivo"
-                lower == "oneplus" -> "OnePlus"
-                lower == "iphone" -> "iPhone"
-                upper in UPPERCASE_TOKENS -> upper
-                w.any { it.isLowerCase() } && w.any { it.isUpperCase() || it.isDigit() } -> w
-                w.any { it.isDigit() } && w.length <= 5 -> w
-                w.all { it.isLowerCase() } -> w.replaceFirstChar { it.titlecase(Locale.US) }
-                else -> w
-            }
-        }
-
+        // NEVER title-case model suffixes (preserve Y20A, Y20i, Y20G, Y20s, Y20T, U1x, V50e, etc. verbatim!)
+        val formattedWords = normalizedWords.joinToString(" ")
         val finalCandidate = if (preservedTag != null) "$formattedWords $preservedTag" else formattedWords
         if (finalCandidate.length > 48 || finalCandidate.endsWith('.')) return null
         return finalCandidate

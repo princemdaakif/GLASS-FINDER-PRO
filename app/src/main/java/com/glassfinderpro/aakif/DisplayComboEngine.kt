@@ -327,6 +327,9 @@ object DisplayComboEngine {
                 var trailingDomainRegex = /\s+[a-z0-9.-]+\.(?:in|com|net|org|co\.in)(?:\s*\+\d+)?\s*$/i;
                 var leadingBulletRegex = /^[•\-*▪▸→·]\s*/;
                 var phoneBrandHint = /\b(oppo|vivo|realme|redmi|xiaomi|poco|samsung|galaxy|oneplus|iqoo|motorola|moto|infinix|tecno|itel|honor|huawei|nokia|nothing|cmf|lava|pixel|asus|zte|nubia|lenovo|sony|meizu)\b/i;
+                var proseVerbRegex = /(?:\s+(?:uses|has|have|is|are|was|were|can|could|will|would|should|shares|features|comes|fits|works|listed|means|differs|requires)\s+|\b(?:database|databases|reference|references)\b)/i;
+                var referenceDbRegex = /(?:full reference database|reference databases|universal display and combodekho|combodekho and universal display)/i;
+                var inlineDomainRegex = /\b([a-z0-9.-]+\.(?:in|com|net|org|co\.in))\b/gi;
 
                 function isEcho(s) {
                     var l = (s || '').toLowerCase();
@@ -435,6 +438,38 @@ object DisplayComboEngine {
                     }
                 }
 
+                function harvestReferenceSources(line, nodeEl) {
+                    if (!line) return;
+                    var match;
+                    inlineDomainRegex.lastIndex = 0;
+                    while ((match = inlineDomainRegex.exec(line)) !== null) {
+                        if (match[1]) pushSource(match[1]);
+                    }
+                    var lower = line.toLowerCase();
+                    if (lower.indexOf('universal display') !== -1) pushSource('universaldisplay.in');
+                    if (lower.indexOf('combodekho') !== -1) pushSource('combodekho.com');
+                    if (nodeEl && nodeEl.querySelectorAll) {
+                        var anchors = nodeEl.querySelectorAll('a[href]');
+                        for (var ah = 0; ah < anchors.length; ah++) {
+                            try {
+                                var hrefAttr = anchors[ah].getAttribute('href') || '';
+                                if (hrefAttr.indexOf('http') === 0) {
+                                    var parsedUrl = new URL(hrefAttr);
+                                    if (parsedUrl.hostname) pushSource(parsedUrl.hostname);
+                                }
+                            } catch (_rh) {}
+                        }
+                    }
+                }
+
+                function isStrictSectionHeading(txt) {
+                    if (!txt || txt.length < 3 || txt.length > 65) return false;
+                    if (txt.charAt(txt.length - 1) === '.') return false;
+                    if (isEcho(txt) || referenceDbRegex.test(txt) || proseVerbRegex.test(txt)) return false;
+                    if (txt.charAt(txt.length - 1) === ':') return true;
+                    return /\b(sold in india|global models|imported models|international models|why it might not match)\b/i.test(txt);
+                }
+
                 function isDomainOrCountBadge(text) {
                     var t = (text || '').replace(/\s+/g, ' ').trim();
                     if (!t) return false;
@@ -478,10 +513,10 @@ object DisplayComboEngine {
                             if (dht.length >= 3 && dht.length <= 100 && !isEcho(dht)) return dht;
                         }
                         var txt = (node.textContent || '').replace(/[\u00A0\s]+/g, ' ').trim();
-                        if (txt.length >= 3 && txt.length <= 95 && !isEcho(txt)) {
+                        if (isStrictSectionHeading(txt)) {
                             if (tag === 'strong' || tag === 'b' || tag === 'p' || tag === 'div') {
                                 var endsColon = txt.charAt(txt.length - 1) === ':';
-                                var hasRegionWord = /\b(india|indian|global|imported|international|aftermarket|universal|oem|original|without[- ]frame|loose|why it might|follow[- ]up|note)\b/i.test(txt);
+                                var hasRegionWord = /\b(india|indian|global|imported|international|aftermarket|universal|oem|without[- ]frame|loose|why it might|follow[- ]up)\b/i.test(txt);
                                 var isBold = false;
                                 try {
                                     var cs = window.getComputedStyle(node);
@@ -510,8 +545,7 @@ object DisplayComboEngine {
                                 var innerHeads = prev.querySelectorAll('h2, h3, h4, strong, p');
                                 if (innerHeads.length > 0 && innerHeads.length <= 4) {
                                     var lastText = (innerHeads[innerHeads.length - 1].textContent || '').replace(/[\u00A0\s]+/g, ' ').trim();
-                                    if (lastText.length >= 3 && lastText.length <= 95 && !isEcho(lastText) &&
-                                        (lastText.charAt(lastText.length - 1) === ':' || /\b(india|global|imported|international|aftermarket|universal|oem|without[- ]frame|loose|why it might)\b/i.test(lastText))) {
+                                    if (isStrictSectionHeading(lastText)) {
                                         return lastText;
                                     }
                                 }
@@ -621,22 +655,34 @@ object DisplayComboEngine {
                     collectAcrossShadows(document, 'ul li, ol li, [role="listitem"]', listNodes, seenListNodes);
                 }
 
+                var seenItemTexts = {};
                 var debugCount = listNodes.length;
                 for (var i = 0; i < listNodes.length; i++) {
                     var li = listNodes[i];
                     if (isInsideExcludedContainer(li)) continue;
+                    var rawLiText = (li.innerText || li.textContent || '').replace(/[\u00A0\s]+/g, ' ').trim();
+                    if (referenceDbRegex.test(rawLiText)) {
+                        harvestReferenceSources(rawLiText, li);
+                        continue;
+                    }
                     if (isShoppingOrMediaCard(li)) continue;
                     var heading = findSectionHeadingForListItem(li);
                     if (isSkippedHeading(heading)) continue;
                     var text = cleanCandidateText(li);
-                    if (text.length < 3 || text.length > 220) continue;
+                    if (text.length < 3 || text.length > 420) continue;
+                    if (referenceDbRegex.test(text)) {
+                        harvestReferenceSources(text, li);
+                        continue;
+                    }
                     if (isEcho(text) || shoppingCardRegex.test(text)) continue;
-                    var itemKey = (heading.toLowerCase() + '||' + text.toLowerCase());
+                    var normTextKey = text.toLowerCase();
+                    var itemKey = (heading.toLowerCase() + '||' + normTextKey);
                     if (!seenItems[itemKey]) {
                         seenItems[itemKey] = true;
+                        seenItemTexts[normTextKey] = true;
                         items.push({ text: text, sectionHeading: heading });
                     }
-                    if (items.length >= 120) break;
+                    if (items.length >= 160) break;
                 }
 
                 // Read cleaned non-echo answer text across ALL turn containers (for part codes, follow-ups & noDataMessage)
@@ -654,11 +700,15 @@ object DisplayComboEngine {
                 for (var l = 0; l < mainLines.length; l++) {
                     var ln = (mainLines[l] || '').replace(/[\u00A0\s]+/g, ' ').trim();
                     if (ln.length < 3 || isEcho(ln) || shoppingCardRegex.test(ln)) continue;
-                    if (ln.length <= 80 && (ln.charAt(ln.length - 1) === ':' || /\b(sold in india|global|international|aftermarket|universal|why it might not match)\b/i.test(ln))) {
+                    if (referenceDbRegex.test(ln)) {
+                        harvestReferenceSources(ln, null);
+                        continue;
+                    }
+                    if (isStrictSectionHeading(ln)) {
                         activeTextHeading = ln;
                     }
-                    if (keptLines.length < 280) keptLines.push(ln);
-                    if (items.length === 0 && /^[•\-*▪▸]\s+/.test(ln) && !isSkippedHeading(activeTextHeading)) {
+                    if (keptLines.length < 320) keptLines.push(ln);
+                    if (/^[•\-*▪▸]\s+/.test(ln) && !isSkippedHeading(activeTextHeading) && items.length < 160) {
                         var candidate = ln.replace(leadingBulletRegex, '').trim();
                         var md = candidate.match(trailingDomainRegex);
                         if (md && md[0]) {
@@ -666,10 +716,12 @@ object DisplayComboEngine {
                             candidate = candidate.replace(trailingDomainRegex, '').trim();
                         }
                         candidate = candidate.replace(/\s+\+\d+\s*$/, '').trim();
-                        if (candidate.length >= 3 && candidate.length <= 220 && !isEcho(candidate) && !shoppingCardRegex.test(candidate)) {
-                            var ck = (activeTextHeading.toLowerCase() + '||' + candidate.toLowerCase());
-                            if (!seenItems[ck]) {
+                        var normCandKey = candidate.toLowerCase();
+                        if (candidate.length >= 3 && candidate.length <= 420 && !isEcho(candidate) && !shoppingCardRegex.test(candidate) && !referenceDbRegex.test(candidate)) {
+                            var ck = (activeTextHeading.toLowerCase() + '||' + normCandKey);
+                            if (!seenItems[ck] && !seenItemTexts[normCandKey]) {
                                 seenItems[ck] = true;
+                                seenItemTexts[normCandKey] = true;
                                 items.push({ text: candidate, sectionHeading: activeTextHeading });
                             }
                         }
