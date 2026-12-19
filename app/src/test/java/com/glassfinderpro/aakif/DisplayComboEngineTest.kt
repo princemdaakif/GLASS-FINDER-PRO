@@ -23,15 +23,15 @@ class DisplayComboEngineTest {
         assertFalse(url.contains(" "))
 
         assertEquals(
-            "\"VIVO T5 PRO\" battery model code and compatible phone models list India bullet list no extra text",
+            "\"VIVO T5 PRO\" battery model code and compatible phone models list — include OEM and aftermarket universal replacement batteries (India and global)",
             DisplayComboEngine.buildPartPrompt("vivo t5 pro", SparePartType.BATTERY)
         )
         assertEquals(
-            "\"BB50\" battery compatible phone models list India bullet list no extra text",
+            "\"BB50\" Battery compatible OEM and aftermarket phone models list India and global",
             DisplayComboEngine.buildCodePrompt("bb50", SparePartType.BATTERY)
         )
         assertEquals(
-            "\"BB50\" battery compatible phone models list India bullet list no extra text",
+            "\"BB50\" Battery compatible OEM and aftermarket phone models list India and global",
             DisplayComboEngine.buildPartPrompt("BB50", SparePartType.BATTERY)
         )
     }
@@ -250,5 +250,106 @@ class DisplayComboEngineTest {
         assertEquals(ComboConfidence.SAME_CODE, restored.compatibleModels[0].confidence)
         assertEquals(listOf("BB50", "BB49"), restored.partCodes)
         assertTrue(restored.fromCache)
+    }
+
+    @Test
+    fun parseJsPayloadDetailed_decodesStructuredHeadingItems() {
+        val itemsArr = JSONArray().apply {
+            put(JSONObject().apply {
+                put("text", "Vivo V27 5G / Vivo V27 Pro 5G")
+                put("sectionHeading", "Sold in India:")
+            })
+            put(JSONObject().apply {
+                put("text", "Vivo S16 Pro")
+                put("sectionHeading", "Global / Imported Models:")
+            })
+        }
+        val inner = JSONObject().apply {
+            put("items", itemsArr)
+            put("sources", JSONArray(listOf("combodekho.in")))
+            put("hasFeedbackBar", true)
+            put("noDataMessage", false)
+            put("bodySignature", "2:50:Vivo|Pro")
+            put("blocked", false)
+            put("blockReason", "")
+            put("debugCount", 2)
+            put("text", "Sold in India:\nVivo V27 5G / Vivo V27 Pro 5G\nGlobal / Imported Models:\nVivo S16 Pro")
+        }.toString()
+
+        val payload = DisplayComboEngine.parseJsPayloadDetailed(JSONObject.quote(inner))
+        assertEquals(2, payload.bulletItems.size)
+        assertEquals("Sold in India:", payload.bulletItems[0].sectionHeading)
+        assertEquals("Vivo V27 5G / Vivo V27 Pro 5G", payload.bulletItems[0].text)
+        assertEquals("Global / Imported Models:", payload.bulletItems[1].sectionHeading)
+        assertEquals("Vivo S16 Pro", payload.bulletItems[1].text)
+    }
+
+    @Test
+    fun extractComboResult_vivoT2Pro_extractsAll15UniqueModelsSplitsSlashesAndFiltersGarbageNotes() {
+        val structured = listOf(
+            ExtractedBulletItem("Vivo T2 Pro (V2321)", "Sold in India (Aftermarket / Universal):"),
+            ExtractedBulletItem("Vivo T2 Pro 5G", "Sold in India:"),
+            ExtractedBulletItem("iQOO Z7 Pro", "Sold in India:"),
+            ExtractedBulletItem("iQOO Z7 Pro 5G", "Sold in India:"),
+            ExtractedBulletItem("Vivo V27 5G / Vivo V27 Pro 5G", "Sold in India:"),
+            ExtractedBulletItem("Vivo V29e", "Sold in India:"),
+            ExtractedBulletItem("Vivo V30e 5G", "Sold in India:"),
+            ExtractedBulletItem("Vivo Y200 Pro 5G", "Sold in India:"),
+            ExtractedBulletItem("Vivo Y300 Plus 5G", "Sold in India:"),
+            ExtractedBulletItem("Vivo S16", "Global / Imported:"),
+            ExtractedBulletItem("Vivo S16 Pro", "Global / Imported:"),
+            ExtractedBulletItem("Vivo S17e", "Global / Imported:"),
+            ExtractedBulletItem("Vivo V29 Lite 5G", "Global / Imported:"),
+            ExtractedBulletItem("Vivo V29 SE 5G", "Global / Imported:"),
+            ExtractedBulletItem("Vivo Y78 5G", "Global / Imported:"),
+            ExtractedBulletItem("Vivo Y78 Plus", "Global / Imported:"),
+            ExtractedBulletItem("Vivo V99 Fake", "Why it might not match:")
+        )
+        val rawText = buildString {
+            appendLine("Without-frame (loose) folder only — with-frame cutouts differ")
+            appendLine("Let me know whether you need UV tempered glass or a specific listing for your budget")
+            appendLine("If you are looking for a specific device I can share more details")
+            appendLine("Check AMOLED in-display fingerprint vs Incell/TFT")
+        }
+
+        val result = DisplayComboParser.extractComboResultForPart(
+            rawText = rawText,
+            queryModel = "VIVO T2 PRO",
+            sparePart = SparePartType.DISPLAY,
+            sourceUrl = "https://www.google.com/search?q=test&udm=50",
+            bulletItems = structured
+        )
+
+        val names = result.compatibleModels.map { it.name }
+        assertEquals("Expected all 15 unique Vivo T2 Pro cross-compatible models, got: $names", 15, names.size)
+        assertTrue(names.contains("Vivo T2 Pro 5G (V2321)"))
+        assertTrue(names.contains("iQOO Z7 Pro 5G"))
+        assertTrue(names.contains("Vivo V27 5G"))
+        assertTrue(names.contains("Vivo V27 Pro 5G"))
+        assertTrue(names.contains("Vivo V29e"))
+        assertTrue(names.contains("Vivo V30e 5G"))
+        assertTrue(names.contains("Vivo Y200 Pro 5G"))
+        assertTrue(names.contains("Vivo Y300 Plus 5G"))
+        assertTrue(names.contains("Vivo S16"))
+        assertTrue(names.contains("Vivo S16 Pro"))
+        assertTrue(names.contains("Vivo S17e"))
+        assertTrue(names.contains("Vivo V29 Lite 5G"))
+        assertTrue(names.contains("Vivo V29 SE 5G"))
+        assertTrue(names.contains("Vivo Y78 5G"))
+        assertTrue(names.contains("Vivo Y78 Plus"))
+        assertFalse(names.any { it.contains("V99") })
+
+        val t2Entry = result.compatibleModels.first { it.name == "Vivo T2 Pro 5G (V2321)" }
+        assertEquals("India", t2Entry.marketTag)
+        assertEquals("Aftermarket / Universal", t2Entry.fitTag)
+
+        val s16Entry = result.compatibleModels.first { it.name == "Vivo S16" }
+        assertEquals("Global", s16Entry.marketTag)
+
+        assertTrue(result.notes.contains("Without-frame", ignoreCase = true))
+        assertTrue(result.notes.contains("AMOLED", ignoreCase = true))
+        assertFalse(result.notes.contains("whether you", ignoreCase = true))
+        assertFalse(result.notes.contains("let me know", ignoreCase = true))
+        assertFalse(result.notes.contains("uv tempered", ignoreCase = true))
     }
 }

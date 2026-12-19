@@ -176,6 +176,14 @@ private enum class HistoryPartFilter(val id: String, val label: String) {
     }
 }
 
+private enum class CompatibleModelFilter(val label: String) {
+    ALL("All"),
+    INDIA("India"),
+    GLOBAL("Global"),
+    AFTERMARKET("Aftermarket / Universal"),
+    OEM("OEM")
+}
+
 private fun historyPartBadgeLabel(entity: DisplayComboEntity): String {
     val raw = entity.partType.trim().uppercase(Locale.US)
     if (raw == "TOUCH_GLASS") return "Touch / Folder"
@@ -355,7 +363,8 @@ fun DisplayComboScreen(
             queryModel = targetModel,
             sparePart = targetPart,
             sourceUrl = url,
-            bullets = payload.bullets
+            bullets = payload.bullets,
+            bulletItems = payload.bulletItems
         )
         val hasRealModels = parsed.compatibleModels.isNotEmpty()
         val hasPartCodes = parsed.partCodes.isNotEmpty()
@@ -573,7 +582,8 @@ fun DisplayComboScreen(
                             queryModel = activeLookupModel,
                             sparePart = activeLookupPart,
                             sourceUrl = currentUrl,
-                            bullets = payload.bullets
+                            bullets = payload.bullets,
+                            bulletItems = payload.bulletItems
                         )
                         val count = previewParsed.compatibleModels.size
                         val codeCount = previewParsed.partCodes.size
@@ -589,12 +599,10 @@ fun DisplayComboScreen(
                             lastPayload = payload
                         }
 
-                        // Gate 1: AI Mode finished rendering feedback toolbar -> STOP immediately even on 0 models
+                        // Gate 1: Wait until feedback toolbar appears AND text stays stable for 1 extra poll (600ms)
                         val feedbackComplete = payload.hasFeedbackBar && (
-                            count >= 1 ||
-                                codeCount >= 1 ||
-                                payload.noDataMessage ||
-                                feedbackStableHits >= 2
+                            (feedbackStableHits >= 2) ||
+                                (payload.noDataMessage && feedbackStableHits >= 1)
                             )
 
                         // Gate 2: Stability fallback (2 identical polls = 1.2s) when models are extracted
@@ -845,14 +853,23 @@ fun DisplayComboScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(Icons.Default.Language, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
-                            Text(
-                                text = if (needsUserAction && userActionBanner.isNotBlank()) userActionBanner
-                                else "Google AI Mode • ${activeLookupPart.label}",
-                                style = partsTextStyle(12f, FontWeight.Medium, colors.textPrimary),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                Text(
+                                    text = if (needsUserAction && userActionBanner.isNotBlank()) userActionBanner
+                                    else "Google AI Mode • ${activeLookupPart.label}",
+                                    style = partsTextStyle(12f, FontWeight.SemiBold, colors.textPrimary),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (!needsUserAction) {
+                                    Text(
+                                        text = "Ask follow-ups below, then tap Extract Now to pull all models.",
+                                        style = partsTextStyle(10.5f, color = colors.textSecondary),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                             Surface(
                                 onClick = ::extractManuallyNow,
                                 shape = CircleShape,
@@ -1965,15 +1982,112 @@ private fun MasterCompatibilityCard(
                 }
             }
 
-            // Matching Compatible Devices in a crisp 3-Column Phone-Photo Grid
+            // Matching Compatible Devices: Market/Fit Filter Chips + 3-Column Phone-Photo Grid
             if (result.compatibleModels.isNotEmpty()) {
+                val indiaCount = remember(result.compatibleModels) {
+                    result.compatibleModels.count { it.marketTag.equals("India", ignoreCase = true) }
+                }
+                val globalCount = remember(result.compatibleModels) {
+                    result.compatibleModels.count { it.marketTag.equals("Global", ignoreCase = true) }
+                }
+                val aftermarketCount = remember(result.compatibleModels) {
+                    result.compatibleModels.count {
+                        it.fitTag?.contains("Aftermarket", ignoreCase = true) == true ||
+                            it.fitTag?.contains("Universal", ignoreCase = true) == true ||
+                            it.fitTag?.contains("Without-Frame", ignoreCase = true) == true
+                    }
+                }
+                val oemCount = remember(result.compatibleModels) {
+                    result.compatibleModels.count { it.fitTag.equals("OEM", ignoreCase = true) }
+                }
+
+                var activeFilter by remember(result.modelKey, result.sparePart, result.compatibleModels.size) {
+                    mutableStateOf(CompatibleModelFilter.ALL)
+                }
+
+                val filteredModels = remember(result.compatibleModels, activeFilter) {
+                    when (activeFilter) {
+                        CompatibleModelFilter.ALL -> result.compatibleModels
+                        CompatibleModelFilter.INDIA -> result.compatibleModels.filter {
+                            it.marketTag.equals("India", ignoreCase = true)
+                        }
+                        CompatibleModelFilter.GLOBAL -> result.compatibleModels.filter {
+                            it.marketTag.equals("Global", ignoreCase = true)
+                        }
+                        CompatibleModelFilter.AFTERMARKET -> result.compatibleModels.filter {
+                            it.fitTag?.contains("Aftermarket", ignoreCase = true) == true ||
+                                it.fitTag?.contains("Universal", ignoreCase = true) == true ||
+                                it.fitTag?.contains("Without-Frame", ignoreCase = true) == true
+                        }
+                        CompatibleModelFilter.OEM -> result.compatibleModels.filter {
+                            it.fitTag.equals("OEM", ignoreCase = true)
+                        }
+                    }
+                }
+
+                val headerCountText = if (activeFilter == CompatibleModelFilter.ALL) {
+                    "Matching Models (${result.compatibleModels.size})"
+                } else {
+                    "Matching Models (${filteredModels.size} of ${result.compatibleModels.size})"
+                }
                 Text(
-                    text = "Matching Models (${result.compatibleModels.size})",
+                    text = headerCountText,
                     style = partsTextStyle(13f, FontWeight.Bold, colors.textPrimary, tabular = true)
                 )
-                val rows = remember(result.compatibleModels) {
-                    result.compatibleModels.chunked(3)
+
+                val availableChips = remember(result.compatibleModels.size, indiaCount, globalCount, aftermarketCount, oemCount) {
+                    buildList {
+                        add(Triple(CompatibleModelFilter.ALL, "All (${result.compatibleModels.size})", true))
+                        if (indiaCount > 0) add(Triple(CompatibleModelFilter.INDIA, "India ($indiaCount)", true))
+                        if (globalCount > 0) add(Triple(CompatibleModelFilter.GLOBAL, "Global ($globalCount)", true))
+                        if (aftermarketCount > 0) add(Triple(CompatibleModelFilter.AFTERMARKET, "Aftermarket / Universal", true))
+                        if (oemCount > 0) add(Triple(CompatibleModelFilter.OEM, "OEM", true))
+                    }
                 }
+
+                if (availableChips.size > 1) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("compatible_models_filter_chips")
+                    ) {
+                        items(availableChips, key = { it.first.name }) { (filter, chipLabel, _) ->
+                            val isSelected = activeFilter == filter
+                            Surface(
+                                onClick = { activeFilter = filter },
+                                shape = CircleShape,
+                                color = if (isSelected) colors.accent.copy(alpha = 0.16f) else colors.secondaryCard,
+                                border = BorderStroke(
+                                    width = if (isSelected) 1.dp else 0.5.dp,
+                                    color = if (isSelected) colors.accent else colors.border
+                                ),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("model_filter_chip_${filter.name}")
+                            ) {
+                                Text(
+                                    text = chipLabel,
+                                    style = partsTextStyle(
+                                        11f,
+                                        if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        if (isSelected) colors.accent else colors.textSecondary,
+                                        tabular = true
+                                    ),
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                val rows = remember(filteredModels) {
+                    filteredModels.chunked(3)
+                }
+                val masterInches = masterSpec?.displayInches ?: 0.0
+                val amberWarningColor = Color(0xFFF59E0B)
+
                 Column(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.testTag("compatible_models_3col_grid")
@@ -1986,14 +2100,36 @@ private fun MasterCompatibilityCard(
                             rowItems.forEach { item ->
                                 val spec = deviceSpecs[DisplayComboEngine.normalizeModelKey(item.name)]
                                 val isConfirmedSameCode = item.confidence == ComboConfidence.SAME_CODE
-                                val badgeLabel = if (isConfirmedSameCode) "Same Code" else "Verify Flex"
-                                val confColor = if (isConfirmedSameCode) Color(0xFF22C55E) else colors.textSecondary
-                                val sizeLabel = remember(spec) {
-                                    if (spec != null && spec.displayInches > 0.0) {
-                                        String.format(Locale.US, "%.2f\"", spec.displayInches)
+                                val itemInches = spec?.displayInches ?: 0.0
+                                val hasDisplaySizeMismatch = result.sparePart == SparePartType.DISPLAY &&
+                                    masterInches > 0.0 &&
+                                    itemInches > 0.0 &&
+                                    kotlin.math.abs(itemInches - masterInches) >= 0.08
+                                val sizeLabel = remember(spec, hasDisplaySizeMismatch, masterInches) {
+                                    if (itemInches > 0.0) {
+                                        if (hasDisplaySizeMismatch) {
+                                            String.format(Locale.US, "%.2f\" ≠ %.2f\"", itemInches, masterInches)
+                                        } else {
+                                            String.format(Locale.US, "%.2f\"", itemInches)
+                                        }
                                     } else {
                                         null
                                     }
+                                }
+
+                                val fitBadgeText = remember(item.fitTag) {
+                                    when {
+                                        item.fitTag?.contains("Without-Frame", ignoreCase = true) == true -> "No-Frame"
+                                        item.fitTag?.contains("Universal", ignoreCase = true) == true -> "Universal"
+                                        item.fitTag.equals("OEM", ignoreCase = true) -> "OEM"
+                                        else -> null
+                                    }
+                                }
+
+                                val borderColor = when {
+                                    hasDisplaySizeMismatch -> amberWarningColor.copy(alpha = 0.55f)
+                                    isConfirmedSameCode -> Color(0xFF22C55E).copy(alpha = 0.45f)
+                                    else -> colors.border
                                 }
 
                                 Surface(
@@ -2001,8 +2137,8 @@ private fun MasterCompatibilityCard(
                                     shape = RoundedCornerShape(14.dp),
                                     color = colors.secondaryCard,
                                     border = BorderStroke(
-                                        width = if (isConfirmedSameCode) 1.dp else 0.5.dp,
-                                        color = if (isConfirmedSameCode) Color(0xFF22C55E).copy(alpha = 0.45f) else colors.border
+                                        width = if (hasDisplaySizeMismatch || isConfirmedSameCode) 1.dp else 0.5.dp,
+                                        color = borderColor
                                     ),
                                     modifier = Modifier.weight(1f)
                                 ) {
@@ -2011,7 +2147,7 @@ private fun MasterCompatibilityCard(
                                             .fillMaxWidth()
                                             .padding(horizontal = 6.dp, vertical = 8.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         DevicePhotoThumbnail(
                                             imageUrl = spec?.imageUrl,
@@ -2031,16 +2167,62 @@ private fun MasterCompatibilityCard(
                                         if (sizeLabel != null) {
                                             Text(
                                                 text = sizeLabel,
-                                                style = partsTextStyle(10f, FontWeight.Medium, colors.textSecondary, tabular = true),
-                                                maxLines = 1
+                                                style = partsTextStyle(
+                                                    if (hasDisplaySizeMismatch) 9.5f else 10f,
+                                                    if (hasDisplaySizeMismatch) FontWeight.Bold else FontWeight.Medium,
+                                                    if (hasDisplaySizeMismatch) amberWarningColor else colors.textSecondary,
+                                                    tabular = true
+                                                ),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
+                                        // Subtle real tags extracted from AI Mode (Market + Fitment)
+                                        if (!item.marketTag.isNullOrBlank() || fitBadgeText != null) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                if (!item.marketTag.isNullOrBlank()) {
+                                                    val marketTint = if (item.marketTag.equals("India", ignoreCase = true)) {
+                                                        colors.accent
+                                                    } else {
+                                                        colors.textSecondary
+                                                    }
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = marketTint.copy(alpha = 0.14f)
+                                                    ) {
+                                                        Text(
+                                                            text = item.marketTag,
+                                                            style = partsTextStyle(9f, FontWeight.Bold, marketTint),
+                                                            maxLines = 1,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                                if (fitBadgeText != null) {
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = colors.border.copy(alpha = 0.35f)
+                                                    ) {
+                                                        Text(
+                                                            text = fitBadgeText,
+                                                            style = partsTextStyle(9f, FontWeight.SemiBold, colors.textPrimary),
+                                                            maxLines = 1,
+                                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        val confColor = if (isConfirmedSameCode) Color(0xFF22C55E) else colors.textSecondary
                                         Surface(
                                             shape = CircleShape,
                                             color = confColor.copy(alpha = if (isConfirmedSameCode) 0.14f else 0.10f)
                                         ) {
                                             Text(
-                                                text = badgeLabel,
+                                                text = if (isConfirmedSameCode) "Same Code" else "Verify Flex",
                                                 style = partsTextStyle(9.5f, FontWeight.Bold, confColor),
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,

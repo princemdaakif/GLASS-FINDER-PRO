@@ -75,7 +75,15 @@ enum class ComboConfidence(val label: String) {
 data class CompatibleComboModel(
     val name: String,
     val confidence: ComboConfidence = ComboConfidence.VERIFY_FLEX,
-    val note: String = ""
+    val note: String = "",
+    val marketTag: String? = null,
+    val fitTag: String? = null
+)
+
+@Immutable
+data class ExtractedBulletItem(
+    val text: String,
+    val sectionHeading: String = ""
 )
 
 @Immutable
@@ -109,14 +117,15 @@ data class AiModeExtractionPayload(
     val blocked: Boolean = false,
     val blockReason: String = "",
     val debugCount: Int = 0,
-    val isStreaming: Boolean = false
+    val isStreaming: Boolean = false,
+    val bulletItems: List<ExtractedBulletItem> = emptyList()
 )
 
 /**
- * Builds short, high-recall Google Search AI Mode (`udm=50`) URLs (including 2-step OEM part code
- * lookups), runs a strictly scoped read-only DOM extraction script (skips shopping cards, prices,
- * horizontal carousels, and image-heavy cards; detects `hasFeedbackBar` and `noDataMessage`), and
- * handles Room entity serialization including extracted `partCodes`.
+ * Builds high-recall Google Search AI Mode (`udm=50`) URLs (including 2-step OEM/aftermarket part
+ * code lookups), runs a read-only DOM extractor that preserves dotted-underline entity nodes across
+ * ALL conversation turns while tracking section headings (`India`, `Global`, `Aftermarket`, `OEM`),
+ * and handles Room JSON serialization (including `marketTag`, `fitTag`, and `partCodes`).
  */
 object DisplayComboEngine {
 
@@ -140,8 +149,8 @@ object DisplayComboEngine {
     }
 
     /**
-     * Short high-recall prompt sent to Google Search AI Mode (`udm=50`).
-     * Automatically switches to code-lookup format when the query itself is an OEM part code.
+     * High-recall prompt sent to Google Search AI Mode (`udm=50`).
+     * Automatically switches to code-lookup format when the query itself is a part code.
      */
     fun buildPartPrompt(rawModel: String, partType: SparePartType): String {
         val clean = rawModel.trim().replace(MULTI_SPACE, " ").uppercase(Locale.US)
@@ -161,7 +170,7 @@ object DisplayComboEngine {
         buildPartPrompt(rawModel, partType.toSparePartType())
 
     /**
-     * Safely URL-encodes the short high-recall prompt into Google Search AI Mode (`udm=50`).
+     * Safely URL-encodes the prompt into Google Search AI Mode (`udm=50`).
      */
     fun buildPartAiModeUrl(rawModel: String, partType: SparePartType): String {
         val fullPrompt = buildPartPrompt(rawModel, partType)
@@ -196,15 +205,15 @@ object DisplayComboEngine {
     }
 
     /**
-     * Strictly scoped read-only DOM extraction JS (zero `@JavascriptInterface` bridges):
+     * Read-only DOM extraction JS (zero `@JavascriptInterface` bridges):
      * - Detects genuine CAPTCHA/sorry/consent blocks ONLY (never pauses on normal "Sign in").
-     * - Queries ONLY real answer `ul li, ol li` inside the main AI Mode answer container.
-     * - Explicitly skips horizontal scrolling carousels, shopping/price/rating cards,
-     *   header/nav/footer/form/search/complementary chrome, and image-heavy card blocks.
-     * - Clones valid `<li>` items, strips citation domain chips into `sources[]`, and preserves
-     *   dotted-underline inline model spans (`OPPO A6x 4G`, `Vivo V70 FE 5G (V2558)`, `Vivo Y29 (4G / 5G)`).
-     * - Detects `noDataMessage` refusal/empty phrases and feedback toolbar (`hasFeedbackBar`)
-     *   so Kotlin stops polling immediately even when 0 models matched.
+     * - Walks ALL `ul li, ol li, [role="listitem"]` across ALL turns in the AI Mode answer
+     *   container (including follow-up replies inside `Live Page`).
+     * - PRESERVES inline dotted-underline entity nodes (`<a>`, `<button>`, `<mark>`, `<span>`!)
+     *   inside `<li>`; removes ONLY genuine trailing citation/source badges (`sup`, `svg`,
+     *   domain/`+N` chips, source/citation/learn-more/view-source buttons, or image-only site badges).
+     * - Tracks section headings (`h2, h3, h4, strong, p`) above each list and emits
+     *   `{ text, sectionHeading }` per bullet, skipping conversational/question headings.
      */
     fun buildExtractionJs(): String = """
         (function() {
@@ -259,14 +268,18 @@ object DisplayComboEngine {
                 var echoMarkers = [
                     'universal compatible display combo',
                     'battery model code and compatible',
-                    'charging board cc board compatible',
-                    'middle frame housing compatible',
-                    'sim tray compatible models list',
-                    'ringer loudspeaker compatible',
-                    'ear speaker earpiece compatible',
-                    'back panel rear cover compatible',
-                    'camera lens glass compatible',
-                    'power volume button flex compatible',
+                    'charging board cc board',
+                    'middle frame housing chassis',
+                    'sim tray holder compatible',
+                    'ringer loudspeaker buzzer box',
+                    'ear speaker earpiece receiver',
+                    'back panel rear glass door',
+                    'camera lens glass frame compatible',
+                    'power volume button flex strip',
+                    'include oem, aftermarket',
+                    'include oem and aftermarket',
+                    'india and global shared models',
+                    'compatible oem and aftermarket phone models',
                     'compatible phone models list india',
                     'only bullet list model names',
                     'bullet list no extra text',
@@ -281,18 +294,36 @@ object DisplayComboEngine {
 
                 var noDataPhrases = [
                     'no verified cross-matching',
+                    'no verified compatible',
                     'compatibility data unavailable',
                     'no confirmed',
                     'no compatible models found',
                     'cannot find compatible',
                     'if you share the oem',
                     "i couldn't find",
-                    "couldn't find compatible"
+                    "couldn't find compatible",
+                    'unavailable for this'
                 ];
 
-                var shoppingCardRegex = /(?:[₹$€]\s?\d|\bamazon\b|\bflipkart\b|★|\(\d+\.\d\)|100%\s*original|\badd to cart\b|\bbuy now\b|\btouchlcdbaba\b)/i;
-                var domainRegex = /^(?:https?:\/\/)?(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*(?:\.(?:in|com|net|org|co\.in|io|tech|info|me|app))(?:\/\S*)?$/i;
-                var trailingDomainRegex = /\s+[a-z0-9.-]+\.(?:in|com|net|org|co\.in)\s*$/i;
+                var skippedHeadingMarkers = [
+                    'why it might not match',
+                    'might not match',
+                    'let me know',
+                    'if you are',
+                    'if you need',
+                    'if you want',
+                    'tell me',
+                    'share your',
+                    'follow-up',
+                    'sources',
+                    'related searches',
+                    'people also ask'
+                ];
+
+                var shoppingCardRegex = /(?:[₹$€]\s?\d|\bamazon\b|\bflipkart\b|★|\(\d+\.\d\)|\b100%\s*original\b|\badd to cart\b|\bbuy now\b|\btouchlcdbaba\b)/i;
+                var citationBadgeTextRegex = /^[a-z0-9.-]+\.(?:in|com|net|org|co\.in|io|tech|info|me|app)(?:\s*\+\d+)?$/i;
+                var countBadgeRegex = /^\+\d+$/;
+                var trailingDomainRegex = /\s+[a-z0-9.-]+\.(?:in|com|net|org|co\.in)(?:\s*\+\d+)?\s*$/i;
                 var leadingBulletRegex = /^[•\-*▪▸→·]\s*/;
                 var phoneBrandHint = /\b(oppo|vivo|realme|redmi|xiaomi|poco|samsung|galaxy|oneplus|iqoo|motorola|moto|infinix|tecno|itel|honor|huawei|nokia|nothing|cmf|lava|pixel|asus|zte|nubia|lenovo|sony|meizu)\b/i;
 
@@ -300,6 +331,15 @@ object DisplayComboEngine {
                     var l = (s || '').toLowerCase();
                     for (var k = 0; k < echoMarkers.length; k++) {
                         if (l.indexOf(echoMarkers[k]) !== -1) return true;
+                    }
+                    return false;
+                }
+
+                function isSkippedHeading(h) {
+                    var l = (h || '').toLowerCase();
+                    if (!l) return false;
+                    for (var k = 0; k < skippedHeadingMarkers.length; k++) {
+                        if (l.indexOf(skippedHeadingMarkers[k]) !== -1) return true;
                     }
                     return false;
                 }
@@ -343,7 +383,19 @@ object DisplayComboEngine {
                     if (shoppingCardRegex.test(raw)) return true;
                     try {
                         var imgs = el.querySelectorAll('img');
-                        if (imgs.length > 0 && raw.length > 45) return true;
+                        if (imgs.length > 0) {
+                            var textWithoutCite = raw.replace(trailingDomainRegex, '').trim();
+                            // Skip genuine media product cards, NOT text bullets with a tiny favicon inside a citation pill
+                            var hasProductImg = false;
+                            for (var ii = 0; ii < imgs.length; ii++) {
+                                var rect = imgs[ii].getBoundingClientRect();
+                                if (rect && rect.width >= 48 && rect.height >= 48) {
+                                    hasProductImg = true;
+                                    break;
+                                }
+                            }
+                            if (hasProductImg && textWithoutCite.length > 20) return true;
+                        }
                     } catch (_imgErr) {}
                     return false;
                 }
@@ -373,7 +425,7 @@ object DisplayComboEngine {
                 var seenSources = {};
 
                 function pushSource(raw) {
-                    var clean = (raw || '').replace(/\s+/g, ' ').trim().replace(/^www\./i, '');
+                    var clean = (raw || '').replace(/\s+/g, ' ').replace(/\s*\+\d+\s*$/, '').trim().replace(/^www\./i, '');
                     if (!clean || clean.length < 4 || clean.length > 80) return;
                     var key = clean.toLowerCase();
                     if (!seenSources[key] && sources.length < 30) {
@@ -382,62 +434,166 @@ object DisplayComboEngine {
                     }
                 }
 
-                function isDomainLikeText(text) {
+                function isDomainOrCountBadge(text) {
                     var t = (text || '').replace(/\s+/g, ' ').trim();
                     if (!t) return false;
+                    if (countBadgeRegex.test(t)) return true;
                     if (phoneBrandHint.test(t) && t.indexOf('.') === -1) return false;
-                    return domainRegex.test(t) || (/\.(?:in|com|net|org|co\.in)\b/i.test(t) && !/\s/.test(t));
+                    return citationBadgeTextRegex.test(t);
+                }
+
+                function isCitationAriaLabel(label) {
+                    var l = (label || '').toLowerCase();
+                    return l.indexOf('source') !== -1 ||
+                        l.indexOf('citation') !== -1 ||
+                        l.indexOf('learn more') !== -1 ||
+                        l.indexOf('view source') !== -1;
+                }
+
+                // Walks previous siblings (and ancestor previous siblings) to find the section heading above a list
+                function findSectionHeadingForListItem(li) {
+                    var listEl = li;
+                    var cur = li.parentNode;
+                    while (cur && cur.nodeType === 1) {
+                        var cTag = (cur.tagName || '').toLowerCase();
+                        if (cTag === 'ul' || cTag === 'ol' || (cur.getAttribute('role') || '').toLowerCase() === 'list') {
+                            listEl = cur;
+                            break;
+                        }
+                        cur = cur.parentNode;
+                    }
+
+                    function inspectHeadingCandidate(node) {
+                        if (!node || node.nodeType !== 1) return '';
+                        var tag = (node.tagName || '').toLowerCase();
+                        if (tag === 'ul' || tag === 'ol' || tag === 'nav' || tag === 'header' || tag === 'footer') return '';
+                        if (tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'h4') {
+                            var ht = (node.textContent || '').replace(/[\u00A0\s]+/g, ' ').trim();
+                            if (ht.length >= 3 && ht.length <= 100 && !isEcho(ht)) return ht;
+                        }
+                        var directHead = node.querySelector && node.querySelector(':scope > h2, :scope > h3, :scope > h4, :scope > strong, :scope > b, :scope > p');
+                        if (directHead) {
+                            var dht = (directHead.textContent || '').replace(/[\u00A0\s]+/g, ' ').trim();
+                            if (dht.length >= 3 && dht.length <= 100 && !isEcho(dht)) return dht;
+                        }
+                        var txt = (node.textContent || '').replace(/[\u00A0\s]+/g, ' ').trim();
+                        if (txt.length >= 3 && txt.length <= 95 && !isEcho(txt)) {
+                            if (tag === 'strong' || tag === 'b' || tag === 'p' || tag === 'div') {
+                                var endsColon = txt.charAt(txt.length - 1) === ':';
+                                var hasRegionWord = /\b(india|indian|global|imported|international|aftermarket|universal|oem|original|without[- ]frame|loose|why it might|follow[- ]up|note)\b/i.test(txt);
+                                var isBold = false;
+                                try {
+                                    var cs = window.getComputedStyle(node);
+                                    isBold = cs && parseInt(cs.fontWeight || '400', 10) >= 600;
+                                } catch (_bw) {}
+                                if (endsColon || hasRegionWord || isBold) {
+                                    return txt;
+                                }
+                            }
+                        }
+                        return '';
+                    }
+
+                    var probe = listEl;
+                    var stepsUp = 0;
+                    while (probe && probe.nodeType === 1 && stepsUp < 4) {
+                        var pTag = (probe.tagName || '').toLowerCase();
+                        if (pTag === 'main' || pTag === 'body' || pTag === 'html') break;
+                        var prev = probe.previousElementSibling;
+                        var backCount = 0;
+                        while (prev && backCount < 5) {
+                            var found = inspectHeadingCandidate(prev);
+                            if (found) return found;
+                            // If a previous container holds headings inside it (e.g. wrapped <h3>), grab the last heading inside it
+                            if (prev.querySelectorAll) {
+                                var innerHeads = prev.querySelectorAll('h2, h3, h4, strong, p');
+                                if (innerHeads.length > 0 && innerHeads.length <= 4) {
+                                    var lastText = (innerHeads[innerHeads.length - 1].textContent || '').replace(/[\u00A0\s]+/g, ' ').trim();
+                                    if (lastText.length >= 3 && lastText.length <= 95 && !isEcho(lastText) &&
+                                        (lastText.charAt(lastText.length - 1) === ':' || /\b(india|global|imported|international|aftermarket|universal|oem|without[- ]frame|loose|why it might)\b/i.test(lastText))) {
+                                        return lastText;
+                                    }
+                                }
+                            }
+                            prev = prev.previousElementSibling;
+                            backCount++;
+                        }
+                        probe = probe.parentElement;
+                        stepsUp++;
+                    }
+                    return '';
                 }
 
                 function cleanCandidateText(li) {
                     var clone = li.cloneNode(true);
 
-                    // Remove images, superscripts, and explicit source/learn-more chrome
-                    var noiseEls = clone.querySelectorAll('img, svg, sup, [aria-label*="source" i], [aria-label*="Learn more" i]');
-                    for (var n = noiseEls.length - 1; n >= 0; n--) {
-                        var ne = noiseEls[n];
+                    // 1. Remove ONLY <sup/> citation superscripts and vector <svg/> icons
+                    var alwaysNoise = clone.querySelectorAll('sup, svg');
+                    for (var n = alwaysNoise.length - 1; n >= 0; n--) {
+                        var ne = alwaysNoise[n];
                         var neText = (ne.textContent || '').trim();
-                        if (isDomainLikeText(neText)) pushSource(neText);
+                        if (isDomainOrCountBadge(neText)) pushSource(neText);
                         if (ne.parentNode) ne.parentNode.removeChild(ne);
                     }
 
-                    // Remove trailing citation badge links while preserving dotted-underline inline model spans/links
-                    var links = clone.querySelectorAll('a[href^="http"]');
-                    for (var a = links.length - 1; a >= 0; a--) {
-                        var anchor = links[a];
-                        var aText = (anchor.textContent || '').replace(/\s+/g, ' ').trim();
-                        var aLabel = (anchor.getAttribute('aria-label') || '').toLowerCase();
-                        var looksLikeCitation = isDomainLikeText(aText) ||
-                            aLabel.indexOf('source') !== -1 ||
-                            aLabel.indexOf('learn more') !== -1 ||
-                            (aText.length <= 2 && !phoneBrandHint.test(aText));
-                        if (looksLikeCitation) {
-                            if (isDomainLikeText(aText)) {
-                                pushSource(aText);
-                            } else {
+                    // 2. Remove source-badge elements that wrap <img> AND contain only site name / +N / empty text
+                    var imgWrappers = clone.querySelectorAll('a, button, span');
+                    for (var w = imgWrappers.length - 1; w >= 0; w--) {
+                        var el = imgWrappers[w];
+                        if (!el.parentNode) continue;
+                        if (el.querySelector && el.querySelector('img')) {
+                            var wText = (el.textContent || '').replace(/[\u00A0\s]+/g, ' ').trim();
+                            var wAria = el.getAttribute('aria-label') || '';
+                            var isOnlyBadge = !wText ||
+                                isDomainOrCountBadge(wText) ||
+                                isCitationAriaLabel(wAria) ||
+                                (!phoneBrandHint.test(wText) && /\+\d+/.test(wText) && wText.length <= 36);
+                            if (isOnlyBadge) {
+                                if (isDomainOrCountBadge(wText)) pushSource(wText);
+                                el.parentNode.removeChild(el);
+                            }
+                        }
+                    }
+
+                    // Remove any stray bare <img> without deleting sibling entity text nodes
+                    var imgs = clone.querySelectorAll('img');
+                    for (var im = imgs.length - 1; im >= 0; im--) {
+                        if (imgs[im].parentNode) imgs[im].parentNode.removeChild(imgs[im]);
+                    }
+
+                    // 3. Remove ONLY genuine citation/source buttons & links.
+                    // CRITICAL: DO NOT remove dotted-underline inline entity <a>/<button>/<span>/<mark> nodes containing phone model names!
+                    var interactiveNodes = clone.querySelectorAll('a, button');
+                    for (var a = interactiveNodes.length - 1; a >= 0; a--) {
+                        var node = interactiveNodes[a];
+                        if (!node.parentNode) continue;
+                        var nText = (node.textContent || '').replace(/[\u00A0\s]+/g, ' ').trim();
+                        var nAria = node.getAttribute('aria-label') || '';
+                        var isBrandEntity = phoneBrandHint.test(nText) && !citationBadgeTextRegex.test(nText);
+                        if (isBrandEntity && !isCitationAriaLabel(nAria)) {
+                            // Keep dotted-underline entity node intact!
+                            continue;
+                        }
+                        var isCitation = !nText ||
+                            isDomainOrCountBadge(nText) ||
+                            isCitationAriaLabel(nAria);
+                        if (isCitation) {
+                            if (isDomainOrCountBadge(nText) && !countBadgeRegex.test(nText)) {
+                                pushSource(nText);
+                            } else if (node.tagName && node.tagName.toLowerCase() === 'a') {
                                 try {
-                                    var parsedUrl = new URL(anchor.getAttribute('href') || '');
-                                    if (parsedUrl.hostname) pushSource(parsedUrl.hostname);
+                                    var hrefAttr = node.getAttribute('href') || '';
+                                    if (hrefAttr.indexOf('http') === 0) {
+                                        var parsedUrl = new URL(hrefAttr);
+                                        if (parsedUrl.hostname) pushSource(parsedUrl.hostname);
+                                    }
                                 } catch (_u) {}
                             }
-                            if (anchor.parentNode) anchor.parentNode.removeChild(anchor);
+                            node.parentNode.removeChild(node);
                         }
                     }
 
-                    // Remove nested source/action buttons inside list items
-                    var btns = clone.querySelectorAll('button');
-                    for (var b = btns.length - 1; b >= 0; b--) {
-                        var btn = btns[b];
-                        var bText = (btn.textContent || '').replace(/\s+/g, ' ').trim();
-                        var bLabel = (btn.getAttribute('aria-label') || '').toLowerCase();
-                        if (!bText || bText.length <= 2 || isDomainLikeText(bText) ||
-                            bLabel.indexOf('source') !== -1 || bLabel.indexOf('learn more') !== -1 ||
-                            bLabel.indexOf('view') !== -1 || bLabel.indexOf('related') !== -1) {
-                            if (isDomainLikeText(bText)) pushSource(bText);
-                            if (btn.parentNode) btn.parentNode.removeChild(btn);
-                        }
-                    }
-
+                    // 4. Normalize text preserving ALL inline entity nodes (<span>, <mark>, dotted-underline <a>/<button>)
                     var raw = (clone.textContent || '').replace(/[\u00A0\s]+/g, ' ').trim();
                     raw = raw.replace(leadingBulletRegex, '').trim();
                     var mDom = raw.match(trailingDomainRegex);
@@ -445,10 +601,12 @@ object DisplayComboEngine {
                         pushSource(mDom[0].trim());
                         raw = raw.replace(trailingDomainRegex, '').trim();
                     }
+                    // Strip trailing standalone "+2" citation count if left behind
+                    raw = raw.replace(/\s+\+\d+\s*$/, '').trim();
                     return raw;
                 }
 
-                // Scope strictly to the main AI Mode answer container first
+                // Walk ALL turns across the entire AI Mode answer container (including follow-ups inside Live Page!)
                 var answerRoots = document.querySelectorAll(
                     '[data-subtree="aimc"], [data-subtree="mfc"], [data-attrid="SGE"], [data-scope-id="turn"], [data-container-id="main-col"], main, #rso'
                 );
@@ -456,10 +614,10 @@ object DisplayComboEngine {
                 var seenListNodes = [];
                 if (answerRoots.length > 0) {
                     for (var r = 0; r < answerRoots.length; r++) {
-                        collectAcrossShadows(answerRoots[r], 'ul li, ol li', listNodes, seenListNodes);
+                        collectAcrossShadows(answerRoots[r], 'ul li, ol li, [role="listitem"]', listNodes, seenListNodes);
                     }
                 } else {
-                    collectAcrossShadows(document, 'ul li, ol li', listNodes, seenListNodes);
+                    collectAcrossShadows(document, 'ul li, ol li, [role="listitem"]', listNodes, seenListNodes);
                 }
 
                 var debugCount = listNodes.length;
@@ -467,46 +625,57 @@ object DisplayComboEngine {
                     var li = listNodes[i];
                     if (isInsideExcludedContainer(li)) continue;
                     if (isShoppingOrMediaCard(li)) continue;
+                    var heading = findSectionHeadingForListItem(li);
+                    if (isSkippedHeading(heading)) continue;
                     var text = cleanCandidateText(li);
-                    if (text.length < 3 || text.length > 180) continue;
+                    if (text.length < 3 || text.length > 220) continue;
                     if (isEcho(text) || shoppingCardRegex.test(text)) continue;
-                    var itemKey = text.toLowerCase();
+                    var itemKey = (heading.toLowerCase() + '||' + text.toLowerCase());
                     if (!seenItems[itemKey]) {
                         seenItems[itemKey] = true;
-                        items.push(text);
+                        items.push({ text: text, sectionHeading: heading });
                     }
-                    if (items.length >= 60) break;
+                    if (items.length >= 120) break;
                 }
 
-                // Read cleaned non-echo answer text (used for OEM part code extraction & noDataMessage check)
-                var primaryContainer = document.querySelector(
-                    '[data-subtree="aimc"], [data-subtree="mfc"], [data-attrid="SGE"], [data-container-id="main-col"], main, #rso'
-                ) || body;
-                var mainText = (primaryContainer.innerText || rawBody);
+                // Read cleaned non-echo answer text across ALL turn containers (for part codes, follow-ups & noDataMessage)
+                var allTextBlocks = [];
+                if (answerRoots.length > 0) {
+                    for (var tr = 0; tr < answerRoots.length; tr++) {
+                        var rootText = answerRoots[tr].innerText || '';
+                        if (rootText) allTextBlocks.push(rootText);
+                    }
+                }
+                var mainText = allTextBlocks.length > 0 ? allTextBlocks.join('\n') : rawBody;
                 var mainLines = mainText.split(/\r?\n/);
                 var keptLines = [];
+                var activeTextHeading = '';
                 for (var l = 0; l < mainLines.length; l++) {
-                    var ln = (mainLines[l] || '').replace(/\s+/g, ' ').trim();
+                    var ln = (mainLines[l] || '').replace(/[\u00A0\s]+/g, ' ').trim();
                     if (ln.length < 3 || isEcho(ln) || shoppingCardRegex.test(ln)) continue;
-                    if (keptLines.length < 180) keptLines.push(ln);
-                    if (items.length === 0 && /^[•\-*▪▸]\s+/.test(ln)) {
+                    if (ln.length <= 80 && (ln.charAt(ln.length - 1) === ':' || /\b(sold in india|global|international|aftermarket|universal|why it might not match)\b/i.test(ln))) {
+                        activeTextHeading = ln;
+                    }
+                    if (keptLines.length < 280) keptLines.push(ln);
+                    if (items.length === 0 && /^[•\-*▪▸]\s+/.test(ln) && !isSkippedHeading(activeTextHeading)) {
                         var candidate = ln.replace(leadingBulletRegex, '').trim();
                         var md = candidate.match(trailingDomainRegex);
                         if (md && md[0]) {
                             pushSource(md[0].trim());
                             candidate = candidate.replace(trailingDomainRegex, '').trim();
                         }
-                        if (candidate.length >= 3 && candidate.length <= 180 && !isEcho(candidate) && !shoppingCardRegex.test(candidate)) {
-                            var ck = candidate.toLowerCase();
+                        candidate = candidate.replace(/\s+\+\d+\s*$/, '').trim();
+                        if (candidate.length >= 3 && candidate.length <= 220 && !isEcho(candidate) && !shoppingCardRegex.test(candidate)) {
+                            var ck = (activeTextHeading.toLowerCase() + '||' + candidate.toLowerCase());
                             if (!seenItems[ck]) {
                                 seenItems[ck] = true;
-                                items.push(candidate);
+                                items.push({ text: candidate, sectionHeading: activeTextHeading });
                             }
                         }
                     }
                 }
 
-                var lowerMain = (keptLines.join('\n') + '\n' + lowerBody).toLowerCase();
+                var lowerMain = keptLines.join('\n').toLowerCase();
                 var noDataMessage = false;
                 for (var nd = 0; nd < noDataPhrases.length; nd++) {
                     if (lowerMain.indexOf(noDataPhrases[nd]) !== -1) {
@@ -535,8 +704,8 @@ object DisplayComboEngine {
                     }
                 }
 
-                var excerpt = keptLines.join('\n').slice(0, 8000);
-                var bodySignature = excerpt.length + ':' + excerpt.slice(0, 64) + '|' + excerpt.slice(-64);
+                var excerpt = keptLines.join('\n').slice(0, 12000);
+                var bodySignature = items.length + ':' + excerpt.length + ':' + excerpt.slice(0, 64) + '|' + excerpt.slice(-64);
                 return JSON.stringify({
                     items: items,
                     sources: sources,
@@ -567,6 +736,7 @@ object DisplayComboEngine {
     /**
      * Decodes the double-encoded JSON string returned by `WebView.evaluateJavascript(...)`
      * safely using [JSONTokener] before parsing with [JSONObject].
+     * Supports both structured `{ text, sectionHeading }` items and plain string items.
      */
     fun parseJsPayloadDetailed(evalResult: String?): AiModeExtractionPayload {
         if (evalResult.isNullOrBlank() || evalResult == "null" || evalResult == "undefined") {
@@ -596,10 +766,27 @@ object DisplayComboEngine {
 
             val itemsArr = obj.optJSONArray("items") ?: obj.optJSONArray("bullets")
             val items = mutableListOf<String>()
+            val structuredItems = mutableListOf<ExtractedBulletItem>()
             if (itemsArr != null) {
                 for (i in 0 until itemsArr.length()) {
-                    val item = itemsArr.optString(i).trim()
-                    if (item.isNotEmpty()) items.add(item)
+                    val elem = itemsArr.opt(i)
+                    when (elem) {
+                        is JSONObject -> {
+                            val itemText = elem.optString("text").trim()
+                            val heading = elem.optString("sectionHeading").trim()
+                            if (itemText.isNotEmpty()) {
+                                items.add(itemText)
+                                structuredItems.add(ExtractedBulletItem(text = itemText, sectionHeading = heading))
+                            }
+                        }
+                        is String -> {
+                            val itemText = elem.trim()
+                            if (itemText.isNotEmpty()) {
+                                items.add(itemText)
+                                structuredItems.add(ExtractedBulletItem(text = itemText, sectionHeading = ""))
+                            }
+                        }
+                    }
                 }
             }
 
@@ -630,7 +817,8 @@ object DisplayComboEngine {
                 blocked = blocked,
                 blockReason = blockReason,
                 debugCount = debugCount,
-                isStreaming = !blocked && !hasFeedbackBar && items.isEmpty() && !noDataMessage
+                isStreaming = !blocked && !hasFeedbackBar && items.isEmpty() && !noDataMessage,
+                bulletItems = structuredItems
             )
         } catch (_: Exception) {
             AiModeExtractionPayload(status = "loading", text = "", bullets = emptyList(), isStreaming = true)
@@ -694,17 +882,23 @@ object DisplayComboEngine {
         }
     }
 
-    fun resultToEntity(result: DisplayComboResult): DisplayComboEntity {
+    private fun serializeCompatibleModels(models: List<CompatibleComboModel>): String {
         val arr = JSONArray()
-        result.compatibleModels.forEach { item ->
+        models.forEach { item ->
             arr.put(
                 JSONObject().apply {
                     put("name", item.name)
                     put("confidence", item.confidence.name)
                     put("note", item.note)
+                    if (!item.marketTag.isNullOrBlank()) put("marketTag", item.marketTag)
+                    if (!item.fitTag.isNullOrBlank()) put("fitTag", item.fitTag)
                 }
             )
         }
+        return arr.toString()
+    }
+
+    fun resultToEntity(result: DisplayComboResult): DisplayComboEntity {
         val codesArr = JSONArray().apply {
             result.partCodes.forEach { put(it) }
         }
@@ -714,7 +908,7 @@ object DisplayComboEngine {
             displayModel = result.displayModel,
             partType = result.partType.id,
             panelSummary = result.panelSummary,
-            compatibleModelsJson = arr.toString(),
+            compatibleModelsJson = serializeCompatibleModels(result.compatibleModels),
             notes = result.notes,
             rawExcerpt = result.rawExcerpt,
             sourceUrl = result.sourceUrl,
@@ -728,16 +922,6 @@ object DisplayComboEngine {
      * `"${result.sparePart.name}::${normalizedQuery}"`.
      */
     fun resultToPartEntity(result: DisplayComboResult): DisplayComboEntity {
-        val arr = JSONArray()
-        result.compatibleModels.forEach { item ->
-            arr.put(
-                JSONObject().apply {
-                    put("name", item.name)
-                    put("confidence", item.confidence.name)
-                    put("note", item.note)
-                }
-            )
-        }
         val codesArr = JSONArray().apply {
             result.partCodes.forEach { put(it) }
         }
@@ -747,7 +931,7 @@ object DisplayComboEngine {
             displayModel = result.displayModel,
             partType = result.sparePart.name,
             panelSummary = result.panelSummary,
-            compatibleModelsJson = arr.toString(),
+            compatibleModelsJson = serializeCompatibleModels(result.compatibleModels),
             notes = result.notes,
             rawExcerpt = result.rawExcerpt,
             sourceUrl = result.sourceUrl,
@@ -766,7 +950,17 @@ object DisplayComboEngine {
                 if (name.isEmpty()) continue
                 val confName = o.optString("confidence")
                 val conf = ComboConfidence.entries.firstOrNull { it.name == confName } ?: ComboConfidence.VERIFY_FLEX
-                models.add(CompatibleComboModel(name = name, confidence = conf, note = o.optString("note")))
+                val marketTag = o.optString("marketTag").trim().takeIf { it.isNotEmpty() }
+                val fitTag = o.optString("fitTag").trim().takeIf { it.isNotEmpty() }
+                models.add(
+                    CompatibleComboModel(
+                        name = name,
+                        confidence = conf,
+                        note = o.optString("note"),
+                        marketTag = marketTag,
+                        fitTag = fitTag
+                    )
+                )
             }
         } catch (_: Exception) {
         }
