@@ -77,7 +77,8 @@ data class CompatibleComboModel(
     val confidence: ComboConfidence = ComboConfidence.VERIFY_FLEX,
     val note: String = "",
     val marketTag: String? = null,
-    val fitTag: String? = null
+    val fitTag: String? = null,
+    val variantNote: String? = null
 )
 
 @Immutable
@@ -892,6 +893,7 @@ object DisplayComboEngine {
                     put("note", item.note)
                     if (!item.marketTag.isNullOrBlank()) put("marketTag", item.marketTag)
                     if (!item.fitTag.isNullOrBlank()) put("fitTag", item.fitTag)
+                    if (!item.variantNote.isNullOrBlank()) put("variantNote", item.variantNote)
                 }
             )
         }
@@ -952,13 +954,15 @@ object DisplayComboEngine {
                 val conf = ComboConfidence.entries.firstOrNull { it.name == confName } ?: ComboConfidence.VERIFY_FLEX
                 val marketTag = o.optString("marketTag").trim().takeIf { it.isNotEmpty() }
                 val fitTag = o.optString("fitTag").trim().takeIf { it.isNotEmpty() }
+                val variantNote = o.optString("variantNote").trim().takeIf { it.isNotEmpty() }
                 models.add(
                     CompatibleComboModel(
                         name = name,
                         confidence = conf,
                         note = o.optString("note"),
                         marketTag = marketTag,
-                        fitTag = fitTag
+                        fitTag = fitTag,
+                        variantNote = variantNote
                     )
                 )
             }

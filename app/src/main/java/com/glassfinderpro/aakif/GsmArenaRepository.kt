@@ -21,6 +21,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Cookie
@@ -109,6 +111,9 @@ private val NON_DEVICE_HREF_REGEX = Regex(
     """(?i)(news|reviews|makers|search|glossary|compare|contact|privacy|terms|tipus|deals|coverage|network-bands|rumored|piccmp|vidcmp|battery-test)""",
     RegexOption.IGNORE_CASE
 )
+private val PHOTO_PAREN_STRIP_REGEX = Regex("""\s*\([^()]*\)\s*""")
+private val PHOTO_TRAILING_NET_REGEX = Regex("""\s+\b(4G|5G)\b\s*$""", RegexOption.IGNORE_CASE)
+private const val NEGATIVE_MISS_TTL_MS = 12L * 60L * 60L * 1_000L // 12 hours
 private val KNOWN_BRAND_TOKENS = setOf(
     "apple", "iphone", "ipad", "samsung", "galaxy", "xiaomi", "redmi", "poco",
     "vivo", "iqoo", "oppo", "realme", "oneplus", "motorola", "moto", "nothing",
@@ -241,6 +246,15 @@ class GsmArenaRepository private constructor(context: Context) {
 
     /** Caches up to 200 resolved DeviceSpecEntity records in memory for 0ms repeat hits. */
     private val specLruCache = object : LruCache<String, DeviceSpecEntity>(200) {}
+
+    /** Tracks failed lookups for 12h so scrolling never re-hits HTTP repeatedly. */
+    private val negativeMissCache = ConcurrentHashMap<String, Long>()
+
+    /** Deduplicates concurrent HTTP fetches per normalized model key. */
+    private val inFlightFetches = ConcurrentHashMap<String, CompletableDeferred<DeviceSpecEntity?>>()
+
+    /** Bounds parallel live spec/photo HTTP fetches across Spare Parts & grids. */
+    private val liveFetchSemaphore = Semaphore(permits = 4)
 
     private val _syncProgress = MutableStateFlow(DeviceCacheSyncProgress())
     val syncProgress: StateFlow<DeviceCacheSyncProgress> = _syncProgress.asStateFlow()
@@ -889,99 +903,151 @@ class GsmArenaRepository private constructor(context: Context) {
             return@withContext cached
         }
 
-        var accumulated: DeviceSpecEntity? = cached
-        val gsmBlocked = AtomicBoolean(false)
-
-        val cascadeQuery = if (extractBrandFromModel(cleanModel).isBlank() && !cleanBrandHint.isNullOrBlank()) {
-            "$cleanBrandHint $cleanModel"
-        } else {
-            cleanModel
-        }
-
-        // SCRAPER 1: GSMArena (`res.php3?sSearch=`) — 4000ms timeout
-        val gsmPrimary = withTimeoutOrNull(CASCADE_SOURCE_TIMEOUT_MS) {
-            fetchSpecFromGsmArenaSource(
-                cleanModel = cleanModel,
-                preferredDetailUrl = normalizedPreferredUrl?.takeIf {
-                    it.contains("gsmarena.com", ignoreCase = true)
-                },
-                cached = accumulated,
-                gsmBlocked = gsmBlocked,
-                resolvedBrandHint = cleanBrandHint
-            )
-        }
-        accumulated = mergeSpecs(accumulated, gsmPrimary)
-
-        // SCRAPER 2: Smartprix Fallback (`smartprix.com/mobiles/?q=...`) — 6000ms timeout (search + detail)
-        // Triggers if GSMArena failed, returned 429/403, or lacks photo/specs for an Indian model
-        if (accumulated == null || !accumulated.isCompleteSpec()) {
-            val smartprixQuery = accumulated?.model?.takeIf { it.isNotBlank() } ?: cascadeQuery
-            val smartprixHit = withTimeoutOrNull(6_000L) {
-                fetchSpecFromSmartprix(
-                    query = smartprixQuery,
-                    targetQueryForMatch = cleanModel,
-                    partialSpec = accumulated,
-                    resolvedBrandHint = cleanBrandHint
-                )
+        // Skip repeating HTTP fetches for keys that missed within the last 12 hours
+        if (!forceRefresh) {
+            val missedAt = negativeMissCache[targetKey]
+            if (missedAt != null && (System.currentTimeMillis() - missedAt) < NEGATIVE_MISS_TTL_MS) {
+                return@withContext cached
             }
-            if (smartprixHit != null &&
-                SmartQueryEngine.matchesExactModelVariant(
-                    candidate = smartprixHit.model,
-                    targetModel = cleanModel,
-                    knownAliases = smartprixHit.knownAsList()
-                )
-            ) {
-                accumulated = mergeSpecs(accumulated, smartprixHit)
+            // Deduplicate concurrent in-flight fetches for the same normalized key
+            inFlightFetches[targetKey]?.let { existingDeferred ->
+                return@withContext existingDeferred.await()
             }
         }
 
-        // SCRAPER 3: DeviceSpecifications JSON + Spec Fallback — 6000ms timeout
-        // Triggers if photo or Height × Width mm dimensions are still missing after GSMArena & Smartprix
-        if (accumulated == null || !accumulated.isCompleteSpec()) {
-            val deviceSpecsQuery = accumulated?.model?.takeIf { it.isNotBlank() } ?: cascadeQuery
-            val deviceSpecsHit = withTimeoutOrNull(6_000L) {
-                fetchSpecFromDeviceSpecifications(
-                    query = deviceSpecsQuery,
-                    partialSpec = accumulated,
-                    preferredDetailUrl = normalizedPreferredUrl?.takeIf {
-                        it.contains("devicespecifications.com", ignoreCase = true)
+        val deferred = CompletableDeferred<DeviceSpecEntity?>()
+        if (!forceRefresh) {
+            val prior = inFlightFetches.putIfAbsent(targetKey, deferred)
+            if (prior != null) {
+                return@withContext prior.await()
+            }
+        }
+
+        try {
+            val fetched = liveFetchSemaphore.withPermit {
+                var accumulated: DeviceSpecEntity? = cached
+                val gsmBlocked = AtomicBoolean(false)
+
+                val normalizedCandidates = buildPhotoSearchCandidates(cleanModel)
+                val primaryCandidate = normalizedCandidates.firstOrNull() ?: cleanModel
+
+                val cascadeQuery = if (extractBrandFromModel(primaryCandidate).isBlank() && !cleanBrandHint.isNullOrBlank()) {
+                    "$cleanBrandHint $primaryCandidate"
+                } else {
+                    primaryCandidate
+                }
+
+                // SCRAPER 1: GSMArena (`res.php3?sSearch=`) — tries normalized candidates (`+` -> ` Plus `, strip parens, strip 4G/5G)
+                for (cand in normalizedCandidates) {
+                    if (gsmBlocked.get()) break
+                    val gsmHit = withTimeoutOrNull(CASCADE_SOURCE_TIMEOUT_MS) {
+                        fetchSpecFromGsmArenaSource(
+                            cleanModel = cand,
+                            preferredDetailUrl = if (cand == primaryCandidate) {
+                                normalizedPreferredUrl?.takeIf { it.contains("gsmarena.com", ignoreCase = true) }
+                            } else null,
+                            cached = accumulated,
+                            gsmBlocked = gsmBlocked,
+                            resolvedBrandHint = cleanBrandHint
+                        )
                     }
-                )
-            }
-            if (deviceSpecsHit != null &&
-                SmartQueryEngine.matchesExactModelVariant(
-                    candidate = deviceSpecsHit.model,
-                    targetModel = cleanModel,
-                    knownAliases = deviceSpecsHit.knownAsList()
-                )
-            ) {
-                accumulated = mergeSpecs(accumulated, deviceSpecsHit)
-            }
-        }
+                    accumulated = mergeSpecs(accumulated, gsmHit)
+                    if (accumulated != null && isTrustedDeviceImageUrl(accumulated.imageUrl)) break
+                }
 
-        val resolved = accumulated?.let(::sanitizeCachedSpec)
-        if (resolved != null) {
-            val withHistoryVotes = if (cached != null && cached.modelKey == resolved.modelKey) {
-                resolved.copy(
-                    fitYesCount = cached.fitYesCount,
-                    fitNoCount = cached.fitNoCount,
-                    excludedModelsJson = cached.excludedModelsJson
-                )
+                // SCRAPER 2: Smartprix Fallback — also tries normalized candidates when photo/spec is missing
+                if (accumulated == null || !accumulated.isCompleteSpec()) {
+                    val smartprixCandidates = buildList {
+                        accumulated?.model?.takeIf { it.isNotBlank() }?.let { add(it) }
+                        add(cascadeQuery)
+                        normalizedCandidates.forEach { if (!contains(it)) add(it) }
+                    }.distinct().take(3)
+                    for (cand in smartprixCandidates) {
+                        val smartprixHit = withTimeoutOrNull(6_000L) {
+                            fetchSpecFromSmartprix(
+                                query = cand,
+                                targetQueryForMatch = cand,
+                                partialSpec = accumulated,
+                                resolvedBrandHint = cleanBrandHint
+                            )
+                        }
+                        if (smartprixHit != null &&
+                            SmartQueryEngine.matchesExactModelVariant(
+                                candidate = smartprixHit.model,
+                                targetModel = cand,
+                                knownAliases = smartprixHit.knownAsList()
+                            )
+                        ) {
+                            accumulated = mergeSpecs(accumulated, smartprixHit)
+                            if (isTrustedDeviceImageUrl(accumulated?.imageUrl)) break
+                        }
+                    }
+                }
+
+                // SCRAPER 3: DeviceSpecifications JSON + Spec Fallback
+                if (accumulated == null || !accumulated.isCompleteSpec()) {
+                    val deviceSpecsQuery = accumulated?.model?.takeIf { it.isNotBlank() } ?: cascadeQuery
+                    val deviceSpecsHit = withTimeoutOrNull(6_000L) {
+                        fetchSpecFromDeviceSpecifications(
+                            query = deviceSpecsQuery,
+                            partialSpec = accumulated,
+                            preferredDetailUrl = normalizedPreferredUrl?.takeIf {
+                                it.contains("devicespecifications.com", ignoreCase = true)
+                            }
+                        )
+                    }
+                    if (deviceSpecsHit != null &&
+                        SmartQueryEngine.matchesExactModelVariant(
+                            candidate = deviceSpecsHit.model,
+                            targetModel = primaryCandidate,
+                            knownAliases = deviceSpecsHit.knownAsList()
+                        )
+                    ) {
+                        accumulated = mergeSpecs(accumulated, deviceSpecsHit)
+                    }
+                }
+
+                accumulated
+            }
+
+            val resolved = fetched?.let(::sanitizeCachedSpec)
+            val result = if (resolved != null) {
+                negativeMissCache.remove(targetKey)
+                val withHistoryVotes = if (cached != null && cached.modelKey == resolved.modelKey) {
+                    resolved.copy(
+                        fitYesCount = cached.fitYesCount,
+                        fitNoCount = cached.fitNoCount,
+                        excludedModelsJson = cached.excludedModelsJson
+                    )
+                } else {
+                    resolved
+                }
+                specLruCache.put(targetKey, withHistoryVotes)
+                specLruCache.put(withHistoryVotes.modelKey, withHistoryVotes)
+                dao.upsert(withHistoryVotes)
+                if (isTrustedDeviceImageUrl(withHistoryVotes.imageUrl)) {
+                    prefetchImage(withHistoryVotes.imageUrl)
+                }
+                withHistoryVotes
             } else {
-                resolved
+                negativeMissCache[targetKey] = System.currentTimeMillis()
+                cached?.also {
+                    specLruCache.put(targetKey, it)
+                    if (isTrustedDeviceImageUrl(it.imageUrl)) prefetchImage(it.imageUrl)
+                }
             }
-            specLruCache.put(targetKey, withHistoryVotes)
-            specLruCache.put(withHistoryVotes.modelKey, withHistoryVotes)
-            dao.upsert(withHistoryVotes)
-            if (isTrustedDeviceImageUrl(withHistoryVotes.imageUrl)) {
-                prefetchImage(withHistoryVotes.imageUrl)
+            deferred.complete(result)
+            return@withContext result
+        } catch (ce: CancellationException) {
+            deferred.cancel(ce)
+            throw ce
+        } catch (t: Throwable) {
+            deferred.complete(cached)
+            return@withContext cached
+        } finally {
+            if (!forceRefresh) {
+                inFlightFetches.remove(targetKey, deferred)
             }
-            return@withContext withHistoryVotes
-        }
-
-        cached?.also {
-            specLruCache.put(targetKey, it)
-            if (isTrustedDeviceImageUrl(it.imageUrl)) prefetchImage(it.imageUrl)
         }
     }
 
@@ -1608,6 +1674,55 @@ class GsmArenaRepository private constructor(context: Context) {
             candidates.firstOrNull { cand ->
                 SmartQueryEngine.matchesExactModelVariant(cand.model, query, cand.knownAsList())
             }?.also { specLruCache.put(key, it) }
+        }
+
+    /**
+     * Hydrates a batch of model names in ONE SQLite query (`getSpecsByKeys`) plus 0ms LRU hits.
+     * Keys are normalized via [DisplayComboEngine.normalizeModelKey] in the returned map.
+     */
+    suspend fun getLocalSpecsBatch(modelNames: List<String>): Map<String, DeviceSpecEntity> =
+        withContext(Dispatchers.IO) {
+            purgeLegacyOfflineSeedsOnce()
+            if (modelNames.isEmpty()) return@withContext emptyMap()
+
+            val displayKeyByMatchKey = LinkedHashMap<String, String>()
+            val result = LinkedHashMap<String, DeviceSpecEntity>()
+            val missingMatchKeys = mutableListOf<String>()
+
+            for (raw in modelNames) {
+                val displayKey = DisplayComboEngine.normalizeModelKey(raw)
+                val matchKey = SmartQueryEngine.normalizeModelKeyForMatch(raw)
+                if (matchKey.length < 2) continue
+                displayKeyByMatchKey[matchKey] = displayKey
+                val lru = specLruCache.get(matchKey)?.let(::sanitizeCachedSpec)
+                if (lru != null) {
+                    result[displayKey] = lru
+                } else {
+                    missingMatchKeys.add(matchKey)
+                    val plusFallback = buildPhotoSearchCandidates(raw).firstOrNull()
+                    if (plusFallback != null) {
+                        val altKey = SmartQueryEngine.normalizeModelKeyForMatch(plusFallback)
+                        if (altKey != matchKey && altKey.length >= 2) {
+                            displayKeyByMatchKey.putIfAbsent(altKey, displayKey)
+                            missingMatchKeys.add(altKey)
+                        }
+                    }
+                }
+            }
+
+            if (missingMatchKeys.isNotEmpty()) {
+                val rows = runCatching { dao.getSpecsByKeys(missingMatchKeys.distinct()) }.getOrDefault(emptyList())
+                for (row in rows) {
+                    val sanitized = sanitizeCachedSpec(row)
+                    specLruCache.put(sanitized.modelKey, sanitized)
+                    val mappedDisplayKey = displayKeyByMatchKey[sanitized.modelKey]
+                        ?: DisplayComboEngine.normalizeModelKey(sanitized.model)
+                    if (!result.containsKey(mappedDisplayKey)) {
+                        result[mappedDisplayKey] = sanitized
+                    }
+                }
+            }
+            result
         }
 
     private fun selectBestMatchingAutocompleteItem(
@@ -3212,6 +3327,39 @@ class GsmArenaRepository private constructor(context: Context) {
         }
 
         fun buildFallbackPhotoUrl(modelName: String): String = ""
+
+        /**
+         * Generates normalized fallback search candidates for GSMArena / Smartprix photo lookups:
+         * - Replaces `"+"` with `" Plus "` (`Vivo Y300 Pro+` -> `Vivo Y300 Pro Plus`)
+         * - Strips parentheticals like `(India)`, `(V2338)`, `(4G / 5G)`
+         * - Retries without trailing `5G` / `4G` on miss
+         */
+        fun buildPhotoSearchCandidates(rawModel: String): List<String> {
+            val out = LinkedHashSet<String>()
+            val base = rawModel.trim().replace(MULTI_WHITESPACE_REGEX, " ")
+            if (base.isEmpty()) return emptyList()
+
+            val noParens = base.replace(PHOTO_PAREN_STRIP_REGEX, " ")
+                .replace(MULTI_WHITESPACE_REGEX, " ")
+                .trim()
+            val plusExpanded = noParens.replace("+", " Plus ")
+                .replace(MULTI_WHITESPACE_REGEX, " ")
+                .trim()
+            val plusNoNet = plusExpanded.replace(PHOTO_TRAILING_NET_REGEX, "").trim()
+            val baseNoNet = noParens.replace(PHOTO_TRAILING_NET_REGEX, "").trim()
+
+            // Prefer expanded "Plus" first for '+' models so GSMArena/Smartprix match cleanly
+            if (base.contains('+')) {
+                if (plusExpanded.isNotEmpty()) out.add(plusExpanded)
+                if (plusNoNet.isNotEmpty()) out.add(plusNoNet)
+                if (noParens.isNotEmpty()) out.add(noParens)
+                if (baseNoNet.isNotEmpty()) out.add(baseNoNet)
+            } else {
+                if (noParens.isNotEmpty()) out.add(noParens)
+                if (baseNoNet.isNotEmpty()) out.add(baseNoNet)
+            }
+            return out.filter { it.length >= 2 }.take(4)
+        }
 
         fun buildFallbackDeviceSpec(query: String): DeviceSpecEntity {
             val cleanModel = SmartQueryEngine.normalizeCanonicalChipLabel(query)

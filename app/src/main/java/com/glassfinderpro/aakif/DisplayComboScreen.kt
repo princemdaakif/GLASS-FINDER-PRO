@@ -1,18 +1,9 @@
 package com.glassfinderpro.aakif
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
-import android.view.MotionEvent
 import android.view.View
-import android.view.ViewGroup
-import android.webkit.CookieManager
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
 import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
@@ -83,7 +74,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -122,6 +115,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.SubcomposeAsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
@@ -134,9 +128,6 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.util.Locale
 
-private const val MOBILE_CHROME_UA =
-    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-
 private val QUICK_MODELS = listOf(
     "OPPO A3X",
     "VIVO T3X",
@@ -145,11 +136,13 @@ private val QUICK_MODELS = listOf(
     "SAMSUNG A14 5G"
 )
 
+@Immutable
 private enum class DisplayComboTab {
     SEARCH,
     HISTORY
 }
 
+@Immutable
 private enum class HistoryPartFilter(val id: String, val label: String) {
     ALL("ALL", "All"),
     DISPLAY("DISPLAY", "Display"),
@@ -176,6 +169,7 @@ private enum class HistoryPartFilter(val id: String, val label: String) {
     }
 }
 
+@Immutable
 private enum class CompatibleModelFilter(val label: String) {
     ALL("All"),
     INDIA("India"),
@@ -205,24 +199,6 @@ private fun partsTextStyle(
 )
 
 /**
- * Full-size persistent `WebView` subclass that stays laid out & active for Google AI Mode
- * DOM rendering while ignoring touch input whenever hidden behind Compose UI.
- */
-private class TouchGatedAiModeWebView(
-    context: Context,
-    private val isInteractive: () -> Boolean
-) : WebView(context) {
-    override fun onInterceptTouchEvent(ev: MotionEvent?): Boolean {
-        return if (isInteractive()) super.onInterceptTouchEvent(ev) else false
-    }
-
-    @SuppressLint("ClickableViewAccessibility")
-    override fun onTouchEvent(event: MotionEvent?): Boolean {
-        return if (isInteractive()) super.onTouchEvent(event) else false
-    }
-}
-
-/**
  * **Parts & Display Combo** — complete Spare Parts Compatibility Finder for Glass Finder by AAKIF.
  *
  * - Clean 2-tab segmented switcher: **`Search`** (zero history clutter while typing/searching)
@@ -250,6 +226,9 @@ fun DisplayComboScreen(
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
 
+    val comboVm: DisplayComboViewModel = viewModel()
+    val savedSession = remember { comboVm.sessionState.value }
+
     val repository = remember {
         DisplayComboRepository(AppDatabase.getDatabase(context).displayComboDao())
     }
@@ -257,22 +236,41 @@ fun DisplayComboScreen(
     val savedHistoryEntities by repository.observeRecent(500).collectAsStateWithLifecycle(initialValue = emptyList())
 
     var activeTab by remember { mutableStateOf(DisplayComboTab.SEARCH) }
-    var queryText by remember { mutableStateOf("") }
+    var queryText by remember { mutableStateOf(savedSession.queryText) }
     var isInputFocused by remember { mutableStateOf(false) }
-    var selectedPart by remember { mutableStateOf(SparePartType.DISPLAY) }
-    var activeResult by remember { mutableStateOf<DisplayComboResult?>(null) }
-    var activeSources by remember { mutableStateOf<List<String>>(emptyList()) }
-    var activeLookupUrl by remember { mutableStateOf<String?>(null) }
-    var activeLookupModel by remember { mutableStateOf("") }
-    var activeLookupPart by remember { mutableStateOf(SparePartType.DISPLAY) }
+    var selectedPart by remember { mutableStateOf(savedSession.selectedPart) }
+    var activeResult by remember { mutableStateOf(savedSession.activeResult) }
+    var activeSources by remember { mutableStateOf(savedSession.activeSources) }
+    var activeLookupUrl by remember { mutableStateOf(savedSession.activeLookupUrl) }
+    var activeLookupModel by remember { mutableStateOf(savedSession.activeLookupModel) }
+    var activeLookupPart by remember { mutableStateOf(savedSession.activeLookupPart) }
+
+    // Keep ViewModel session synced so tab switches (`Glass Finder <-> Spare Parts <-> Photo Tools`) preserve results in <16ms
+    LaunchedEffect(queryText, selectedPart, activeResult, activeSources, activeLookupUrl, activeLookupModel, activeLookupPart) {
+        comboVm.updateSession {
+            it.copy(
+                queryText = queryText,
+                selectedPart = selectedPart,
+                activeResult = activeResult,
+                activeSources = activeSources,
+                activeLookupUrl = activeLookupUrl,
+                activeLookupModel = activeLookupModel,
+                activeLookupPart = activeLookupPart
+            )
+        }
+    }
 
     // History tab state
     var historyQuery by remember { mutableStateOf("") }
     var historyFilter by remember { mutableStateOf(HistoryPartFilter.ALL) }
     var showClearAllDialog by remember { mutableStateOf(false) }
 
-    // Real device specs & photos fetched via existing GsmArenaRepository (keyed by normalized model)
-    val deviceSpecs = remember { mutableStateMapOf<String, DeviceSpecEntity?>() }
+    // Real device specs & photos pre-seeded from ViewModel cache (instant repeat switch)
+    val deviceSpecs = remember {
+        mutableStateMapOf<String, DeviceSpecEntity?>().apply {
+            putAll(comboVm.cachedDeviceSpecs)
+        }
+    }
     val fetchingSpecs = remember { mutableStateMapOf<String, Boolean>() }
 
     // Real-time progress state
@@ -288,13 +286,30 @@ fun DisplayComboScreen(
     var lookupElapsedSec by remember { mutableIntStateOf(0) }
     var errorBanner by remember { mutableStateOf<String?>(null) }
 
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var webViewRef by remember { mutableStateOf<WebView?>(comboVm.getExistingWebView()) }
     var webSessionId by remember { mutableIntStateOf(0) }
 
     val latestShowLiveWebView by rememberUpdatedState(showLiveWebView)
     val latestIsSearching by rememberUpdatedState(isSearching)
 
-    // Bound parallel photo/spec fetches to avoid overwhelming network/CPU
+    // Keep pooled WebView callbacks updated to current Compose state without recreating the WebView
+    DisposableEffect(comboVm) {
+        comboVm.updateWebCallbacks(
+            isInteractive = { latestShowLiveWebView },
+            onProgressChanged = { p -> webProgress = p },
+            onPageStarted = { url ->
+                if (latestIsSearching && url.contains("google.", ignoreCase = true)) {
+                    statusText = "Connected to Google AI Mode..."
+                }
+            },
+            onPageFinished = { _ ->
+                if (latestIsSearching) webProgress = webProgress.coerceAtLeast(65)
+            }
+        )
+        onDispose { }
+    }
+
+    // Batch Room hydration (1 SQLite query for all 10-25 cards) -> bounded Semaphore(4) live fetches
     LaunchedEffect(activeResult?.modelKey, activeResult?.compatibleModels) {
         val res = activeResult ?: return@LaunchedEffect
         val targets = buildList {
@@ -302,16 +317,36 @@ fun DisplayComboScreen(
             res.compatibleModels.forEach { add(it.name) }
         }.distinctBy { DisplayComboEngine.normalizeModelKey(it) }
 
-        val semaphore = Semaphore(3)
-        targets.forEach { modelName ->
+        val uncachedTargets = targets.filter { modelName ->
             val key = DisplayComboEngine.normalizeModelKey(modelName)
-            if (key.length < 2 || deviceSpecs.containsKey(key) || fetchingSpecs[key] == true) return@forEach
+            key.length >= 2 && !deviceSpecs.containsKey(key)
+        }
+        if (uncachedTargets.isEmpty()) return@LaunchedEffect
+
+        val batchLocal = runCatching { gsmRepo.getLocalSpecsBatch(uncachedTargets) }.getOrDefault(emptyMap())
+        if (batchLocal.isNotEmpty()) {
+            batchLocal.forEach { (k, spec) ->
+                deviceSpecs[k] = spec
+                comboVm.cachedDeviceSpecs[k] = spec
+            }
+        }
+
+        val stillMissing = uncachedTargets.filter { modelName ->
+            val key = DisplayComboEngine.normalizeModelKey(modelName)
+            key.length >= 2 && !deviceSpecs.containsKey(key) && fetchingSpecs[key] != true
+        }
+        if (stillMissing.isEmpty()) return@LaunchedEffect
+
+        val semaphore = Semaphore(4)
+        stillMissing.forEach { modelName ->
+            val key = DisplayComboEngine.normalizeModelKey(modelName)
             fetchingSpecs[key] = true
             launch(Dispatchers.IO) {
                 semaphore.withPermit {
                     try {
                         val spec = runCatching { gsmRepo.getOrFetchDeviceSpec(modelName) }.getOrNull()
                         deviceSpecs[key] = spec
+                        comboVm.cachedDeviceSpecs[key] = spec
                     } finally {
                         fetchingSpecs.remove(key)
                     }
@@ -488,11 +523,12 @@ fun DisplayComboScreen(
         }
     }
 
-    var lastHandledDeepLinkNonce by remember { mutableIntStateOf(0) }
+    var lastHandledDeepLinkNonce by remember { mutableIntStateOf(savedSession.lastHandledDeepLinkNonce) }
     LaunchedEffect(initialLookupNonce, initialQuery, initialPart) {
         val target = initialQuery?.trim().orEmpty()
         if (initialLookupNonce > 0 && initialLookupNonce != lastHandledDeepLinkNonce && target.length >= 2) {
             lastHandledDeepLinkNonce = initialLookupNonce
+            comboVm.updateSession { it.copy(lastHandledDeepLinkNonce = initialLookupNonce) }
             submitSearch(target, partOverride = initialPart, forceLive = false)
         }
     }
@@ -685,19 +721,15 @@ fun DisplayComboScreen(
         }
     }
 
-    DisposableEffect(Unit) {
+    // Keep the pooled WebView alive across tab switches — only stop active loading & detach parent here;
+    // DisplayComboViewModel.onCleared() destroys the WebView cleanly when the Activity finishes.
+    DisposableEffect(comboVm) {
         onDispose {
             try {
-                webViewRef?.apply {
-                    stopLoading()
-                    loadUrl("about:blank")
-                    clearHistory()
-                    removeAllViews()
-                    destroy()
-                }
+                webViewRef?.stopLoading()
+                comboVm.detachWebViewFromHost(webViewRef)
             } catch (_: Exception) {
             }
-            webViewRef = null
         }
     }
 
@@ -888,36 +920,33 @@ fun DisplayComboScreen(
                     }
                 }
 
-                AndroidView(
-                    factory = { ctx ->
-                        createHardenedAiModeWebView(
-                            ctx = ctx,
-                            isInteractive = { latestShowLiveWebView },
-                            onProgressChanged = { p -> webProgress = p },
-                            onPageStarted = { url ->
-                                if (latestIsSearching && url.contains("google.", ignoreCase = true)) {
-                                    statusText = "Connected to Google AI Mode..."
+                // Lazily attach the single pooled WebView ONLY when a live lookup or Live Page view is requested
+                // (ZERO WebView creation on tab open or Room cache hits!).
+                val shouldMountWebView = isSearching || showLiveWebView || webViewRef != null
+                if (shouldMountWebView) {
+                    AndroidView(
+                        factory = { ctx ->
+                            comboVm.acquireOrCreateWebView(ctx).also { pooled ->
+                                webViewRef = pooled
+                                if (isSearching) {
+                                    activeLookupUrl?.let { url -> pooled.loadUrl(url) }
+                                } else if (showLiveWebView && pooled.url.isNullOrBlank()) {
+                                    activeLookupUrl?.let { url -> pooled.loadUrl(url) }
                                 }
-                            },
-                            onPageFinished = { _ ->
-                                if (latestIsSearching) webProgress = webProgress.coerceAtLeast(65)
                             }
-                        ).also { created ->
-                            webViewRef = created
-                            activeLookupUrl?.let { url -> created.loadUrl(url) }
-                        }
-                    },
-                    update = { view ->
-                        view.importantForAccessibility = if (showLiveWebView) {
-                            View.IMPORTANT_FOR_ACCESSIBILITY_YES
-                        } else {
-                            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                        }
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                )
+                        },
+                        update = { view ->
+                            view.importantForAccessibility = if (showLiveWebView) {
+                                View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                            } else {
+                                View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    )
+                }
             }
 
             // Foreground Compose UI Layer (Search / History tabs)
@@ -1041,7 +1070,7 @@ fun DisplayComboScreen(
                                                     .alpha(if (isSearching) 0.55f else 1f)
                                                     .testTag("spare_part_category_rail")
                                             ) {
-                                                items(SparePartType.entries, key = { it.name }) { part ->
+                                                items(SparePartType.entries, key = { it.name }, contentType = { "part_rail_item" }) { part ->
                                                     val isSelected = part == selectedPart
                                                     val labelColor by animateColorAsState(
                                                         if (isSelected) colors.accent else colors.textSecondary,
@@ -1616,7 +1645,7 @@ private fun DisplayComboHistoryTab(
                     )
 
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(HistoryPartFilter.entries, key = { it.id }) { filter ->
+                        items(HistoryPartFilter.entries, key = { it.id }, contentType = { "history_filter_chip" }) { filter ->
                             val selected = filter == activeFilter
                             Surface(
                                 onClick = { onSelectFilter(filter) },
@@ -1686,7 +1715,7 @@ private fun DisplayComboHistoryTab(
                 }
             }
         } else {
-            items(filteredEntities, key = { it.cacheKey }) { entity ->
+            items(filteredEntities, key = { it.cacheKey }, contentType = { "history_row" }) { entity ->
                 val parsed = remember(entity) { DisplayComboEngine.entityToResult(entity, fromCache = true) }
                 val badgeLabel = remember(entity.partType) { historyPartBadgeLabel(entity) }
                 val timeLabel = remember(entity.updatedAtMs) {
@@ -1950,7 +1979,7 @@ private fun MasterCompatibilityCard(
                         style = partsTextStyle(12.5f, FontWeight.Bold, colors.textPrimary, tabular = true)
                     )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(result.partCodes, key = { it }) { code ->
+                        items(result.partCodes, key = { it }, contentType = { "part_code_chip" }) { code ->
                             Surface(
                                 onClick = { onSearchCode(code) },
                                 shape = CircleShape,
@@ -1984,43 +2013,49 @@ private fun MasterCompatibilityCard(
 
             // Matching Compatible Devices: Market/Fit Filter Chips + 3-Column Phone-Photo Grid
             if (result.compatibleModels.isNotEmpty()) {
-                val indiaCount = remember(result.compatibleModels) {
-                    result.compatibleModels.count { it.marketTag.equals("India", ignoreCase = true) }
-                }
-                val globalCount = remember(result.compatibleModels) {
-                    result.compatibleModels.count { it.marketTag.equals("Global", ignoreCase = true) }
-                }
-                val aftermarketCount = remember(result.compatibleModels) {
-                    result.compatibleModels.count {
-                        it.fitTag?.contains("Aftermarket", ignoreCase = true) == true ||
-                            it.fitTag?.contains("Universal", ignoreCase = true) == true ||
-                            it.fitTag?.contains("Without-Frame", ignoreCase = true) == true
+                val filterCounts by remember(result.compatibleModels) {
+                    derivedStateOf {
+                        val india = result.compatibleModels.count { it.marketTag.equals("India", ignoreCase = true) }
+                        val global = result.compatibleModels.count { it.marketTag.equals("Global", ignoreCase = true) }
+                        val aftermarket = result.compatibleModels.count {
+                            it.fitTag?.contains("Aftermarket", ignoreCase = true) == true ||
+                                it.fitTag?.contains("Universal", ignoreCase = true) == true ||
+                                it.fitTag?.contains("Without-Frame", ignoreCase = true) == true
+                        }
+                        val oem = result.compatibleModels.count { it.fitTag.equals("OEM", ignoreCase = true) }
+                        buildList {
+                            add(Triple(CompatibleModelFilter.ALL, "All (${result.compatibleModels.size})", true))
+                            if (india > 0) add(Triple(CompatibleModelFilter.INDIA, "India ($india)", true))
+                            if (global > 0) add(Triple(CompatibleModelFilter.GLOBAL, "Global ($global)", true))
+                            if (aftermarket > 0) add(Triple(CompatibleModelFilter.AFTERMARKET, "Aftermarket / Universal", true))
+                            if (oem > 0) add(Triple(CompatibleModelFilter.OEM, "OEM", true))
+                        }
                     }
-                }
-                val oemCount = remember(result.compatibleModels) {
-                    result.compatibleModels.count { it.fitTag.equals("OEM", ignoreCase = true) }
                 }
 
                 var activeFilter by remember(result.modelKey, result.sparePart, result.compatibleModels.size) {
                     mutableStateOf(CompatibleModelFilter.ALL)
                 }
+                var activeVariantNoteItem by remember { mutableStateOf<CompatibleComboModel?>(null) }
 
-                val filteredModels = remember(result.compatibleModels, activeFilter) {
-                    when (activeFilter) {
-                        CompatibleModelFilter.ALL -> result.compatibleModels
-                        CompatibleModelFilter.INDIA -> result.compatibleModels.filter {
-                            it.marketTag.equals("India", ignoreCase = true)
-                        }
-                        CompatibleModelFilter.GLOBAL -> result.compatibleModels.filter {
-                            it.marketTag.equals("Global", ignoreCase = true)
-                        }
-                        CompatibleModelFilter.AFTERMARKET -> result.compatibleModels.filter {
-                            it.fitTag?.contains("Aftermarket", ignoreCase = true) == true ||
-                                it.fitTag?.contains("Universal", ignoreCase = true) == true ||
-                                it.fitTag?.contains("Without-Frame", ignoreCase = true) == true
-                        }
-                        CompatibleModelFilter.OEM -> result.compatibleModels.filter {
-                            it.fitTag.equals("OEM", ignoreCase = true)
+                val filteredModels by remember(result.compatibleModels, activeFilter) {
+                    derivedStateOf {
+                        when (activeFilter) {
+                            CompatibleModelFilter.ALL -> result.compatibleModels
+                            CompatibleModelFilter.INDIA -> result.compatibleModels.filter {
+                                it.marketTag.equals("India", ignoreCase = true)
+                            }
+                            CompatibleModelFilter.GLOBAL -> result.compatibleModels.filter {
+                                it.marketTag.equals("Global", ignoreCase = true)
+                            }
+                            CompatibleModelFilter.AFTERMARKET -> result.compatibleModels.filter {
+                                it.fitTag?.contains("Aftermarket", ignoreCase = true) == true ||
+                                    it.fitTag?.contains("Universal", ignoreCase = true) == true ||
+                                    it.fitTag?.contains("Without-Frame", ignoreCase = true) == true
+                            }
+                            CompatibleModelFilter.OEM -> result.compatibleModels.filter {
+                                it.fitTag.equals("OEM", ignoreCase = true)
+                            }
                         }
                     }
                 }
@@ -2035,15 +2070,7 @@ private fun MasterCompatibilityCard(
                     style = partsTextStyle(13f, FontWeight.Bold, colors.textPrimary, tabular = true)
                 )
 
-                val availableChips = remember(result.compatibleModels.size, indiaCount, globalCount, aftermarketCount, oemCount) {
-                    buildList {
-                        add(Triple(CompatibleModelFilter.ALL, "All (${result.compatibleModels.size})", true))
-                        if (indiaCount > 0) add(Triple(CompatibleModelFilter.INDIA, "India ($indiaCount)", true))
-                        if (globalCount > 0) add(Triple(CompatibleModelFilter.GLOBAL, "Global ($globalCount)", true))
-                        if (aftermarketCount > 0) add(Triple(CompatibleModelFilter.AFTERMARKET, "Aftermarket / Universal", true))
-                        if (oemCount > 0) add(Triple(CompatibleModelFilter.OEM, "OEM", true))
-                    }
-                }
+                val availableChips = filterCounts
 
                 if (availableChips.size > 1) {
                     LazyRow(
@@ -2052,7 +2079,7 @@ private fun MasterCompatibilityCard(
                             .fillMaxWidth()
                             .testTag("compatible_models_filter_chips")
                     ) {
-                        items(availableChips, key = { it.first.name }) { (filter, chipLabel, _) ->
+                        items(availableChips, key = { it.first.name }, contentType = { "model_filter_chip" }) { (filter, chipLabel, _) ->
                             val isSelected = activeFilter == filter
                             Surface(
                                 onClick = { activeFilter = filter },
@@ -2217,17 +2244,41 @@ private fun MasterCompatibilityCard(
                                             }
                                         }
                                         val confColor = if (isConfirmedSameCode) Color(0xFF22C55E) else colors.textSecondary
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = confColor.copy(alpha = if (isConfirmedSameCode) 0.14f else 0.10f)
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                                         ) {
-                                            Text(
-                                                text = if (isConfirmedSameCode) "Same Code" else "Verify Flex",
-                                                style = partsTextStyle(9.5f, FontWeight.Bold, confColor),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp)
-                                            )
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = confColor.copy(alpha = if (isConfirmedSameCode) 0.14f else 0.10f)
+                                            ) {
+                                                Text(
+                                                    text = if (isConfirmedSameCode) "Same Code" else "Verify Flex",
+                                                    style = partsTextStyle(9.5f, FontWeight.Bold, confColor),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp)
+                                                )
+                                            }
+                                            if (!item.variantNote.isNullOrBlank()) {
+                                                Surface(
+                                                    onClick = { activeVariantNoteItem = item },
+                                                    shape = CircleShape,
+                                                    color = amberWarningColor.copy(alpha = 0.16f),
+                                                    modifier = Modifier
+                                                        .minimumInteractiveComponentSize()
+                                                        .testTag("variant_note_btn_${DisplayComboEngine.normalizeModelKey(item.name)}")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Info,
+                                                        contentDescription = "Variant note: ${item.variantNote}",
+                                                        tint = amberWarningColor,
+                                                        modifier = Modifier
+                                                            .padding(3.dp)
+                                                            .size(12.dp)
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -2237,6 +2288,30 @@ private fun MasterCompatibilityCard(
                             }
                         }
                     }
+                }
+
+                activeVariantNoteItem?.let { noteItem ->
+                    AlertDialog(
+                        onDismissRequest = { activeVariantNoteItem = null },
+                        containerColor = colors.card,
+                        title = {
+                            Text(
+                                text = noteItem.name,
+                                style = partsTextStyle(15f, FontWeight.Bold, colors.textPrimary)
+                            )
+                        },
+                        text = {
+                            Text(
+                                text = noteItem.variantNote.orEmpty(),
+                                style = partsTextStyle(13f, color = colors.textSecondary)
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { activeVariantNoteItem = null }) {
+                                Text("Got it", style = partsTextStyle(13f, FontWeight.SemiBold, colors.accent))
+                            }
+                        }
+                    )
                 }
             } else {
                 Surface(
@@ -2375,9 +2450,10 @@ private fun DevicePhotoThumbnail(
             val request = remember(safeUrl) {
                 ImageRequest.Builder(context)
                     .data(safeUrl)
+                    .size(160, 200)
                     .addHeader("User-Agent", GsmArenaRepository.userAgentForImageUrl(safeUrl))
                     .addHeader("Referer", GsmArenaRepository.refererForImageUrl(safeUrl))
-                    .crossfade(200)
+                    .crossfade(120)
                     .memoryCachePolicy(CachePolicy.ENABLED)
                     .diskCachePolicy(CachePolicy.ENABLED)
                     .build()
@@ -2435,53 +2511,6 @@ private fun ComboActionPill(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-        }
-    }
-}
-
-@SuppressLint("SetJavaScriptEnabled")
-private fun createHardenedAiModeWebView(
-    ctx: Context,
-    isInteractive: () -> Boolean,
-    onProgressChanged: (Int) -> Unit,
-    onPageStarted: (String) -> Unit,
-    onPageFinished: (String) -> Unit
-): WebView {
-    return TouchGatedAiModeWebView(ctx, isInteractive).apply {
-        layoutParams = ViewGroup.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT
-        )
-        CookieManager.getInstance().setAcceptCookie(true)
-        settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            userAgentString = MOBILE_CHROME_UA
-            allowFileAccess = false
-            allowContentAccess = false
-            javaScriptCanOpenWindowsAutomatically = false
-            setSupportMultipleWindows(false)
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            loadsImagesAutomatically = true
-            cacheMode = WebSettings.LOAD_DEFAULT
-        }
-        webChromeClient = object : WebChromeClient() {
-            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                onProgressChanged(newProgress)
-            }
-        }
-        webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                return !DisplayComboEngine.isAllowedAutoNavigationUrl(request?.url?.toString())
-            }
-
-            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                if (url != null) onPageStarted(url)
-            }
-
-            override fun onPageFinished(view: WebView?, url: String?) {
-                if (url != null) onPageFinished(url)
-            }
         }
     }
 }

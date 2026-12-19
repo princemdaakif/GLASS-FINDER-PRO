@@ -20,6 +20,9 @@ interface DeviceSpecDao {
     @Query("SELECT * FROM device_specs WHERE modelKey = :modelKey LIMIT 1")
     suspend fun getByKey(modelKey: String): DeviceSpecEntity?
 
+    @Query("SELECT * FROM device_specs WHERE modelKey IN (:keys)")
+    suspend fun getSpecsByKeys(keys: List<String>): List<DeviceSpecEntity>
+
     @Query("SELECT * FROM device_specs WHERE modelKey = :modelKey LIMIT 1")
     fun observeByKey(modelKey: String): Flow<DeviceSpecEntity?>
 

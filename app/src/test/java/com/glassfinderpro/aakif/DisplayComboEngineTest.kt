@@ -352,4 +352,109 @@ class DisplayComboEngineTest {
         assertFalse(result.notes.contains("let me know", ignoreCase = true))
         assertFalse(result.notes.contains("uv tempered", ignoreCase = true))
     }
+
+    @Test
+    fun extractComboResult_vivoT4_extractsAll5ModelsAnd5ChassisCodesAndVariantNotes() {
+        val bullets = listOf(
+            "Vivo T4 / T4 5G (base India model)",
+            "iQOO Z10 5G (listed on parts-compatibility aggregators)",
+            "Vivo V50 / V50 5G / V50e (listed on parts-compatibility aggregators; verify curve/frame/camera-cutout differences)",
+            "Vivo Y300 Pro+ / Y300 Pro Plus 5G",
+            "Internal/chassis model codes cited by aggregators: V2407, V2410A, V2427, V2428, V2456A"
+        )
+
+        val result = DisplayComboParser.extractComboResultForPart(
+            rawText = bullets.joinToString("\n"),
+            queryModel = "Vivo T4",
+            sparePart = SparePartType.DISPLAY,
+            sourceUrl = "https://www.google.com/search?q=test&udm=50",
+            bullets = bullets
+        )
+
+        val names = result.compatibleModels.map { it.name }
+        assertEquals(
+            listOf("Vivo T4 5G", "iQOO Z10 5G", "Vivo V50 5G", "Vivo V50e", "Vivo Y300 Pro+ 5G"),
+            names
+        )
+        assertEquals(
+            listOf("V2407", "V2410A", "V2427", "V2428", "V2456A"),
+            result.partCodes
+        )
+
+        val v50Entry = result.compatibleModels.first { it.name == "Vivo V50 5G" }
+        assertTrue(
+            "Expected variantNote about curve/frame/camera-cutout, got: ${v50Entry.variantNote}",
+            v50Entry.variantNote?.contains("verify curve/frame/camera-cutout differences", ignoreCase = true) == true
+        )
+
+        // Verify variantNote round-trips through Room JSON serialization
+        val restored = DisplayComboEngine.entityToResult(
+            DisplayComboEngine.resultToPartEntity(result),
+            fromCache = true
+        )
+        assertEquals(
+            v50Entry.variantNote,
+            restored.compatibleModels.first { it.name == "Vivo V50 5G" }.variantNote
+        )
+    }
+
+    @Test
+    fun extractComboResult_multiBrandSeriesAndBrandInheritance_worksGenerically() {
+        val redmi = DisplayComboParser.extractComboResultForPart(
+            rawText = "",
+            queryModel = "Redmi Note 13",
+            sparePart = SparePartType.DISPLAY,
+            sourceUrl = "https://www.google.com/search?q=test&udm=50",
+            bullets = listOf("Redmi Note 13 / 13 Pro / 13 Pro+ (check frame differences)")
+        )
+        assertEquals(
+            listOf("Redmi Note 13", "Redmi Note 13 Pro", "Redmi Note 13 Pro+"),
+            redmi.compatibleModels.map { it.name }
+        )
+
+        val oppo = DisplayComboParser.extractComboResultForPart(
+            rawText = "",
+            queryModel = "OPPO A3",
+            sparePart = SparePartType.DISPLAY,
+            sourceUrl = "https://www.google.com/search?q=test&udm=50",
+            bullets = listOf("OPPO A3x / A3 / A3s (listed on aggregators)")
+        )
+        assertEquals(
+            listOf("OPPO A3x", "OPPO A3", "OPPO A3s"),
+            oppo.compatibleModels.map { it.name }
+        )
+
+        val samsung = DisplayComboParser.extractComboResultForPart(
+            rawText = "",
+            queryModel = "Samsung A14",
+            sparePart = SparePartType.DISPLAY,
+            sourceUrl = "https://www.google.com/search?q=test&udm=50",
+            bullets = listOf("Samsung Galaxy A14 / A14 5G / F14 (verify connector)")
+        )
+        assertEquals(
+            listOf("Samsung Galaxy A14 5G", "Samsung Galaxy F14"),
+            samsung.compatibleModels.map { it.name }
+        )
+
+        // Master-model brand fallback on standalone brandless bullet
+        val standalone = DisplayComboParser.extractComboResultForPart(
+            rawText = "",
+            queryModel = "Vivo T4",
+            sparePart = SparePartType.DISPLAY,
+            sourceUrl = "https://www.google.com/search?q=test&udm=50",
+            bullets = listOf("V50e")
+        )
+        assertEquals(listOf("Vivo V50e"), standalone.compatibleModels.map { it.name })
+    }
+
+    @Test
+    fun buildPhotoSearchCandidates_expandsPlusAndStripsParensAndNetworkTags() {
+        val plusCandidates = GsmArenaRepository.buildPhotoSearchCandidates("Vivo Y300 Pro+ 5G (India)")
+        assertEquals("Vivo Y300 Pro Plus 5G", plusCandidates.first())
+        assertTrue(plusCandidates.contains("Vivo Y300 Pro Plus"))
+        assertTrue(plusCandidates.contains("Vivo Y300 Pro+ 5G"))
+
+        val regularCandidates = GsmArenaRepository.buildPhotoSearchCandidates("Vivo T2 Pro 5G (V2321)")
+        assertEquals(listOf("Vivo T2 Pro 5G", "Vivo T2 Pro"), regularCandidates)
+    }
 }
