@@ -33,7 +33,13 @@ data class DisplayComboEntity(
     val sourceUrl: String,
     val updatedAtMs: Long,
     @ColumnInfo(defaultValue = "[]")
-    val partCodesJson: String = "[]"
+    val partCodesJson: String = "[]",
+    @ColumnInfo(defaultValue = "QUICK")
+    val sweepMode: String = "QUICK",
+    @ColumnInfo(defaultValue = "1")
+    val promptsCompleted: Int = 1,
+    @ColumnInfo(defaultValue = "1")
+    val promptsTotal: Int = 1
 )
 
 @Dao

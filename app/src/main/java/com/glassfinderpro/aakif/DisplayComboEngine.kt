@@ -71,6 +71,36 @@ enum class ComboConfidence(val label: String) {
     VERIFY_FLEX("Verify Flex")
 }
 
+enum class SweepMode(val id: String, val label: String, val shortLabel: String) {
+    DEEP("DEEP", "Deep (5–6 prompts)", "Deep 5×"),
+    QUICK("QUICK", "Quick (1 prompt)", "Quick");
+
+    companion object {
+        fun fromId(raw: String?): SweepMode = when (raw?.trim()?.uppercase(Locale.US)) {
+            "QUICK" -> QUICK
+            else -> DEEP
+        }
+    }
+}
+
+enum class SweepRoundStatus {
+    PENDING,
+    RUNNING,
+    DONE_WITH_MODELS,
+    DONE_EMPTY,
+    PAUSED_BLOCKED
+}
+
+@Immutable
+data class SweepRoundSpec(
+    val index: Int,
+    val label: String,
+    val prompt: String,
+    val defaultTierTag: String? = null,
+    val isCodePivot: Boolean = false,
+    val pivotCode: String? = null
+)
+
 @Immutable
 data class CompatibleComboModel(
     val name: String,
@@ -78,7 +108,9 @@ data class CompatibleComboModel(
     val note: String = "",
     val marketTag: String? = null,
     val fitTag: String? = null,
-    val variantNote: String? = null
+    val variantNote: String? = null,
+    val tierTag: String? = null,
+    val hitCount: Int = 1
 )
 
 @Immutable
@@ -100,7 +132,10 @@ data class DisplayComboResult(
     val sourceUrl: String = "",
     val updatedAtMs: Long = System.currentTimeMillis(),
     val fromCache: Boolean = false,
-    val sparePart: SparePartType = partType.toSparePartType()
+    val sparePart: SparePartType = partType.toSparePartType(),
+    val sweepMode: SweepMode = SweepMode.DEEP,
+    val promptsCompleted: Int = 1,
+    val promptsTotal: Int = 1
 )
 
 /**
@@ -134,6 +169,8 @@ object DisplayComboEngine {
 
     const val POLL_INTERVAL_MS = 600L
     const val HARD_TIMEOUT_MS = 18_000L
+    const val SWEEP_PACING_DELAY_MS = 1_200L
+    const val PER_PROMPT_TIMEOUT_MS = 14_000L
 
     fun normalizeModelKey(raw: String): String = DisplayComboParser.normalizeModelKey(raw)
 
@@ -171,22 +208,198 @@ object DisplayComboEngine {
         buildPartPrompt(rawModel, partType.toSparePartType())
 
     /**
-     * Safely URL-encodes the prompt into Google Search AI Mode (`udm=50`).
+     * Safely URL-encodes any prompt string into Google Search AI Mode (`udm=50`).
      */
-    fun buildPartAiModeUrl(rawModel: String, partType: SparePartType): String {
-        val fullPrompt = buildPartPrompt(rawModel, partType)
-        val encoded = URLEncoder.encode(fullPrompt, "UTF-8")
+    fun buildSearchPromptUrl(prompt: String): String {
+        val encoded = URLEncoder.encode(prompt.trim(), "UTF-8")
         return "https://www.google.com/search?q=$encoded&udm=50&hl=en&gl=in"
     }
 
-    fun buildCodeAiModeUrl(rawCode: String, partType: SparePartType): String {
-        val fullPrompt = buildCodePrompt(rawCode, partType)
-        val encoded = URLEncoder.encode(fullPrompt, "UTF-8")
-        return "https://www.google.com/search?q=$encoded&udm=50&hl=en&gl=in"
-    }
+    /**
+     * Safely URL-encodes the prompt into Google Search AI Mode (`udm=50`).
+     */
+    fun buildPartAiModeUrl(rawModel: String, partType: SparePartType): String =
+        buildSearchPromptUrl(buildPartPrompt(rawModel, partType))
+
+    fun buildCodeAiModeUrl(rawCode: String, partType: SparePartType): String =
+        buildSearchPromptUrl(buildCodePrompt(rawCode, partType))
 
     fun buildAiModeUrl(rawModel: String, partType: ComboPartType = ComboPartType.DISPLAY_COMBO): String =
         buildPartAiModeUrl(rawModel, partType.toSparePartType())
+
+    /**
+     * Builds the ordered sequential sweep queue for a model + spare part.
+     * - If the query is already an OEM/part code, runs 1 focused code-lookup round.
+     * - In [SweepMode.QUICK], runs 1 high-recall round.
+     * - In [SweepMode.DEEP], runs 5 structured prompts (with an optional 6th code-pivot round
+     *   appended dynamically when top OEM codes are discovered).
+     */
+    fun buildSweepPlan(
+        model: String,
+        partType: SparePartType,
+        mode: SweepMode
+    ): List<SweepRoundSpec> {
+        val clean = model.trim().replace(MULTI_SPACE, " ").uppercase(Locale.US)
+        if (DisplayComboParser.looksLikePartCode(clean)) {
+            return listOf(
+                SweepRoundSpec(
+                    index = 0,
+                    label = "Code Lookup",
+                    prompt = partType.buildCodeLookupPrompt(clean),
+                    defaultTierTag = "Direct",
+                    isCodePivot = true,
+                    pivotCode = clean
+                )
+            )
+        }
+        if (mode == SweepMode.QUICK) {
+            return listOf(
+                SweepRoundSpec(
+                    index = 0,
+                    label = "Quick Search",
+                    prompt = partType.buildQueryPrompt(clean),
+                    defaultTierTag = null
+                )
+            )
+        }
+        val prompts = SparePartType.buildSearchPrompts(clean, partType)
+        val meta = listOf(
+            "Direct OEM" to "Direct",
+            "Universal Charts" to "Universal",
+            "Cross-Brand Twins" to "Universal",
+            "Codes & Rebrands" to "Verify IC",
+            "Master Sweep" to null
+        )
+        return prompts.mapIndexed { idx, prompt ->
+            val (label, tier) = meta.getOrElse(idx) { "Sweep ${idx + 1}" to null }
+            SweepRoundSpec(
+                index = idx,
+                label = label,
+                prompt = prompt,
+                defaultTierTag = tier
+            )
+        }
+    }
+
+    /**
+     * Selects the strongest un-pivoted OEM/part code to append as an automatic 6th pivot prompt.
+     */
+    fun selectTopCodePivot(
+        codes: List<String>,
+        alreadyPivoted: Set<String>,
+        queryModel: String
+    ): String? {
+        val normQuery = normalizeModelKey(queryModel)
+        val candidates = codes
+            .map { it.trim().uppercase(Locale.US) }
+            .filter { code ->
+                code.length >= 4 &&
+                    code !in alreadyPivoted &&
+                    !code.equals(normQuery, ignoreCase = true)
+            }
+        return candidates.firstOrNull { DisplayComboParser.looksLikePartCode(it) }
+            ?: candidates.firstOrNull()
+    }
+
+    /**
+     * Smart cross-round merge reusing [DisplayComboParser]'s variant-safe matching:
+     * - Highest tier wins (`Direct` > `Universal` > `Verify IC`).
+     * - Richest model label wins (`V20 (V2029)` over bare `V20`).
+     * - Increments [CompatibleComboModel.hitCount] at most once per incoming round.
+     * - Sorts by tier priority desc, consensus hitCount desc, and name asc.
+     */
+    fun mergeCompatibleModelLists(
+        existing: List<CompatibleComboModel>,
+        incoming: List<CompatibleComboModel>,
+        incrementHitForSameRound: Boolean = true
+    ): List<CompatibleComboModel> {
+        val resultsByKey = linkedMapOf<String, CompatibleComboModel>()
+        val baseIndexMap = mutableMapOf<String, MutableList<String>>()
+        val bumpedKeysThisRound = mutableSetOf<String>()
+
+        fun putNew(key: String, baseKey: String, model: CompatibleComboModel) {
+            resultsByKey[key] = model
+            baseIndexMap.getOrPut(baseKey) { mutableListOf() }.add(key)
+        }
+
+        fun replaceKey(oldKey: String, newKey: String, baseKey: String, merged: CompatibleComboModel) {
+            if (oldKey == newKey) {
+                resultsByKey[oldKey] = merged
+            } else {
+                val rebuilt = linkedMapOf<String, CompatibleComboModel>()
+                resultsByKey.forEach { (k, v) ->
+                    if (k == oldKey) rebuilt[newKey] = merged else rebuilt[k] = v
+                }
+                resultsByKey.clear()
+                resultsByKey.putAll(rebuilt)
+                val list = baseIndexMap.getOrPut(baseKey) { mutableListOf() }
+                val idx = list.indexOf(oldKey)
+                if (idx >= 0) list[idx] = newKey else list.add(newKey)
+            }
+        }
+
+        for (item in existing) {
+            val candKey = DisplayComboParser.dedupComparisonKey(item.name)
+            val baseKey = DisplayComboParser.baseModelComparisonKey(item.name)
+            val ex = resultsByKey[candKey]
+            if (ex != null) {
+                resultsByKey[candKey] = DisplayComboParser.mergeCompatiblePair(ex, item, incrementHit = false)
+                continue
+            }
+            var mergedIntoExisting = false
+            for (existingKey in baseIndexMap[baseKey].orEmpty()) {
+                val existingEntry = resultsByKey[existingKey] ?: continue
+                if (!DisplayComboParser.canMergeVariants(existingEntry.name, item.name)) continue
+                val merged = DisplayComboParser.mergeCompatiblePair(existingEntry, item, incrementHit = false)
+                replaceKey(existingKey, DisplayComboParser.dedupComparisonKey(merged.name), baseKey, merged)
+                mergedIntoExisting = true
+                break
+            }
+            if (!mergedIntoExisting) {
+                putNew(candKey, baseKey, item)
+            }
+        }
+
+        for (item in incoming) {
+            val candKey = DisplayComboParser.dedupComparisonKey(item.name)
+            val baseKey = DisplayComboParser.baseModelComparisonKey(item.name)
+            val ex = resultsByKey[candKey]
+            if (ex != null) {
+                val shouldBump = incrementHitForSameRound && candKey !in bumpedKeysThisRound
+                val merged = DisplayComboParser.mergeCompatiblePair(ex, item, incrementHit = shouldBump)
+                resultsByKey[candKey] = merged
+                if (shouldBump) bumpedKeysThisRound.add(candKey)
+                continue
+            }
+            var mergedIntoExisting = false
+            for (existingKey in baseIndexMap[baseKey].orEmpty().toList()) {
+                val existingEntry = resultsByKey[existingKey] ?: continue
+                if (!DisplayComboParser.canMergeVariants(existingEntry.name, item.name)) continue
+                val shouldBump = incrementHitForSameRound && existingKey !in bumpedKeysThisRound
+                val merged = DisplayComboParser.mergeCompatiblePair(existingEntry, item, incrementHit = shouldBump)
+                val newKey = DisplayComboParser.dedupComparisonKey(merged.name)
+                replaceKey(existingKey, newKey, baseKey, merged)
+                if (shouldBump) {
+                    bumpedKeysThisRound.add(existingKey)
+                    bumpedKeysThisRound.add(newKey)
+                }
+                mergedIntoExisting = true
+                break
+            }
+            if (!mergedIntoExisting) {
+                if (resultsByKey.size < 250) {
+                    putNew(candKey, baseKey, item)
+                    bumpedKeysThisRound.add(candKey)
+                }
+            }
+        }
+
+        return resultsByKey.values.sortedWith(
+            compareByDescending<CompatibleComboModel> { DisplayComboParser.tierPriority(it.tierTag) }
+                .thenByDescending { it.hitCount }
+                .thenBy { it.name.lowercase(Locale.US) }
+        )
+    }
 
     /**
      * Keeps automated WebView navigation strictly on HTTPS Google hosts.
@@ -288,6 +501,16 @@ object DisplayComboEngine {
                     'indian repair technicians',
                     'output only',
                     'zero introductory',
+                    'exact oem and service-pack compatible',
+                    'group by direct drop-in matches as brand series',
+                    'universal aftermarket loose',
+                    'compatibility chart models list used in india wholesale',
+                    'list all matching models',
+                    'shared cross-brand compatible',
+                    'oem part code, chassis code, china/global rebrand names',
+                    'complete master list of all remaining',
+                    'not to miss — include every sub-variant',
+                    'grouped as 1. direct drop-in',
                     'ai mode reply for',
                     'ask anything',
                     'all mode'
@@ -307,6 +530,12 @@ object DisplayComboEngine {
                 ];
 
                 var skippedHeadingMarkers = [
+                    'important fitment rules',
+                    'important fitment',
+                    'fitment rules',
+                    'tier breakdown',
+                    'full reference',
+                    'reference database',
                     'why it might not match',
                     'might not match',
                     'let me know',
@@ -463,11 +692,15 @@ object DisplayComboEngine {
                 }
 
                 function isStrictSectionHeading(txt) {
-                    if (!txt || txt.length < 3 || txt.length > 65) return false;
+                    if (!txt || txt.length < 3 || txt.length > 76) return false;
                     if (txt.charAt(txt.length - 1) === '.') return false;
                     if (isEcho(txt) || referenceDbRegex.test(txt) || proseVerbRegex.test(txt)) return false;
+                    // Colon-prefix data bullets with models after ":" are NOT headings
+                    if (txt.indexOf(':') !== -1 && txt.charAt(txt.length - 1) !== ':') {
+                        return false;
+                    }
                     if (txt.charAt(txt.length - 1) === ':') return true;
-                    return /\b(sold in india|global models|imported models|international models|why it might not match)\b/i.test(txt);
+                    return /\b(sold in india|global models|imported models|international models|direct|drop[- ]in|service[- ]pack|catalog group|extended|verify ic|multi[- ]model|important fitment|tier breakdown|why it might not match)\b/i.test(txt);
                 }
 
                 function isDomainOrCountBadge(text) {
@@ -507,7 +740,7 @@ object DisplayComboEngine {
                             var ht = (node.textContent || '').replace(/[\u00A0\s]+/g, ' ').trim();
                             if (ht.length >= 3 && ht.length <= 100 && !isEcho(ht)) return ht;
                         }
-                        var directHead = node.querySelector && node.querySelector(':scope > h2, :scope > h3, :scope > h4, :scope > strong, :scope > b, :scope > p');
+                        var directHead = node.querySelector && node.querySelector(':scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > p > strong, :scope > strong, :scope > b, :scope > p');
                         if (directHead) {
                             var dht = (directHead.textContent || '').replace(/[\u00A0\s]+/g, ' ').trim();
                             if (dht.length >= 3 && dht.length <= 100 && !isEcho(dht)) return dht;
@@ -516,7 +749,7 @@ object DisplayComboEngine {
                         if (isStrictSectionHeading(txt)) {
                             if (tag === 'strong' || tag === 'b' || tag === 'p' || tag === 'div') {
                                 var endsColon = txt.charAt(txt.length - 1) === ':';
-                                var hasRegionWord = /\b(india|indian|global|imported|international|aftermarket|universal|oem|without[- ]frame|loose|why it might|follow[- ]up)\b/i.test(txt);
+                                var hasRegionWord = /\b(india|indian|global|imported|international|aftermarket|universal|oem|direct|drop[- ]in|service[- ]pack|catalog group|extended|verify ic|multi[- ]model|without[- ]frame|loose|important fitment|tier breakdown|why it might|follow[- ]up)\b/i.test(txt);
                                 var isBold = false;
                                 try {
                                     var cs = window.getComputedStyle(node);
@@ -540,10 +773,10 @@ object DisplayComboEngine {
                         while (prev && backCount < 5) {
                             var found = inspectHeadingCandidate(prev);
                             if (found) return found;
-                            // If a previous container holds headings inside it (e.g. wrapped <h3>), grab the last heading inside it
+                            // If a previous container holds headings inside it (e.g. wrapped <h3> or <p><strong>), grab the last heading inside it
                             if (prev.querySelectorAll) {
-                                var innerHeads = prev.querySelectorAll('h2, h3, h4, strong, p');
-                                if (innerHeads.length > 0 && innerHeads.length <= 4) {
+                                var innerHeads = prev.querySelectorAll('h1, h2, h3, h4, p > strong, strong, p');
+                                if (innerHeads.length > 0 && innerHeads.length <= 6) {
                                     var lastText = (innerHeads[innerHeads.length - 1].textContent || '').replace(/[\u00A0\s]+/g, ' ').trim();
                                     if (isStrictSectionHeading(lastText)) {
                                         return lastText;
@@ -669,7 +902,7 @@ object DisplayComboEngine {
                     var heading = findSectionHeadingForListItem(li);
                     if (isSkippedHeading(heading)) continue;
                     var text = cleanCandidateText(li);
-                    if (text.length < 3 || text.length > 420) continue;
+                    if (text.length < 3 || text.length > 600) continue;
                     if (referenceDbRegex.test(text)) {
                         harvestReferenceSources(text, li);
                         continue;
@@ -682,7 +915,7 @@ object DisplayComboEngine {
                         seenItemTexts[normTextKey] = true;
                         items.push({ text: text, sectionHeading: heading });
                     }
-                    if (items.length >= 160) break;
+                    if (items.length >= 240) break;
                 }
 
                 // Read cleaned non-echo answer text across ALL turn containers (for part codes, follow-ups & noDataMessage)
@@ -707,8 +940,8 @@ object DisplayComboEngine {
                     if (isStrictSectionHeading(ln)) {
                         activeTextHeading = ln;
                     }
-                    if (keptLines.length < 320) keptLines.push(ln);
-                    if (/^[•\-*▪▸]\s+/.test(ln) && !isSkippedHeading(activeTextHeading) && items.length < 160) {
+                    if (keptLines.length < 500) keptLines.push(ln);
+                    if (/^[•\-*▪▸]\s+/.test(ln) && !isSkippedHeading(activeTextHeading) && items.length < 240) {
                         var candidate = ln.replace(leadingBulletRegex, '').trim();
                         var md = candidate.match(trailingDomainRegex);
                         if (md && md[0]) {
@@ -717,7 +950,7 @@ object DisplayComboEngine {
                         }
                         candidate = candidate.replace(/\s+\+\d+\s*$/, '').trim();
                         var normCandKey = candidate.toLowerCase();
-                        if (candidate.length >= 3 && candidate.length <= 420 && !isEcho(candidate) && !shoppingCardRegex.test(candidate) && !referenceDbRegex.test(candidate)) {
+                        if (candidate.length >= 3 && candidate.length <= 600 && !isEcho(candidate) && !shoppingCardRegex.test(candidate) && !referenceDbRegex.test(candidate)) {
                             var ck = (activeTextHeading.toLowerCase() + '||' + normCandKey);
                             if (!seenItems[ck] && !seenItemTexts[normCandKey]) {
                                 seenItems[ck] = true;
@@ -757,7 +990,7 @@ object DisplayComboEngine {
                     }
                 }
 
-                var excerpt = keptLines.join('\n').slice(0, 12000);
+                var excerpt = keptLines.join('\n').slice(0, 16000);
                 var bodySignature = items.length + ':' + excerpt.length + ':' + excerpt.slice(0, 64) + '|' + excerpt.slice(-64);
                 return JSON.stringify({
                     items: items,
@@ -946,6 +1179,8 @@ object DisplayComboEngine {
                     if (!item.marketTag.isNullOrBlank()) put("marketTag", item.marketTag)
                     if (!item.fitTag.isNullOrBlank()) put("fitTag", item.fitTag)
                     if (!item.variantNote.isNullOrBlank()) put("variantNote", item.variantNote)
+                    if (!item.tierTag.isNullOrBlank()) put("tierTag", item.tierTag)
+                    if (item.hitCount > 1) put("hitCount", item.hitCount)
                 }
             )
         }
@@ -967,7 +1202,10 @@ object DisplayComboEngine {
             rawExcerpt = result.rawExcerpt,
             sourceUrl = result.sourceUrl,
             updatedAtMs = result.updatedAtMs,
-            partCodesJson = codesArr.toString()
+            partCodesJson = codesArr.toString(),
+            sweepMode = result.sweepMode.id,
+            promptsCompleted = result.promptsCompleted.coerceAtLeast(1),
+            promptsTotal = result.promptsTotal.coerceAtLeast(1)
         )
     }
 
@@ -990,7 +1228,10 @@ object DisplayComboEngine {
             rawExcerpt = result.rawExcerpt,
             sourceUrl = result.sourceUrl,
             updatedAtMs = result.updatedAtMs,
-            partCodesJson = codesArr.toString()
+            partCodesJson = codesArr.toString(),
+            sweepMode = result.sweepMode.id,
+            promptsCompleted = result.promptsCompleted.coerceAtLeast(1),
+            promptsTotal = result.promptsTotal.coerceAtLeast(1)
         )
     }
 
@@ -1007,6 +1248,8 @@ object DisplayComboEngine {
                 val marketTag = o.optString("marketTag").trim().takeIf { it.isNotEmpty() }
                 val fitTag = o.optString("fitTag").trim().takeIf { it.isNotEmpty() }
                 val variantNote = o.optString("variantNote").trim().takeIf { it.isNotEmpty() }
+                val tierTag = o.optString("tierTag").trim().takeIf { it.isNotEmpty() }
+                val hitCount = o.optInt("hitCount", 1).coerceAtLeast(1)
                 models.add(
                     CompatibleComboModel(
                         name = name,
@@ -1014,7 +1257,9 @@ object DisplayComboEngine {
                         note = o.optString("note"),
                         marketTag = marketTag,
                         fitTag = fitTag,
-                        variantNote = variantNote
+                        variantNote = variantNote,
+                        tierTag = tierTag,
+                        hitCount = hitCount
                     )
                 )
             }
@@ -1042,7 +1287,10 @@ object DisplayComboEngine {
             sourceUrl = entity.sourceUrl,
             updatedAtMs = entity.updatedAtMs,
             fromCache = fromCache,
-            sparePart = sparePart
+            sparePart = sparePart,
+            sweepMode = SweepMode.fromId(entity.sweepMode),
+            promptsCompleted = entity.promptsCompleted.coerceAtLeast(1),
+            promptsTotal = entity.promptsTotal.coerceAtLeast(1)
         )
     }
 }

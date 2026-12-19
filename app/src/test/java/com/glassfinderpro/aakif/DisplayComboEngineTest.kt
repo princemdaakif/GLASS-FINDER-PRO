@@ -457,4 +457,116 @@ class DisplayComboEngineTest {
         val regularCandidates = GsmArenaRepository.buildPhotoSearchCandidates("Vivo T2 Pro 5G (V2321)")
         assertEquals(listOf("Vivo T2 Pro 5G", "Vivo T2 Pro"), regularCandidates)
     }
+
+    @Test
+    fun extractComboResult_colonPrefixSeriesBullets_extractsAllVariantsPreservesCasingAndSkipsProse() {
+        val structured = listOf(
+            ExtractedBulletItem(
+                "Vivo Y20 Series (India & Global): Y20 (V2029), Y20A, Y20i, Y20G, Y20s, Y20s [G], Y20T, Y20 (2021), Y20 (China V2034A), iQOO U5e",
+                "1. Direct Drop-In Matches:"
+            ),
+            ExtractedBulletItem(
+                "Tier Breakdown: Direct matches share identical flex and IC driver.",
+                "Tier Breakdown:"
+            ),
+            ExtractedBulletItem(
+                "With-frame: cutouts vary across batches, always test before pasting.",
+                "Important Fitment Rules:"
+            ),
+            ExtractedBulletItem(
+                "Check IC driver: compare revision printed on flex ribbon.",
+                "Important Fitment Rules:"
+            ),
+            ExtractedBulletItem(
+                "OPPO A Series: A16, A16s, A16K, Realme C25s",
+                "2. Universal Aftermarket:"
+            )
+        )
+
+        val result = DisplayComboParser.extractComboResultForPart(
+            rawText = "Full reference database: Universal Display and ComboDekho.",
+            queryModel = "VIVO Y20",
+            sparePart = SparePartType.DISPLAY,
+            sourceUrl = "https://www.google.com/search?q=test&udm=50",
+            bulletItems = structured
+        )
+
+        val names = result.compatibleModels.map { it.name }
+        assertTrue("Expected Vivo Y20 (V2029), got $names", names.contains("Vivo Y20 (V2029)"))
+        assertTrue("Expected exact casing Vivo Y20A, got $names", names.contains("Vivo Y20A"))
+        assertTrue("Expected exact casing Vivo Y20i, got $names", names.contains("Vivo Y20i"))
+        assertTrue("Expected exact casing Vivo Y20G, got $names", names.contains("Vivo Y20G"))
+        assertTrue("Expected exact casing Vivo Y20s, got $names", names.contains("Vivo Y20s"))
+        assertTrue("Expected bracket tag Vivo Y20s [G], got $names", names.contains("Vivo Y20s [G]"))
+        assertTrue("Expected exact casing Vivo Y20T, got $names", names.contains("Vivo Y20T"))
+        assertTrue("Expected year tag Vivo Y20 (2021), got $names", names.contains("Vivo Y20 (2021)"))
+        assertTrue("Expected region+code tag Vivo Y20 (China V2034A), got $names", names.contains("Vivo Y20 (China V2034A)"))
+        assertTrue("Expected explicit brand iQOO U5e, got $names", names.contains("iQOO U5e"))
+        assertTrue("Expected OPPO A16s, got $names", names.contains("OPPO A16s"))
+        assertTrue("Expected OPPO A16K, got $names", names.contains("OPPO A16K"))
+        assertTrue("Expected Realme C25s, got $names", names.contains("Realme C25s"))
+
+        assertEquals("Direct", result.compatibleModels.first { it.name == "Vivo Y20 (V2029)" }.tierTag)
+        assertEquals("Universal", result.compatibleModels.first { it.name == "OPPO A16s" }.tierTag)
+        assertFalse("Tier Breakdown must not leak into Fitment Notes", result.notes.contains("Tier Breakdown", ignoreCase = true))
+        assertFalse("Important Fitment prose must not leak into Fitment Notes", result.notes.contains("With-frame", ignoreCase = true))
+    }
+
+    @Test
+    fun sweepPlan_codePivot_consensusMerge_andRoomRoundTrip_workEndToEnd() {
+        val deepPlan = DisplayComboEngine.buildSweepPlan("Vivo Y20", SparePartType.DISPLAY, SweepMode.DEEP)
+        assertEquals(5, deepPlan.size)
+        assertEquals("Direct", deepPlan[0].defaultTierTag)
+        assertEquals("Universal", deepPlan[1].defaultTierTag)
+        assertEquals("Verify IC", deepPlan[3].defaultTierTag)
+
+        val quickPlan = DisplayComboEngine.buildSweepPlan("Vivo Y20", SparePartType.BATTERY, SweepMode.QUICK)
+        assertEquals(1, quickPlan.size)
+
+        val codePlan = DisplayComboEngine.buildSweepPlan("BLP923", SparePartType.BATTERY, SweepMode.DEEP)
+        assertEquals(1, codePlan.size)
+        assertTrue(codePlan[0].isCodePivot)
+
+        val pivot = DisplayComboEngine.selectTopCodePivot(
+            codes = listOf("V2029", "BLP923", "BM5T"),
+            alreadyPivoted = setOf("BLP923"),
+            queryModel = "VIVO Y20"
+        )
+        assertEquals("BM5T", pivot)
+
+        val round1 = listOf(
+            CompatibleComboModel("Vivo Y20", tierTag = "Verify IC", hitCount = 1),
+            CompatibleComboModel("Vivo Y20s", tierTag = "Universal", hitCount = 1)
+        )
+        val round2 = listOf(
+            CompatibleComboModel("Vivo Y20 (V2029)", tierTag = "Direct", hitCount = 1),
+            CompatibleComboModel("Vivo Y20 (V2029)", tierTag = "Direct", hitCount = 1), // duplicate inside same round must NOT double-bump
+            CompatibleComboModel("Vivo Y20G", tierTag = "Universal", hitCount = 1)
+        )
+        val merged = DisplayComboEngine.mergeCompatibleModelLists(round1, round2, incrementHitForSameRound = true)
+        assertEquals("Vivo Y20 (V2029)", merged[0].name)
+        assertEquals("Direct", merged[0].tierTag)
+        assertEquals(2, merged[0].hitCount)
+
+        val result = DisplayComboResult(
+            modelKey = "VIVO Y20",
+            displayModel = "VIVO Y20",
+            partType = ComboPartType.DISPLAY_COMBO,
+            compatibleModels = merged,
+            partCodes = listOf("BLP923"),
+            sparePart = SparePartType.DISPLAY,
+            sweepMode = SweepMode.DEEP,
+            promptsCompleted = 5,
+            promptsTotal = 6
+        )
+        val restored = DisplayComboEngine.entityToResult(
+            DisplayComboEngine.resultToPartEntity(result),
+            fromCache = true
+        )
+        assertEquals(SweepMode.DEEP, restored.sweepMode)
+        assertEquals(5, restored.promptsCompleted)
+        assertEquals(6, restored.promptsTotal)
+        assertEquals("Direct", restored.compatibleModels[0].tierTag)
+        assertEquals(2, restored.compatibleModels[0].hitCount)
+    }
 }

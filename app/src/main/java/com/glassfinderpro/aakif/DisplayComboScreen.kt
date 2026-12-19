@@ -172,11 +172,12 @@ private enum class HistoryPartFilter(val id: String, val label: String) {
 @Immutable
 private enum class CompatibleModelFilter(val label: String) {
     ALL("All"),
+    DIRECT("Direct"),
+    UNIVERSAL("Universal"),
+    VERIFY_IC("Verify IC"),
     MATCHING_SPECS("Matching Specs"),
     INDIA("India"),
-    GLOBAL("Global"),
-    AFTERMARKET("Aftermarket / Universal"),
-    OEM("OEM")
+    GLOBAL("Global")
 }
 
 private fun normalizeDisplayTech(panel: String?): String? {
@@ -229,8 +230,8 @@ private fun partsTextStyle(
  *   and **`History ({count})`** (complete Room-backed saved lookup history with filters & clear all).
  * - Single persistent full-size hardened in-app `WebView` (`zIndex` / `alpha` toggle, never `0.dp`
  *   and never detached on `Live Page` toggle).
- * - Fast `600ms` polling (`25s` hard timeout) with instant auto-stop on feedback toolbar or 2
- *   consecutive matching polls (`1.2s`).
+ * - Fast `600ms` polling (`14s` per-prompt cap, `1.2s` pacing delay) with automatic 5–6 prompt
+ *   **Deep Sweep** (plus optional `Quick` 1-prompt mode) and automatic OEM code-pivot round.
  * - Real phone photos & specs fetched via the existing `GsmArenaRepository` + Room cache + Coil headers.
  */
 @Composable
@@ -297,7 +298,24 @@ fun DisplayComboScreen(
     }
     val fetchingSpecs = remember { mutableStateMapOf<String, Boolean>() }
 
-    // Real-time progress state
+    // Real-time deep sweep state
+    var sweepMode by remember { mutableStateOf(SweepMode.DEEP) }
+    var sweepActiveMode by remember { mutableStateOf(SweepMode.DEEP) }
+    var sweepQueue by remember { mutableStateOf<List<SweepRoundSpec>>(emptyList()) }
+    var sweepIndex by remember { mutableIntStateOf(0) }
+    var sweepStatuses by remember { mutableStateOf<List<SweepRoundStatus>>(emptyList()) }
+    var sweepCompletedRounds by remember { mutableIntStateOf(0) }
+    var sweepRoundTrigger by remember { mutableIntStateOf(0) }
+    var sweepRoundStartedAtMs by remember { mutableLongStateOf(0L) }
+    var isSweepPaused by remember { mutableStateOf(false) }
+    var sweepPivotedCodes by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var accumulatedModels by remember { mutableStateOf<List<CompatibleComboModel>>(emptyList()) }
+    var accumulatedCodes by remember { mutableStateOf<List<String>>(emptyList()) }
+    var accumulatedSources by remember { mutableStateOf<List<String>>(emptyList()) }
+    var accumulatedNotes by remember { mutableStateOf<List<String>>(emptyList()) }
+    var accumulatedPanelSummary by remember { mutableStateOf("") }
+    var accumulatedExcerpt by remember { mutableStateOf("") }
+
     var isSearching by remember { mutableStateOf(false) }
     var progressStep by remember { mutableIntStateOf(0) } // 1=AI Mode, 2=Reading, 3=Extracting, 4=Done
     var statusText by remember { mutableStateOf("Opening AI Mode...") }
@@ -382,10 +400,15 @@ fun DisplayComboScreen(
     fun stopActiveLookup(message: String? = null) {
         webSessionId++
         isSearching = false
+        isSweepPaused = false
         progressStep = 0
         needsUserAction = false
         userActionBanner = ""
         webProgress = 0
+        sweepQueue = emptyList()
+        sweepStatuses = emptyList()
+        sweepIndex = 0
+        sweepCompletedRounds = 0
         try {
             webViewRef?.stopLoading()
         } catch (_: Exception) {
@@ -409,80 +432,154 @@ fun DisplayComboScreen(
         }
     }
 
-    fun finalizeExtractedPayload(
+    fun mergeRoundIntoAccumulator(
         payload: AiModeExtractionPayload,
+        roundSpec: SweepRoundSpec?,
         targetModel: String,
         targetPart: SparePartType,
-        url: String,
-        allowPartialSave: Boolean = false,
-        allowEmptyFinished: Boolean = false
-    ): Boolean {
+        currentUrl: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): Pair<Int, Int> {
         val parsed = DisplayComboParser.extractComboResultForPart(
             rawText = payload.text,
             queryModel = targetModel,
             sparePart = targetPart,
-            sourceUrl = url,
+            sourceUrl = currentUrl,
             bullets = payload.bullets,
-            bulletItems = payload.bulletItems
+            bulletItems = payload.bulletItems,
+            timestampMs = nowMs,
+            defaultTierTag = roundSpec?.defaultTierTag
         )
-        val hasRealModels = parsed.compatibleModels.isNotEmpty()
-        val hasPartCodes = parsed.partCodes.isNotEmpty()
-        val isMeaningful = DisplayComboParser.isMeaningfulAnswer(payload.text, payload.bullets)
-
-        if (!hasRealModels && !hasPartCodes && !allowEmptyFinished && (!allowPartialSave || !isMeaningful)) {
-            return false
+        if (parsed.compatibleModels.isNotEmpty()) {
+            accumulatedModels = DisplayComboEngine.mergeCompatibleModelLists(
+                existing = accumulatedModels,
+                incoming = parsed.compatibleModels,
+                incrementHitForSameRound = true
+            )
         }
+        if (parsed.partCodes.isNotEmpty()) {
+            accumulatedCodes = (accumulatedCodes + parsed.partCodes).distinct().take(16)
+        }
+        if (payload.sources.isNotEmpty()) {
+            accumulatedSources = (accumulatedSources + payload.sources).distinct().take(30)
+        }
+        if (parsed.notes.isNotBlank()) {
+            val newNotes = parsed.notes.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
+            accumulatedNotes = (accumulatedNotes + newNotes).distinct().take(2)
+        }
+        if (accumulatedPanelSummary.isBlank() && parsed.panelSummary.isNotBlank()) {
+            accumulatedPanelSummary = parsed.panelSummary
+        }
+        if (parsed.rawExcerpt.isNotBlank()) {
+            val sectionHeader = roundSpec?.let { "[${it.label}]" }.orEmpty()
+            val combined = buildString {
+                if (accumulatedExcerpt.isNotBlank()) {
+                    append(accumulatedExcerpt)
+                    append("\n\n")
+                }
+                if (sectionHeader.isNotBlank()) appendLine(sectionHeader)
+                append(parsed.rawExcerpt)
+            }
+            accumulatedExcerpt = combined.take(8000)
+        }
+        return parsed.compatibleModels.size to parsed.partCodes.size
+    }
 
-        webSessionId++ // immediately stop any active poll loop & timer
-        progressStep = 4
-        activeResult = parsed
-        activeSources = payload.sources
+    fun commitSweepResults(
+        isPartialStop: Boolean,
+        customToast: String? = null
+    ) {
+        val model = activeLookupModel.ifBlank { DisplayComboEngine.normalizeModelKey(queryText) }
+        val targetPart = activeLookupPart
+        val completed = sweepCompletedRounds.coerceAtLeast(if (accumulatedModels.isNotEmpty() || accumulatedCodes.isNotEmpty()) 1 else 0)
+        val total = sweepQueue.size.coerceAtLeast(1)
+        val nowMs = System.currentTimeMillis()
+        val finalResult = DisplayComboResult(
+            modelKey = model,
+            displayModel = model,
+            partType = ComboPartType.fromSparePart(targetPart),
+            panelSummary = accumulatedPanelSummary,
+            compatibleModels = accumulatedModels,
+            partCodes = accumulatedCodes,
+            notes = accumulatedNotes.distinct().take(2).joinToString("\n"),
+            rawExcerpt = accumulatedExcerpt.take(8000),
+            sourceUrl = webViewRef?.url ?: activeLookupUrl.orEmpty(),
+            updatedAtMs = nowMs,
+            fromCache = false,
+            sparePart = targetPart,
+            sweepMode = sweepActiveMode,
+            promptsCompleted = completed.coerceAtLeast(1),
+            promptsTotal = total
+        )
+
+        webSessionId++ // immediately stop any active poll loop
+        try {
+            webViewRef?.stopLoading()
+        } catch (_: Exception) {
+        }
         isSearching = false
+        isSweepPaused = false
         needsUserAction = false
         userActionBanner = ""
         showLiveWebView = false
         activeTab = DisplayComboTab.SEARCH
+        progressStep = if (finalResult.compatibleModels.isNotEmpty() || finalResult.partCodes.isNotEmpty()) 4 else 0
         errorBanner = null
         showRawExcerpt = false
+        activeResult = finalResult
+        activeSources = accumulatedSources
         focusManager.clearFocus()
         keyboard?.hide()
 
+        val hasRealModels = finalResult.compatibleModels.isNotEmpty()
+        val hasPartCodes = finalResult.partCodes.isNotEmpty()
         if (hasRealModels || hasPartCodes) {
             scope.launch {
-                // Never poison a good cached model list with a 0-model code-only fallback
+                // Never overwrite a good cached model list with a 0-model result
                 if (hasRealModels) {
-                    repository.savePartResult(parsed)
+                    repository.savePartResult(finalResult)
                 } else {
-                    val existing = repository.getCachedForPart(targetModel, targetPart)
+                    val existing = repository.getCachedForPart(model, targetPart)
                     if (existing == null || existing.compatibleModels.isEmpty()) {
-                        repository.savePartResult(parsed)
+                        repository.savePartResult(finalResult)
                     }
                 }
             }
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            val msg = when {
-                hasRealModels && hasPartCodes ->
-                    "Found ${parsed.compatibleModels.size} models • ${parsed.partCodes.size} ${if (parsed.partCodes.size == 1) "code" else "codes"}"
-                hasRealModels ->
-                    "Found ${parsed.compatibleModels.size} matching ${targetPart.label.lowercase(Locale.US)} models"
-                else ->
-                    "Found OEM code ${parsed.partCodes.first()} — tap to search matches"
-            }
-            showSnackbar(msg)
-        } else {
-            showSnackbar("No verified cross-compatible ${targetPart.label.lowercase(Locale.US)} models found yet")
         }
-        return true
+
+        val toastMsg = customToast ?: when {
+            isPartialStop && hasRealModels ->
+                "Showing ${finalResult.compatibleModels.size} models ($completed/$total prompts)"
+            hasRealModels && hasPartCodes ->
+                "Found ${finalResult.compatibleModels.size} models • ${finalResult.partCodes.size} ${if (finalResult.partCodes.size == 1) "code" else "codes"}"
+            hasRealModels ->
+                "Found ${finalResult.compatibleModels.size} matching ${targetPart.label.lowercase(Locale.US)} models"
+            hasPartCodes ->
+                "Found OEM code ${finalResult.partCodes.first()} — tap to search matches"
+            else ->
+                "No verified cross-compatible ${targetPart.label.lowercase(Locale.US)} models found yet"
+        }
+        showSnackbar(toastMsg)
     }
 
-    fun triggerLiveLookup(rawModel: String, partType: SparePartType, isCodeLookup: Boolean = false) {
+    fun triggerLiveLookup(
+        rawModel: String,
+        partType: SparePartType,
+        isCodeLookup: Boolean = false,
+        modeOverride: SweepMode = sweepMode
+    ) {
         val normalized = DisplayComboEngine.normalizeModelKey(rawModel)
         if (normalized.length < 2) return
-        val url = if (isCodeLookup || DisplayComboParser.looksLikePartCode(normalized)) {
-            DisplayComboEngine.buildCodeAiModeUrl(normalized, partType)
-        } else {
-            DisplayComboEngine.buildPartAiModeUrl(normalized, partType)
-        }
+        val effectiveIsCode = isCodeLookup || DisplayComboParser.looksLikePartCode(normalized)
+        val effectiveMode = if (effectiveIsCode) SweepMode.QUICK else modeOverride
+        val plan = DisplayComboEngine.buildSweepPlan(normalized, partType, effectiveMode)
+        if (plan.isEmpty()) return
+
+        val firstRound = plan.first()
+        val firstUrl = DisplayComboEngine.buildSearchPromptUrl(firstRound.prompt)
+        val nowMs = System.currentTimeMillis()
+
         activeTab = DisplayComboTab.SEARCH
         activeResult = null
         activeSources = emptyList()
@@ -490,24 +587,63 @@ fun DisplayComboScreen(
         focusManager.clearFocus()
         keyboard?.hide()
 
+        accumulatedModels = emptyList()
+        accumulatedCodes = emptyList()
+        accumulatedSources = emptyList()
+        accumulatedNotes = emptyList()
+        accumulatedPanelSummary = ""
+        accumulatedExcerpt = ""
+        sweepPivotedCodes = if (effectiveIsCode) setOf(normalized) else emptySet()
+
+        sweepActiveMode = effectiveMode
+        sweepQueue = plan
+        sweepIndex = 0
+        sweepCompletedRounds = 0
+        sweepStatuses = plan.indices.map { idx ->
+            if (idx == 0) SweepRoundStatus.RUNNING else SweepRoundStatus.PENDING
+        }
+        isSweepPaused = false
+
         activeLookupModel = normalized
         activeLookupPart = partType
-        activeLookupUrl = url
+        activeLookupUrl = firstUrl
         errorBanner = null
         needsUserAction = false
         userActionBanner = ""
         isSearching = true
         progressStep = 1
-        statusText = if (isCodeLookup) {
+        statusText = if (plan.size > 1) {
+            "Prompt 1 of ${plan.size} • ${firstRound.label}"
+        } else if (effectiveIsCode) {
             "Searching matches for code $normalized..."
         } else {
             "Opening AI Mode for ${partType.label}..."
         }
-        lookupStartedAtMs = System.currentTimeMillis()
+        lookupStartedAtMs = nowMs
+        sweepRoundStartedAtMs = nowMs
         lookupElapsedSec = 0
         webProgress = 12
         webSessionId++
-        webViewRef?.loadUrl(url)
+        sweepRoundTrigger++
+        webViewRef?.loadUrl(firstUrl)
+    }
+
+    fun resumeSweepAfterPause() {
+        val round = sweepQueue.getOrNull(sweepIndex) ?: return
+        isSweepPaused = false
+        needsUserAction = false
+        userActionBanner = ""
+        showLiveWebView = false
+        sweepStatuses = sweepStatuses.mapIndexed { i, st ->
+            if (i == sweepIndex) SweepRoundStatus.RUNNING else st
+        }
+        statusText = if (sweepQueue.size > 1) {
+            "Prompt ${sweepIndex + 1} of ${sweepQueue.size} • ${round.label}"
+        } else {
+            "Resuming AI Mode..."
+        }
+        sweepRoundStartedAtMs = System.currentTimeMillis()
+        sweepRoundTrigger++
     }
 
     fun submitCodeLookup(code: String, partType: SparePartType) {
@@ -519,7 +655,7 @@ fun DisplayComboScreen(
         keyboard?.hide()
         errorBanner = null
         activeTab = DisplayComboTab.SEARCH
-        triggerLiveLookup(cleanCode, partType, isCodeLookup = true)
+        triggerLiveLookup(cleanCode, partType, isCodeLookup = true, modeOverride = SweepMode.QUICK)
     }
 
     fun submitSearch(rawModel: String, partOverride: SparePartType = selectedPart, forceLive: Boolean = false) {
@@ -551,7 +687,7 @@ fun DisplayComboScreen(
                     return@launch
                 }
             }
-            triggerLiveLookup(normalized, partOverride)
+            triggerLiveLookup(normalized, partOverride, modeOverride = sweepMode)
         }
     }
 
@@ -571,41 +707,38 @@ fun DisplayComboScreen(
         if (model.isBlank()) return
         val targetPart = activeLookupPart
         val liveUrl = wv.url ?: activeLookupUrl.orEmpty()
+        val currentRound = sweepQueue.getOrNull(sweepIndex)
         progressStep = 3
         statusText = "Extracting from page..."
         wv.evaluateJavascript(DisplayComboEngine.buildExtractionJs()) { evalResult ->
             val payload = DisplayComboEngine.parseJsPayloadDetailed(evalResult)
             val nowMs = System.currentTimeMillis()
-            val parsed = DisplayComboParser.extractComboResultForPart(
-                rawText = payload.text,
-                queryModel = model,
-                sparePart = targetPart,
-                sourceUrl = liveUrl,
-                bullets = payload.bullets,
-                bulletItems = payload.bulletItems,
-                timestampMs = nowMs
-            ).copy(fromCache = false, updatedAtMs = nowMs)
+            val (roundModels, _) = mergeRoundIntoAccumulator(
+                payload = payload,
+                roundSpec = currentRound,
+                targetModel = model,
+                targetPart = targetPart,
+                currentUrl = liveUrl,
+                nowMs = nowMs
+            )
 
-            if (parsed.compatibleModels.isNotEmpty()) {
-                webSessionId++ // stop active polling loop & timer
-                progressStep = 4
-                activeResult = parsed
-                activeSources = payload.sources
-                activeLookupUrl = liveUrl
-                isSearching = false
-                needsUserAction = false
-                userActionBanner = ""
-                showLiveWebView = false
-                activeTab = DisplayComboTab.SEARCH
-                errorBanner = null
-                showRawExcerpt = false
-                focusManager.clearFocus()
-                keyboard?.hide()
-                scope.launch {
-                    repository.savePartResult(parsed)
+            if (accumulatedModels.isNotEmpty() || accumulatedCodes.isNotEmpty()) {
+                if (roundModels > 0 || accumulatedCodes.isNotEmpty()) {
+                    sweepCompletedRounds = maxOf(sweepCompletedRounds, sweepIndex + 1)
+                    if (sweepIndex in sweepStatuses.indices) {
+                        sweepStatuses = sweepStatuses.mapIndexed { i, st ->
+                            if (i == sweepIndex) SweepRoundStatus.DONE_WITH_MODELS else st
+                        }
+                    }
                 }
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                showSnackbar("Extracted ${parsed.compatibleModels.size} matching models")
+                val isPartial = sweepQueue.size > 1 && sweepIndex < sweepQueue.lastIndex
+                activeLookupUrl = liveUrl
+                val msg = if (accumulatedModels.isNotEmpty()) {
+                    "Extracted ${accumulatedModels.size} matching models"
+                } else {
+                    "Extracted ${accumulatedCodes.size} OEM codes"
+                }
+                commitSweepResults(isPartialStop = isPartial, customToast = msg)
             } else {
                 // Keep Live Page open so the technician can wait/scroll without seeing stale cache
                 progressStep = 0
@@ -614,23 +747,34 @@ fun DisplayComboScreen(
         }
     }
 
-    // Fast 600ms polling loop (hard timeout 18s):
-    // Auto-stops immediately when feedback bar renders (even if 0 models matched), on noDataMessage,
-    // on extracted partCodes, or after 2 identical polls (1.2s) with models.
-    LaunchedEffect(webSessionId, isSearching, activeLookupUrl) {
-        if (!isSearching || activeLookupUrl.isNullOrBlank()) return@LaunchedEffect
+    // Smooth 1s elapsed timer across pacing delays and paused states
+    LaunchedEffect(isSearching, isSweepPaused, lookupStartedAtMs) {
+        if (!isSearching) return@LaunchedEffect
+        while (isSearching) {
+            if (!isSweepPaused && lookupStartedAtMs > 0L) {
+                lookupElapsedSec = ((System.currentTimeMillis() - lookupStartedAtMs).coerceAtLeast(0L) / 1000L).toInt()
+            }
+            delay(1_000L)
+        }
+    }
+
+    // Sequential multi-round Deep Sweep poll loop (600ms poll, 14s per-prompt cap, 1200ms pacing delay)
+    LaunchedEffect(webSessionId, isSearching, isSweepPaused, sweepRoundTrigger) {
+        if (!isSearching || isSweepPaused) return@LaunchedEffect
+        val round = sweepQueue.getOrNull(sweepIndex) ?: return@LaunchedEffect
         val mySession = webSessionId
+        val roundStart = sweepRoundStartedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
         var lastSignature = ""
         var lastBodySig = ""
         var lastPayload: AiModeExtractionPayload? = null
         var stableHits = 0
         var feedbackStableHits = 0
+        var pausedForBlock = false
 
         delay(DisplayComboEngine.POLL_INTERVAL_MS)
-        while (isSearching && mySession == webSessionId) {
-            val elapsedMs = (System.currentTimeMillis() - lookupStartedAtMs).coerceAtLeast(0L)
-            lookupElapsedSec = (elapsedMs / 1000L).toInt()
-            if (elapsedMs >= DisplayComboEngine.HARD_TIMEOUT_MS) break
+        while (isSearching && !isSweepPaused && mySession == webSessionId) {
+            val elapsedRoundMs = (System.currentTimeMillis() - roundStart).coerceAtLeast(0L)
+            if (elapsedRoundMs >= DisplayComboEngine.PER_PROMPT_TIMEOUT_MS) break
 
             val wv = webViewRef
             if (wv != null) {
@@ -645,26 +789,25 @@ fun DisplayComboScreen(
                     delay(40L)
                     waitMs += 40L
                 }
-                if (mySession != webSessionId || !isSearching) break
+                if (mySession != webSessionId || !isSearching || isSweepPaused) break
 
                 when {
-                    payload.blocked && payload.blockReason == "consent" -> {
-                        needsUserAction = true
-                        showLiveWebView = true
-                        userActionBanner = "Accept or continue below, then tap Extract Now."
-                        statusText = "Waiting for consent..."
-                        progressStep = 2
-                        stableHits = 0
-                        feedbackStableHits = 0
-                    }
                     payload.blocked -> {
+                        pausedForBlock = true
                         needsUserAction = true
+                        isSweepPaused = true
                         showLiveWebView = true
-                        userActionBanner = "Complete Google verification below, then tap Extract Now."
-                        statusText = "Waiting for verification..."
+                        userActionBanner = if (payload.blockReason == "consent") {
+                            "Accept consent below, then tap Continue Remaining."
+                        } else {
+                            "Complete verification below, then tap Continue Remaining."
+                        }
+                        statusText = if (payload.blockReason == "consent") "Paused for consent" else "Paused for verification"
                         progressStep = 2
-                        stableHits = 0
-                        feedbackStableHits = 0
+                        sweepStatuses = sweepStatuses.mapIndexed { i, st ->
+                            if (i == sweepIndex) SweepRoundStatus.PAUSED_BLOCKED else st
+                        }
+                        break
                     }
                     else -> {
                         needsUserAction = false
@@ -676,7 +819,8 @@ fun DisplayComboScreen(
                             sparePart = activeLookupPart,
                             sourceUrl = currentUrl,
                             bullets = payload.bullets,
-                            bulletItems = payload.bulletItems
+                            bulletItems = payload.bulletItems,
+                            defaultTierTag = round.defaultTierTag
                         )
                         val count = previewParsed.compatibleModels.size
                         val codeCount = previewParsed.partCodes.size
@@ -692,18 +836,17 @@ fun DisplayComboScreen(
                             lastPayload = payload
                         }
 
-                        // Gate 1: Wait until feedback toolbar appears AND text stays stable for 1 extra poll (600ms)
+                        // Gate 1: feedback toolbar visible AND content stable for 1 extra poll (600ms)
                         val feedbackComplete = payload.hasFeedbackBar && (
                             (feedbackStableHits >= 2) ||
                                 (payload.noDataMessage && feedbackStableHits >= 1)
                             )
 
-                        // Gate 2: Stability fallback (2 identical polls = 1.2s) when models are extracted
+                        // Gate 2: stability fallback (2 identical polls = 1.2s) when models are extracted
                         var modelsStableComplete = false
                         if (count >= 1) {
                             progressStep = 3
-                            webProgress = webProgress.coerceAtLeast(88)
-                            statusText = "Extracted $count models..."
+                            webProgress = webProgress.coerceAtLeast(86)
                             val sig = previewParsed.compatibleModels.joinToString("|") { it.name.lowercase(Locale.US) }
                             if (sig == lastSignature) {
                                 stableHits++
@@ -714,32 +857,18 @@ fun DisplayComboScreen(
                             modelsStableComplete = stableHits >= 2
                         } else if (codeCount >= 1) {
                             progressStep = 3
-                            webProgress = webProgress.coerceAtLeast(82)
-                            statusText = "Found code ${previewParsed.partCodes.first()}..."
+                            webProgress = webProgress.coerceAtLeast(80)
                             stableHits = 0
                         } else {
                             stableHits = 0
-                            progressStep = if (elapsedMs < 3_000L) 1 else 2
-                            statusText = when {
-                                payload.noDataMessage -> "Finishing reply..."
-                                elapsedMs < 3_000L -> "Opening AI Mode..."
-                                elapsedMs < 9_000L -> "AI Mode is generating list..."
-                                else -> "Reading response..."
-                            }
-                            if (elapsedMs > 2_500L) {
-                                webProgress = webProgress.coerceAtLeast(52)
+                            progressStep = if (elapsedRoundMs < 2_500L) 1 else 2
+                            if (elapsedRoundMs > 2_000L) {
+                                webProgress = webProgress.coerceAtLeast(50)
                             }
                         }
 
                         if (feedbackComplete || modelsStableComplete) {
-                            finalizeExtractedPayload(
-                                payload = payload,
-                                targetModel = activeLookupModel,
-                                targetPart = activeLookupPart,
-                                url = currentUrl,
-                                allowPartialSave = true,
-                                allowEmptyFinished = payload.hasFeedbackBar || payload.noDataMessage
-                            )
+                            lastPayload = payload
                             break
                         }
                     }
@@ -748,33 +877,77 @@ fun DisplayComboScreen(
             delay(DisplayComboEngine.POLL_INTERVAL_MS)
         }
 
-        if (isSearching && mySession == webSessionId) {
-            val fallback = lastPayload
-            val committed = if (fallback != null) {
-                finalizeExtractedPayload(
-                    payload = fallback,
-                    targetModel = activeLookupModel,
-                    targetPart = activeLookupPart,
-                    url = webViewRef?.url ?: activeLookupUrl.orEmpty(),
-                    allowPartialSave = true,
-                    allowEmptyFinished = true
+        if (pausedForBlock || mySession != webSessionId || !isSearching || isSweepPaused) {
+            return@LaunchedEffect
+        }
+
+        // Merge completed round into accumulated results
+        val currentUrl = webViewRef?.url ?: activeLookupUrl.orEmpty()
+        var foundInRound = false
+        val roundPayload = lastPayload
+        if (roundPayload != null) {
+            val (roundModels, roundCodes) = mergeRoundIntoAccumulator(
+                payload = roundPayload,
+                roundSpec = round,
+                targetModel = activeLookupModel,
+                targetPart = activeLookupPart,
+                currentUrl = currentUrl
+            )
+            foundInRound = roundModels > 0 || roundCodes > 0
+        }
+        sweepCompletedRounds++
+        sweepStatuses = sweepStatuses.mapIndexed { i, st ->
+            if (i == sweepIndex) {
+                if (foundInRound) SweepRoundStatus.DONE_WITH_MODELS else SweepRoundStatus.DONE_EMPTY
+            } else st
+        }
+
+        // Auto-append optional 6th Code-Pivot round after Round 5 in Deep mode
+        if (sweepActiveMode == SweepMode.DEEP &&
+            sweepIndex == sweepQueue.lastIndex &&
+            sweepQueue.size == 5 &&
+            accumulatedCodes.isNotEmpty()
+        ) {
+            val pivotCode = DisplayComboEngine.selectTopCodePivot(
+                codes = accumulatedCodes,
+                alreadyPivoted = sweepPivotedCodes,
+                queryModel = activeLookupModel
+            )
+            if (pivotCode != null) {
+                val pivotSpec = SweepRoundSpec(
+                    index = sweepQueue.size,
+                    label = "Code Pivot: $pivotCode",
+                    prompt = activeLookupPart.buildCodePivotPrompt(pivotCode),
+                    defaultTierTag = "Direct",
+                    isCodePivot = true,
+                    pivotCode = pivotCode
                 )
-            } else false
-            if (!committed) {
-                isSearching = false
-                progressStep = 0
-                if (!needsUserAction) {
-                    activeResult = DisplayComboResult(
-                        modelKey = activeLookupModel,
-                        displayModel = activeLookupModel,
-                        partType = ComboPartType.fromSparePart(activeLookupPart),
-                        sourceUrl = webViewRef?.url ?: activeLookupUrl.orEmpty(),
-                        fromCache = false,
-                        sparePart = activeLookupPart
-                    )
-                    errorBanner = null
-                }
+                sweepQueue = sweepQueue + pivotSpec
+                sweepStatuses = sweepStatuses + SweepRoundStatus.PENDING
+                sweepPivotedCodes = sweepPivotedCodes + pivotCode
             }
+        }
+
+        val nextIdx = sweepIndex + 1
+        if (nextIdx < sweepQueue.size) {
+            val nextRound = sweepQueue[nextIdx]
+            sweepIndex = nextIdx
+            sweepStatuses = sweepStatuses.mapIndexed { i, st ->
+                if (i == nextIdx) SweepRoundStatus.RUNNING else st
+            }
+            progressStep = 1
+            webProgress = 14
+            statusText = "Prompt ${nextIdx + 1} of ${sweepQueue.size} • ${nextRound.label}"
+            // Pacing delay between rounds to keep Google AI Mode responsive and reduce CAPTCHAs
+            delay(DisplayComboEngine.SWEEP_PACING_DELAY_MS)
+            if (mySession != webSessionId || !isSearching || isSweepPaused) return@LaunchedEffect
+            val nextUrl = DisplayComboEngine.buildSearchPromptUrl(nextRound.prompt)
+            activeLookupUrl = nextUrl
+            sweepRoundStartedAtMs = System.currentTimeMillis()
+            webViewRef?.loadUrl(nextUrl)
+            sweepRoundTrigger++
+        } else {
+            commitSweepResults(isPartialStop = false)
         }
     }
 
@@ -871,7 +1044,7 @@ fun DisplayComboScreen(
             }
         }
 
-        // Clean 2-Tab Segmented Switcher: Search | History ({savedCount}) + compact Eye toggle when embedded
+        // Clean 2-Tab Segmented Switcher: Search | History ({savedCount}) + Deep/Quick Sweep Pill + Eye toggle
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -892,6 +1065,45 @@ fun DisplayComboScreen(
                 },
                 modifier = Modifier.weight(1f)
             )
+            val isDeep = sweepMode == SweepMode.DEEP
+            Surface(
+                onClick = {
+                    if (!isSearching) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        sweepMode = if (isDeep) SweepMode.QUICK else SweepMode.DEEP
+                        showSnackbar(
+                            if (sweepMode == SweepMode.DEEP) "Deep sweep enabled (5–6 prompts)"
+                            else "Quick search enabled (1 prompt)"
+                        )
+                    }
+                },
+                shape = CircleShape,
+                color = if (isDeep) colors.accent.copy(alpha = 0.16f) else colors.secondaryCard,
+                border = BorderStroke(
+                    width = if (isDeep) 1.dp else 0.5.dp,
+                    color = if (isDeep) colors.accent.copy(alpha = 0.55f) else colors.border
+                ),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .alpha(if (isSearching) 0.55f else 1f)
+                    .testTag("display_combo_sweep_mode_pill")
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = sweepMode.shortLabel,
+                        style = partsTextStyle(
+                            11.5f,
+                            FontWeight.Bold,
+                            if (isDeep) colors.accent else colors.textSecondary,
+                            tabular = true
+                        ),
+                        maxLines = 1
+                    )
+                }
+            }
             if (embeddedInShell) {
                 IconButton(
                     onClick = { showLiveWebView = !showLiveWebView },
@@ -934,44 +1146,86 @@ fun DisplayComboScreen(
                         border = BorderStroke(0.5.dp, colors.border),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Default.Language, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                Text(
-                                    text = if (needsUserAction && userActionBanner.isNotBlank()) userActionBanner
-                                    else "Google AI Mode • ${activeLookupPart.label}",
-                                    style = partsTextStyle(12f, FontWeight.SemiBold, colors.textPrimary),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (!needsUserAction) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Default.Language, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                     Text(
-                                        text = "Ask follow-ups below, then tap Extract Now to pull all models.",
-                                        style = partsTextStyle(10.5f, color = colors.textSecondary),
-                                        maxLines = 1,
+                                        text = if (needsUserAction && userActionBanner.isNotBlank()) userActionBanner
+                                        else "Google AI Mode • ${activeLookupPart.label}",
+                                        style = partsTextStyle(12f, FontWeight.SemiBold, colors.textPrimary),
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    if (!needsUserAction) {
+                                        Text(
+                                            text = "Ask follow-ups below, then tap Extract Now to pull all models.",
+                                            style = partsTextStyle(10.5f, color = colors.textSecondary),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                if (!isSweepPaused) {
+                                    Surface(
+                                        onClick = ::extractManuallyNow,
+                                        shape = CircleShape,
+                                        color = colors.accent,
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("display_combo_extract_now")
+                                    ) {
+                                        Text(
+                                            text = "Extract Now",
+                                            style = partsTextStyle(11.5f, FontWeight.Bold, colors.onAccent),
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                        )
+                                    }
                                 }
                             }
-                            Surface(
-                                onClick = ::extractManuallyNow,
-                                shape = CircleShape,
-                                color = colors.accent,
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("display_combo_extract_now")
-                            ) {
-                                Text(
-                                    text = "Extract Now",
-                                    style = partsTextStyle(11.5f, FontWeight.Bold, colors.onAccent),
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                                )
+                            if (isSweepPaused) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Button(
+                                        onClick = ::resumeSweepAfterPause,
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = colors.accent,
+                                            contentColor = colors.onAccent
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .defaultMinSize(minHeight = 48.dp)
+                                            .testTag("sweep_continue_remaining_btn")
+                                    ) {
+                                        Text("Continue Remaining", style = partsTextStyle(11.5f, FontWeight.Bold, colors.onAccent), maxLines = 1)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { commitSweepResults(isPartialStop = true) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .defaultMinSize(minHeight = 48.dp)
+                                            .testTag("sweep_finish_show_btn")
+                                    ) {
+                                        Text(
+                                            "Finish & Show (${accumulatedModels.size})",
+                                            style = partsTextStyle(11.5f, FontWeight.SemiBold, tabular = true),
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1213,13 +1467,18 @@ fun DisplayComboScreen(
                                     }
                                 }
 
-                                // Real-time Progress Stepper Card (ONLY card shown while AI Mode is running)
+                                // Real-time Deep Sweep Progress Card
                                 item(key = "progress_stepper") {
                                     androidx.compose.animation.AnimatedVisibility(
                                         visible = isSearching,
                                         enter = fadeIn(tween(180)),
                                         exit = fadeOut(tween(140))
                                     ) {
+                                        val totalRounds = sweepQueue.size.coerceAtLeast(1)
+                                        val currentPromptNum = (sweepIndex + 1).coerceIn(1, totalRounds)
+                                        val roundFraction = (webProgress.coerceIn(10, 95) / 100f)
+                                        val overallProgress = ((sweepCompletedRounds.toFloat() + if (sweepCompletedRounds < totalRounds) roundFraction else 0f) / totalRounds.toFloat())
+                                            .coerceIn(0.06f, 1f)
                                         Surface(
                                             shape = RoundedCornerShape(18.dp),
                                             color = colors.card,
@@ -1237,37 +1496,81 @@ fun DisplayComboScreen(
                                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                                 ) {
                                                     CircularProgressIndicator(strokeWidth = 2.2.dp, color = colors.accent, modifier = Modifier.size(20.dp))
-                                                    Column(modifier = Modifier.weight(1f)) {
+                                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                         Text(
                                                             text = statusText,
-                                                            style = partsTextStyle(13.5f, FontWeight.SemiBold, colors.textPrimary),
+                                                            style = partsTextStyle(13.5f, FontWeight.Bold, colors.textPrimary, tabular = true),
                                                             maxLines = 1,
                                                             overflow = TextOverflow.Ellipsis
                                                         )
                                                         Text(
-                                                            text = "${activeLookupPart.groupTitle} • ${lookupElapsedSec}s",
+                                                            text = "${activeLookupPart.groupTitle} • ${if (totalRounds > 1) "Prompt $currentPromptNum/$totalRounds • " else ""}${lookupElapsedSec}s",
                                                             style = partsTextStyle(11.5f, color = colors.textSecondary, tabular = true)
                                                         )
                                                     }
-                                                    TextButton(
-                                                        onClick = { stopActiveLookup("Lookup cancelled") },
-                                                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = if (accumulatedModels.isNotEmpty()) {
+                                                            Color(0xFF22C55E).copy(alpha = 0.14f)
+                                                        } else {
+                                                            colors.secondaryCard
+                                                        }
                                                     ) {
-                                                        Text("Cancel", style = partsTextStyle(12f, FontWeight.SemiBold, colors.error))
+                                                        Text(
+                                                            text = "${accumulatedModels.size} found",
+                                                            style = partsTextStyle(
+                                                                11f,
+                                                                FontWeight.Bold,
+                                                                if (accumulatedModels.isNotEmpty()) Color(0xFF22C55E) else colors.textSecondary,
+                                                                tabular = true
+                                                            ),
+                                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                                        )
                                                     }
                                                 }
 
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                                ) {
-                                                    ProgressStepChip("1. AI Mode", progressStep >= 1, progressStep > 1, Modifier.weight(1f))
-                                                    ProgressStepChip("2. Reading", progressStep >= 2, progressStep > 2, Modifier.weight(1f))
-                                                    ProgressStepChip("3. Parsing", progressStep >= 3, progressStep > 3, Modifier.weight(1f))
+                                                // 5/6-dot segment bar for Deep Sweep rounds
+                                                if (sweepStatuses.size > 1) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        sweepStatuses.forEachIndexed { idx, st ->
+                                                            val segColor = when (st) {
+                                                                SweepRoundStatus.DONE_WITH_MODELS -> Color(0xFF22C55E)
+                                                                SweepRoundStatus.DONE_EMPTY, SweepRoundStatus.PAUSED_BLOCKED -> Color(0xFFF59E0B)
+                                                                SweepRoundStatus.RUNNING -> colors.accent
+                                                                SweepRoundStatus.PENDING -> colors.secondaryCard
+                                                            }
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .weight(1f)
+                                                                    .height(6.dp)
+                                                                    .clip(CircleShape)
+                                                                    .background(segColor)
+                                                                    .testTag("sweep_segment_$idx")
+                                                            )
+                                                        }
+                                                    }
+                                                } else {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        ProgressStepChip("1. AI Mode", progressStep >= 1, progressStep > 1, Modifier.weight(1f))
+                                                        ProgressStepChip("2. Reading", progressStep >= 2, progressStep > 2, Modifier.weight(1f))
+                                                        ProgressStepChip("3. Parsing", progressStep >= 3, progressStep > 3, Modifier.weight(1f))
+                                                    }
                                                 }
 
+                                                Text(
+                                                    text = "${accumulatedModels.size} models found so far",
+                                                    style = partsTextStyle(11.5f, FontWeight.SemiBold, colors.textSecondary, tabular = true)
+                                                )
+
                                                 LinearProgressIndicator(
-                                                    progress = { (webProgress.coerceIn(10, 95) / 100f) },
+                                                    progress = { overallProgress },
                                                     color = colors.accent,
                                                     trackColor = colors.secondaryCard,
                                                     modifier = Modifier
@@ -1278,29 +1581,45 @@ fun DisplayComboScreen(
 
                                                 Row(
                                                     modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
                                                 ) {
+                                                    Button(
+                                                        onClick = { commitSweepResults(isPartialStop = true) },
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        colors = ButtonDefaults.buttonColors(
+                                                            containerColor = colors.accent,
+                                                            contentColor = colors.onAccent
+                                                        ),
+                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                                        modifier = Modifier
+                                                            .weight(1.35f)
+                                                            .defaultMinSize(minHeight = 48.dp)
+                                                            .testTag("sweep_stop_and_show_btn")
+                                                    ) {
+                                                        Text(
+                                                            "Stop & Show (${accumulatedModels.size})",
+                                                            style = partsTextStyle(11.5f, FontWeight.Bold, colors.onAccent, tabular = true),
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
                                                     OutlinedButton(
                                                         onClick = { showLiveWebView = true },
                                                         shape = RoundedCornerShape(10.dp),
+                                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                                                         modifier = Modifier
                                                             .weight(1f)
                                                             .defaultMinSize(minHeight = 48.dp)
                                                     ) {
-                                                        Icon(Icons.Default.Language, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                        Spacer(Modifier.width(6.dp))
-                                                        Text("Live Page", style = partsTextStyle(12f, FontWeight.Medium))
+                                                        Text("Live Page", style = partsTextStyle(11.5f, FontWeight.SemiBold), maxLines = 1)
                                                     }
-                                                    OutlinedButton(
-                                                        onClick = ::extractManuallyNow,
-                                                        shape = RoundedCornerShape(10.dp),
-                                                        modifier = Modifier
-                                                            .weight(1f)
-                                                            .defaultMinSize(minHeight = 48.dp)
+                                                    TextButton(
+                                                        onClick = { stopActiveLookup("Lookup cancelled") },
+                                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                                                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                                                     ) {
-                                                        Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                        Spacer(Modifier.width(6.dp))
-                                                        Text("Extract Now", style = partsTextStyle(12f, FontWeight.Medium))
+                                                        Text("Cancel", style = partsTextStyle(11.5f, FontWeight.SemiBold, colors.error), maxLines = 1)
                                                     }
                                                 }
                                             }
@@ -1828,8 +2147,11 @@ private fun DisplayComboHistoryTab(
                                     parsed.partCodes.isNotEmpty() -> "${parsed.partCodes.size} ${if (parsed.partCodes.size == 1) "code" else "codes"}"
                                     else -> "0 models"
                                 }
+                                val sweepSuffix = if (parsed.sweepMode == SweepMode.DEEP && parsed.promptsCompleted >= 2) {
+                                    " • ${parsed.promptsCompleted}/${parsed.promptsTotal}"
+                                } else ""
                                 Text(
-                                    text = "$countText • $timeLabel",
+                                    text = "$countText$sweepSuffix • $timeLabel",
                                     style = partsTextStyle(11.5f, color = colors.textSecondary, tabular = true),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -1900,10 +2222,15 @@ private fun MasterCompatibilityCard(
 ) {
     val colors = NeoTheme.colors
     val hasLiveModels = !result.fromCache && result.compatibleModels.isNotEmpty()
+    val sweepSummary = if (result.sweepMode == SweepMode.DEEP && result.promptsTotal > 1) {
+        "Deep • ${result.promptsCompleted}/${result.promptsTotal} prompts"
+    } else {
+        "Quick • 1/1"
+    }
     val statusLabel = when {
-        result.fromCache -> "Cached • ${DisplayComboEngine.formatHistoryTimestamp(result.updatedAtMs)}"
-        hasLiveModels -> "Live • AI Mode"
-        result.partCodes.isNotEmpty() -> "Code Found"
+        result.fromCache -> "$sweepSummary • Cached • ${DisplayComboEngine.formatHistoryTimestamp(result.updatedAtMs)}"
+        hasLiveModels -> "$sweepSummary • Live"
+        result.partCodes.isNotEmpty() -> "$sweepSummary • Code Found"
         else -> "No Verified Matches"
     }
     val statusTint = when {
@@ -2089,23 +2416,21 @@ private fun MasterCompatibilityCard(
                             result.compatibleModels.size
                         }
                         val mismatchCount = result.compatibleModels.size - matchingSpecsCount
+                        val directCount = result.compatibleModels.count { it.tierTag.equals("Direct", ignoreCase = true) }
+                        val universalCount = result.compatibleModels.count { it.tierTag.equals("Universal", ignoreCase = true) }
+                        val verifyIcCount = result.compatibleModels.count { it.tierTag.equals("Verify IC", ignoreCase = true) }
                         val india = result.compatibleModels.count { it.marketTag.equals("India", ignoreCase = true) }
                         val global = result.compatibleModels.count { it.marketTag.equals("Global", ignoreCase = true) }
-                        val aftermarket = result.compatibleModels.count {
-                            it.fitTag?.contains("Aftermarket", ignoreCase = true) == true ||
-                                it.fitTag?.contains("Universal", ignoreCase = true) == true ||
-                                it.fitTag?.contains("Without-Frame", ignoreCase = true) == true
-                        }
-                        val oem = result.compatibleModels.count { it.fitTag.equals("OEM", ignoreCase = true) }
                         buildList {
                             add(Triple(CompatibleModelFilter.ALL, "All (${result.compatibleModels.size})", true))
+                            if (directCount > 0) add(Triple(CompatibleModelFilter.DIRECT, "Direct ($directCount)", true))
+                            if (universalCount > 0) add(Triple(CompatibleModelFilter.UNIVERSAL, "Universal ($universalCount)", true))
+                            if (verifyIcCount > 0) add(Triple(CompatibleModelFilter.VERIFY_IC, "Verify IC ($verifyIcCount)", true))
                             if (result.sparePart == SparePartType.DISPLAY && mismatchCount > 0) {
                                 add(Triple(CompatibleModelFilter.MATCHING_SPECS, "Matching Specs ($matchingSpecsCount)", true))
                             }
                             if (india > 0) add(Triple(CompatibleModelFilter.INDIA, "India ($india)", true))
                             if (global > 0) add(Triple(CompatibleModelFilter.GLOBAL, "Global ($global)", true))
-                            if (aftermarket > 0) add(Triple(CompatibleModelFilter.AFTERMARKET, "Aftermarket / Universal", true))
-                            if (oem > 0) add(Triple(CompatibleModelFilter.OEM, "OEM", true))
                         }
                     }
                 }
@@ -2119,6 +2444,15 @@ private fun MasterCompatibilityCard(
                     derivedStateOf {
                         when (activeFilter) {
                             CompatibleModelFilter.ALL -> result.compatibleModels
+                            CompatibleModelFilter.DIRECT -> result.compatibleModels.filter {
+                                it.tierTag.equals("Direct", ignoreCase = true)
+                            }
+                            CompatibleModelFilter.UNIVERSAL -> result.compatibleModels.filter {
+                                it.tierTag.equals("Universal", ignoreCase = true)
+                            }
+                            CompatibleModelFilter.VERIFY_IC -> result.compatibleModels.filter {
+                                it.tierTag.equals("Verify IC", ignoreCase = true)
+                            }
                             CompatibleModelFilter.MATCHING_SPECS -> result.compatibleModels.filter { item ->
                                 val spec = deviceSpecs[DisplayComboEngine.normalizeModelKey(item.name)]
                                 val itemTech = normalizeDisplayTech(spec?.displayPanel)
@@ -2130,14 +2464,6 @@ private fun MasterCompatibilityCard(
                             }
                             CompatibleModelFilter.GLOBAL -> result.compatibleModels.filter {
                                 it.marketTag.equals("Global", ignoreCase = true)
-                            }
-                            CompatibleModelFilter.AFTERMARKET -> result.compatibleModels.filter {
-                                it.fitTag?.contains("Aftermarket", ignoreCase = true) == true ||
-                                    it.fitTag?.contains("Universal", ignoreCase = true) == true ||
-                                    it.fitTag?.contains("Without-Frame", ignoreCase = true) == true
-                            }
-                            CompatibleModelFilter.OEM -> result.compatibleModels.filter {
-                                it.fitTag.equals("OEM", ignoreCase = true)
                             }
                         }
                     }
@@ -2350,22 +2676,43 @@ private fun MasterCompatibilityCard(
                                                 }
                                             }
                                         }
-                                        val confColor = if (isConfirmedSameCode) Color(0xFF22C55E) else colors.textSecondary
+                                        val tierLabel = item.tierTag?.trim()?.takeIf { it.isNotEmpty() }
+                                        val badgeLabel = tierLabel ?: if (isConfirmedSameCode) "Same Code" else "Verify Flex"
+                                        val badgeColor = when (tierLabel?.lowercase(Locale.US)) {
+                                            "direct" -> Color(0xFF22C55E)
+                                            "universal" -> Color(0xFF3B82F6)
+                                            "verify ic" -> Color(0xFFF59E0B)
+                                            else -> if (isConfirmedSameCode) Color(0xFF22C55E) else colors.textSecondary
+                                        }
+                                        val showConsensus = item.hitCount >= 2 && result.promptsCompleted >= 2
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(3.dp)
                                         ) {
                                             Surface(
                                                 shape = CircleShape,
-                                                color = confColor.copy(alpha = if (isConfirmedSameCode) 0.14f else 0.10f)
+                                                color = badgeColor.copy(alpha = if (tierLabel != null || isConfirmedSameCode) 0.14f else 0.10f)
                                             ) {
                                                 Text(
-                                                    text = if (isConfirmedSameCode) "Same Code" else "Verify Flex",
-                                                    style = partsTextStyle(9.5f, FontWeight.Bold, confColor),
+                                                    text = badgeLabel,
+                                                    style = partsTextStyle(9f, FontWeight.Bold, badgeColor),
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp)
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.5.dp)
                                                 )
+                                            }
+                                            if (showConsensus) {
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = colors.accent.copy(alpha = 0.14f)
+                                                ) {
+                                                    Text(
+                                                        text = "${item.hitCount}/${result.promptsCompleted}",
+                                                        style = partsTextStyle(9f, FontWeight.Bold, colors.accent, tabular = true),
+                                                        maxLines = 1,
+                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.5.dp)
+                                                    )
+                                                }
                                             }
                                             if (!item.variantNote.isNullOrBlank()) {
                                                 Surface(

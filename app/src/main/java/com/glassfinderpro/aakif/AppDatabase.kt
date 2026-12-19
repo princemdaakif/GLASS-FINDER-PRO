@@ -18,7 +18,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CatalogSyncMetaEntity::class,
         DisplayComboEntity::class
     ],
-    version = 12,
+    version = 13,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -295,6 +295,14 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                addColumnIfMissing(db, "display_combo_cache", "sweepMode", "TEXT NOT NULL DEFAULT 'QUICK'")
+                addColumnIfMissing(db, "display_combo_cache", "promptsCompleted", "INTEGER NOT NULL DEFAULT 1")
+                addColumnIfMissing(db, "display_combo_cache", "promptsTotal", "INTEGER NOT NULL DEFAULT 1")
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -313,7 +321,8 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_8_9,
                         MIGRATION_9_10,
                         MIGRATION_10_11,
-                        MIGRATION_11_12
+                        MIGRATION_11_12,
+                        MIGRATION_12_13
                     )
                     // Note: in Room 2.7.0, fallbackToDestructiveMigration(dropAllTables = true)
                     // covers BOTH upgrades and downgrades; calling fallbackToDestructiveMigrationOnDowngrade
