@@ -332,7 +332,8 @@ fun DisplayComboScreen(
         targetModel: String,
         targetPart: SparePartType,
         url: String,
-        allowPartialSave: Boolean = false
+        allowPartialSave: Boolean = false,
+        allowEmptyFinished: Boolean = false
     ): Boolean {
         val parsed = DisplayComboParser.extractComboResultForPart(
             rawText = payload.text,
@@ -342,9 +343,10 @@ fun DisplayComboScreen(
             bullets = payload.bullets
         )
         val hasRealModels = parsed.compatibleModels.isNotEmpty()
+        val hasPartCodes = parsed.partCodes.isNotEmpty()
         val isMeaningful = DisplayComboParser.isMeaningfulAnswer(payload.text, payload.bullets)
 
-        if (!hasRealModels && (!allowPartialSave || !isMeaningful)) {
+        if (!hasRealModels && !hasPartCodes && !allowEmptyFinished && (!allowPartialSave || !isMeaningful)) {
             return false
         }
 
@@ -358,26 +360,38 @@ fun DisplayComboScreen(
         showLiveWebView = false
         activeTab = DisplayComboTab.SEARCH
         errorBanner = null
-        showRawExcerpt = !hasRealModels && parsed.rawExcerpt.isNotBlank()
+        showRawExcerpt = false
         focusManager.clearFocus()
         keyboard?.hide()
 
-        if (hasRealModels) {
+        if (hasRealModels || hasPartCodes) {
             scope.launch {
                 repository.savePartResult(parsed)
             }
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            showSnackbar("Found ${parsed.compatibleModels.size} matching ${targetPart.label.lowercase(Locale.US)} models")
+            val msg = when {
+                hasRealModels && hasPartCodes ->
+                    "Found ${parsed.compatibleModels.size} models • ${parsed.partCodes.size} ${if (parsed.partCodes.size == 1) "code" else "codes"}"
+                hasRealModels ->
+                    "Found ${parsed.compatibleModels.size} matching ${targetPart.label.lowercase(Locale.US)} models"
+                else ->
+                    "Found OEM code ${parsed.partCodes.first()} — tap to search matches"
+            }
+            showSnackbar(msg)
         } else {
-            showSnackbar("No distinct models parsed — inspect excerpt or Live Page.")
+            showSnackbar("No verified cross-compatible ${targetPart.label.lowercase(Locale.US)} models found yet")
         }
         return true
     }
 
-    fun triggerLiveLookup(rawModel: String, partType: SparePartType) {
+    fun triggerLiveLookup(rawModel: String, partType: SparePartType, isCodeLookup: Boolean = false) {
         val normalized = DisplayComboEngine.normalizeModelKey(rawModel)
         if (normalized.length < 2) return
-        val url = DisplayComboEngine.buildPartAiModeUrl(normalized, partType)
+        val url = if (isCodeLookup || DisplayComboParser.looksLikePartCode(normalized)) {
+            DisplayComboEngine.buildCodeAiModeUrl(normalized, partType)
+        } else {
+            DisplayComboEngine.buildPartAiModeUrl(normalized, partType)
+        }
         activeTab = DisplayComboTab.SEARCH
         activeResult = null
         activeSources = emptyList()
@@ -393,12 +407,28 @@ fun DisplayComboScreen(
         userActionBanner = ""
         isSearching = true
         progressStep = 1
-        statusText = "Opening AI Mode for ${partType.label}..."
+        statusText = if (isCodeLookup) {
+            "Searching matches for code $normalized..."
+        } else {
+            "Opening AI Mode for ${partType.label}..."
+        }
         lookupStartedAtMs = System.currentTimeMillis()
         lookupElapsedSec = 0
         webProgress = 12
         webSessionId++
         webViewRef?.loadUrl(url)
+    }
+
+    fun submitCodeLookup(code: String, partType: SparePartType) {
+        val cleanCode = DisplayComboEngine.normalizeModelKey(code)
+        if (cleanCode.length < 3) return
+        queryText = cleanCode
+        selectedPart = partType
+        focusManager.clearFocus()
+        keyboard?.hide()
+        errorBanner = null
+        activeTab = DisplayComboTab.SEARCH
+        triggerLiveLookup(cleanCode, partType, isCodeLookup = true)
     }
 
     fun submitSearch(rawModel: String, partOverride: SparePartType = selectedPart, forceLive: Boolean = false) {
@@ -458,13 +488,17 @@ fun DisplayComboScreen(
         }
     }
 
-    // Fast 600ms polling loop (hard timeout 25s) with instant auto-stop on feedback bar or 2 stable polls (1.2s)
+    // Fast 600ms polling loop (hard timeout 18s):
+    // Auto-stops immediately when feedback bar renders (even if 0 models matched), on noDataMessage,
+    // on extracted partCodes, or after 2 identical polls (1.2s) with models.
     LaunchedEffect(webSessionId, isSearching, activeLookupUrl) {
         if (!isSearching || activeLookupUrl.isNullOrBlank()) return@LaunchedEffect
         val mySession = webSessionId
         var lastSignature = ""
+        var lastBodySig = ""
         var lastPayload: AiModeExtractionPayload? = null
         var stableHits = 0
+        var feedbackStableHits = 0
 
         delay(DisplayComboEngine.POLL_INTERVAL_MS)
         while (isSearching && mySession == webSessionId) {
@@ -495,6 +529,7 @@ fun DisplayComboScreen(
                         statusText = "Waiting for consent..."
                         progressStep = 2
                         stableHits = 0
+                        feedbackStableHits = 0
                     }
                     payload.blocked -> {
                         needsUserAction = true
@@ -503,6 +538,7 @@ fun DisplayComboScreen(
                         statusText = "Waiting for verification..."
                         progressStep = 2
                         stableHits = 0
+                        feedbackStableHits = 0
                     }
                     else -> {
                         needsUserAction = false
@@ -516,8 +552,30 @@ fun DisplayComboScreen(
                             bullets = payload.bullets
                         )
                         val count = previewParsed.compatibleModels.size
-                        if (count >= 1) {
+                        val codeCount = previewParsed.partCodes.size
+
+                        if (payload.bodySignature.isNotBlank() && payload.bodySignature == lastBodySig) {
+                            feedbackStableHits++
+                        } else {
+                            lastBodySig = payload.bodySignature
+                            feedbackStableHits = if (payload.bodySignature.isNotBlank()) 1 else 0
+                        }
+
+                        if (count >= 1 || codeCount >= 1 || payload.noDataMessage || payload.hasFeedbackBar) {
                             lastPayload = payload
+                        }
+
+                        // Gate 1: AI Mode finished rendering feedback toolbar -> STOP immediately even on 0 models
+                        val feedbackComplete = payload.hasFeedbackBar && (
+                            count >= 1 ||
+                                codeCount >= 1 ||
+                                payload.noDataMessage ||
+                                feedbackStableHits >= 2
+                            )
+
+                        // Gate 2: Stability fallback (2 identical polls = 1.2s) when models are extracted
+                        var modelsStableComplete = false
+                        if (count >= 1) {
                             progressStep = 3
                             webProgress = webProgress.coerceAtLeast(88)
                             statusText = "Extracted $count models..."
@@ -528,28 +586,36 @@ fun DisplayComboScreen(
                                 lastSignature = sig
                                 stableHits = 1
                             }
-
-                            if (payload.hasFeedbackBar || stableHits >= 2) {
-                                finalizeExtractedPayload(
-                                    payload = payload,
-                                    targetModel = activeLookupModel,
-                                    targetPart = activeLookupPart,
-                                    url = currentUrl,
-                                    allowPartialSave = false
-                                )
-                                break
-                            }
+                            modelsStableComplete = stableHits >= 2
+                        } else if (codeCount >= 1) {
+                            progressStep = 3
+                            webProgress = webProgress.coerceAtLeast(82)
+                            statusText = "Found code ${previewParsed.partCodes.first()}..."
+                            stableHits = 0
                         } else {
                             stableHits = 0
                             progressStep = if (elapsedMs < 3_000L) 1 else 2
                             statusText = when {
+                                payload.noDataMessage -> "Finishing reply..."
                                 elapsedMs < 3_000L -> "Opening AI Mode..."
-                                elapsedMs < 10_000L -> "AI Mode is generating list..."
+                                elapsedMs < 9_000L -> "AI Mode is generating list..."
                                 else -> "Reading response..."
                             }
                             if (elapsedMs > 2_500L) {
                                 webProgress = webProgress.coerceAtLeast(52)
                             }
+                        }
+
+                        if (feedbackComplete || modelsStableComplete) {
+                            finalizeExtractedPayload(
+                                payload = payload,
+                                targetModel = activeLookupModel,
+                                targetPart = activeLookupPart,
+                                url = currentUrl,
+                                allowPartialSave = true,
+                                allowEmptyFinished = payload.hasFeedbackBar || payload.noDataMessage
+                            )
+                            break
                         }
                     }
                 }
@@ -565,14 +631,23 @@ fun DisplayComboScreen(
                     targetModel = activeLookupModel,
                     targetPart = activeLookupPart,
                     url = webViewRef?.url ?: activeLookupUrl.orEmpty(),
-                    allowPartialSave = true
+                    allowPartialSave = true,
+                    allowEmptyFinished = true
                 )
             } else false
             if (!committed) {
                 isSearching = false
                 progressStep = 0
                 if (!needsUserAction) {
-                    errorBanner = "No matching models were extracted from AI Mode yet. Tap Open Live Page to inspect, then tap Extract Now."
+                    activeResult = DisplayComboResult(
+                        modelKey = activeLookupModel,
+                        displayModel = activeLookupModel,
+                        partType = ComboPartType.fromSparePart(activeLookupPart),
+                        sourceUrl = webViewRef?.url ?: activeLookupUrl.orEmpty(),
+                        fromCache = false,
+                        sparePart = activeLookupPart
+                    )
+                    errorBanner = null
                 }
             }
         }
@@ -1133,7 +1208,8 @@ fun DisplayComboScreen(
                                                     }
                                                 },
                                                 onRecheckLive = { triggerLiveLookup(res.displayModel, res.sparePart) },
-                                                onViewSource = { showLiveWebView = true }
+                                                onViewSource = { showLiveWebView = true },
+                                                onSearchCode = { code -> submitCodeLookup(code, res.sparePart) }
                                             )
                                         }
                                     }
@@ -1583,8 +1659,13 @@ private fun DisplayComboHistoryTab(
                                         maxLines = 1
                                     )
                                 }
+                                val countText = when {
+                                    matchCount > 0 -> "$matchCount ${if (matchCount == 1) "model" else "models"}"
+                                    parsed.partCodes.isNotEmpty() -> "${parsed.partCodes.size} ${if (parsed.partCodes.size == 1) "code" else "codes"}"
+                                    else -> "0 models"
+                                }
                                 Text(
-                                    text = "$matchCount ${if (matchCount == 1) "model" else "models"} • $timeLabel",
+                                    text = "$countText • $timeLabel",
                                     style = partsTextStyle(11.5f, color = colors.textSecondary, tabular = true),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -1650,17 +1731,19 @@ private fun MasterCompatibilityCard(
     onCopySingle: (String) -> Unit,
     onShare: () -> Unit,
     onRecheckLive: () -> Unit,
-    onViewSource: () -> Unit
+    onViewSource: () -> Unit,
+    onSearchCode: (String) -> Unit
 ) {
     val colors = NeoTheme.colors
     val hasLiveModels = !result.fromCache && result.compatibleModels.isNotEmpty()
     val statusLabel = when {
         result.fromCache -> "Cached • ${DisplayComboEngine.formatHistoryTimestamp(result.updatedAtMs)}"
         hasLiveModels -> "Live • AI Mode"
-        else -> "No Models Parsed"
+        result.partCodes.isNotEmpty() -> "Code Found"
+        else -> "No Verified Matches"
     }
     val statusTint = when {
-        hasLiveModels -> colors.accent
+        hasLiveModels || result.partCodes.isNotEmpty() -> colors.accent
         result.fromCache -> colors.textSecondary
         else -> Color(0xFFF59E0B)
     }
@@ -1781,7 +1864,47 @@ private fun MasterCompatibilityCard(
 
             NeoDivider()
 
-            // Matching Compatible Device Cards with real GSMArena photos
+            // Tappable OEM Part Code Chips (2-step lookup: e.g. Code: BB50 • Find Matches)
+            if (result.partCodes.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Part Codes (${result.partCodes.size})",
+                        style = partsTextStyle(12.5f, FontWeight.Bold, colors.textPrimary, tabular = true)
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(result.partCodes, key = { it }) { code ->
+                            Surface(
+                                onClick = { onSearchCode(code) },
+                                shape = CircleShape,
+                                color = colors.accent.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("part_code_chip_$code")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Search,
+                                        contentDescription = null,
+                                        tint = colors.accent,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = "Code: $code • Find Matches",
+                                        style = partsTextStyle(12f, FontWeight.Bold, colors.accent, tabular = true)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Matching Compatible Device Cards with real GSMArena photos & honest fitment tags
             if (result.compatibleModels.isNotEmpty()) {
                 Text(
                     text = "Matching Models (${result.compatibleModels.size})",
@@ -1790,11 +1913,9 @@ private fun MasterCompatibilityCard(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     result.compatibleModels.forEachIndexed { idx, item ->
                         val spec = deviceSpecs[DisplayComboEngine.normalizeModelKey(item.name)]
-                        val confColor = when (item.confidence) {
-                            ComboConfidence.DIRECT_FIT -> Color(0xFF22C55E)
-                            ComboConfidence.SAME_FRAME -> colors.accent
-                            ComboConfidence.VERIFY_FLEX -> Color(0xFFF59E0B)
-                        }
+                        val isConfirmedSameCode = item.confidence == ComboConfidence.SAME_CODE
+                        val badgeLabel = if (isConfirmedSameCode) "Same Code" else "Verify Flex"
+                        val confColor = if (isConfirmedSameCode) Color(0xFF22C55E) else colors.textSecondary
                         val subLine = remember(spec, item.note) {
                             buildList {
                                 if (spec != null && spec.displayInches > 0.0) {
@@ -1844,10 +1965,10 @@ private fun MasterCompatibilityCard(
                                 }
                                 Surface(
                                     shape = CircleShape,
-                                    color = confColor.copy(alpha = 0.14f)
+                                    color = confColor.copy(alpha = if (isConfirmedSameCode) 0.14f else 0.10f)
                                 ) {
                                     Text(
-                                        text = item.confidence.label,
+                                        text = badgeLabel,
                                         style = partsTextStyle(10f, FontWeight.Bold, confColor),
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                     )
@@ -1857,10 +1978,49 @@ private fun MasterCompatibilityCard(
                     }
                 }
             } else {
-                Text(
-                    text = "No distinct matching phone models were extracted automatically. Tap Source or inspect the excerpt below.",
-                    style = partsTextStyle(12.5f, color = colors.textSecondary)
-                )
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.secondaryCard,
+                    border = BorderStroke(0.5.dp, colors.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "No verified cross-compatible ${result.sparePart.label.lowercase(Locale.US)} models found yet",
+                            style = partsTextStyle(13f, FontWeight.SemiBold, colors.textPrimary)
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onRecheckLive,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Re-Check", style = partsTextStyle(12f, FontWeight.SemiBold))
+                            }
+                            OutlinedButton(
+                                onClick = onViewSource,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                            ) {
+                                Icon(Icons.Default.Language, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Live Page", style = partsTextStyle(12f, FontWeight.SemiBold))
+                            }
+                        }
+                    }
+                }
             }
 
             if (sources.isNotEmpty()) {

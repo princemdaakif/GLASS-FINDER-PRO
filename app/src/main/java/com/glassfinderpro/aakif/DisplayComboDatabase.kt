@@ -1,5 +1,6 @@
 package com.glassfinderpro.aakif
 
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Entity
 import androidx.room.Index
@@ -11,7 +12,7 @@ import kotlinx.coroutines.flow.Flow
 
 /**
  * Offline Room cache entry for automated in-app Google AI Mode display combo lookups.
- * Primary key combines normalized model key and part type (e.g. `"OPPO A3X::DISPLAY_COMBO"`).
+ * Primary key combines normalized part type and model key (e.g. `"DISPLAY::OPPO A3X"`).
  */
 @Entity(
     tableName = "display_combo_cache",
@@ -30,7 +31,9 @@ data class DisplayComboEntity(
     val notes: String,
     val rawExcerpt: String,
     val sourceUrl: String,
-    val updatedAtMs: Long
+    val updatedAtMs: Long,
+    @ColumnInfo(defaultValue = "[]")
+    val partCodesJson: String = "[]"
 )
 
 @Dao

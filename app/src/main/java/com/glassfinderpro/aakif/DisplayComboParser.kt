@@ -4,11 +4,13 @@ import java.util.Locale
 
 /**
  * Pure Kotlin parser that extracts clean, deduplicated cross-compatible phone model lists
- * from real Google Search AI Mode (`udm=50`) DOM bullets (`<li>`) and text.
+ * AND standalone OEM spare-part codes (e.g. `BB50`, `BLP923`, `EB-BA546ABY`) from real
+ * Google Search AI Mode (`udm=50`) DOM bullets and text.
  *
- * Strips leading bullet markers, trailing bare domain suffixes (e.g. `universaldisplay.in`),
- * echoed prompt instructions, and search chrome while preserving legitimate parenthetical tags
- * such as `(India)`, `(V2338)`, and `(4G / 5G)` as well as exact model casing.
+ * Strictly rejects shopping prices, ratings, GSMArena release snippets, carousel junk,
+ * dangling stop words, bare numbers, and echoed prompts. Preserves legitimate parenthetical
+ * tags such as `(V2558)`, `(V2338)`, `(India)`, and `(4G / 5G)` and never fabricates
+ * fake `Direct Fit` confidence tags.
  */
 object DisplayComboParser {
 
@@ -17,25 +19,45 @@ object DisplayComboParser {
     private val LEADING_BULLET_REGEX = Regex("""^(?:[•\-*▪▸→·]\s*|\d{1,2}[.)]\s+)+""")
     private val TRAILING_DOMAIN_REGEX = Regex("""\s+[a-z0-9.-]+\.(?:in|com|net|org|co\.in)\s*$""", RegexOption.IGNORE_CASE)
     private val BARE_DOMAIN_REGEX = Regex("""^[a-z0-9.-]+\.(?:in|com|net|org|co\.in)$""", RegexOption.IGNORE_CASE)
+    private val BARE_NUMBER_REGEX = Regex("""^\d{2,5}$""")
+    private val RATING_PAREN_REGEX = Regex("""\(\d+\.\d+\)""")
+    private val MAH_VALUE_REGEX = Regex("""\b\d{3,5}\s*mah\b""", RegexOption.IGNORE_CASE)
+    private val MM_VALUE_REGEX = Regex("""\b\d+(?:\.\d+)?\s*mm\b""", RegexOption.IGNORE_CASE)
 
-    // Prompt sentences echoed back inside Google AI Mode's query header
+    // Standalone OEM part codes (BB50, BB49, BLP923, BM5T, BN57, EB-BA546ABY, BP4K, BA957)
+    private val PART_CODE_REGEX = Regex("""\b([A-Z]{2,3}-?[A-Z0-9]{2,11})\b""")
+    private val PHONE_MODEL_NUMBER_CODE = Regex("""^(?:CPH\d{4}|RMX\d{4}|SM-[A-Z0-9]{4,8}|M\d{4}[A-Z0-9]{2,5}|V2\d{3}[A-Z]?|2\d{3}[A-Z0-9]{4,6})$""")
+
+    private val EXCLUDED_PART_CODES = setOf(
+        "4G", "5G", "3G", "2G", "LTE", "NFC", "USB", "LCD", "TFT", "IPS", "OLED", "AMOLED",
+        "FHD", "UHD", "HDR", "PCB", "LED", "SIM", "PIN", "OEM", "ODM", "CPU", "GPU", "RAM", "ROM",
+        "MAH", "HZ", "MHZ", "GHZ", "FHD+", "HD+", "CC", "IC", "FE", "GT", "SE", "PRO", "MAX", "LITE",
+        "A14", "A15", "A16", "A54", "A55", "A59", "A3X", "A6X", "A6S", "A6T", "A6", "A3",
+        "T3X", "T4X", "T5", "T3", "T4", "Y28", "Y29", "Y56", "Y200", "V29", "V30", "V40", "V50", "V70",
+        "C55", "C63", "C65", "C85", "F25", "F27", "G84", "G85", "S23", "S24", "S25", "Z9", "Z9X",
+        "12R", "13R", "15X", "90X", "2023", "2024", "2025", "2026", "2027", "2028",
+        "60HZ", "90HZ", "120HZ", "144HZ", "165HZ", "18W", "33W", "44W", "45W", "65W", "67W", "80W", "100W", "120W"
+    )
+
+    // Short high-recall + legacy prompt echo markers
     private val PROMPT_ECHO_MARKERS = listOf(
+        "universal compatible display combo",
+        "battery model code and compatible",
+        "charging board cc board compatible",
+        "middle frame housing compatible",
+        "sim tray compatible models list",
+        "ringer loudspeaker compatible",
+        "ear speaker earpiece compatible",
+        "back panel rear cover compatible",
+        "camera lens glass compatible",
+        "power volume button flex compatible",
+        "compatible phone models list india",
+        "only bullet list model names",
+        "bullet list no extra text",
         "act as a mobile spare-parts",
         "mobile spare-parts compatibility expert",
         "indian repair technicians",
         "when i send a phone model name",
-        "aftermarket lcd/oled display combo",
-        "internal mobile battery",
-        "same capacity, dimensions",
-        "charging connector sub-board",
-        "middle frame / housing",
-        "sim card tray / holder",
-        "ringer module / loudspeaker",
-        "ear speaker / earpiece",
-        "back panel / rear battery",
-        "rear camera lens glass",
-        "power on-off & volume",
-        "infinix, tecno, itel",
         "output only a clean bulleted list",
         "output only",
         "zero introductory",
@@ -46,7 +68,22 @@ object DisplayComboParser {
         "all mode"
     )
 
-    // Known phone brands for recognizing legitimate cross-compatible models
+    private val JUNK_SUBSTRINGS = listOf(
+        "₹", "$", "€", "%", "★",
+        "released", "and touchscreen", "original", "replacement", "compatible",
+        "mah", "thickness", "fingerprint", "resolution", "data unavailable",
+        "cross-matching", "verified", "double-check", "order stock", "workshop",
+        "photo of", "if you share", "model code", "add to cart", "buy now",
+        "amazon", "flipkart", "gsmarena", "touchlcdbaba", "combodekho",
+        "universaldisplay", "indiamart", "in stock", "out of stock",
+        "couldn't find", "cannot find", "no confirmed", "no compatible"
+    )
+
+    private val DANGLING_STOP_WORDS = setOf(
+        "and", "with", "for", "the", "or", "in", "to", "from",
+        "lcd", "display", "combo", "battery", "board", "original"
+    )
+
     private val PHONE_BRAND_REGEX = Regex(
         """\b(OPPO|VIVO|REALME|REDMI|XIAOMI|MI|POCO|SAMSUNG|GALAXY|ONEPLUS|ONE\s+PLUS|IQOO|MOTOROLA|MOTO|INFINIX|TECNO|ITEL|HONOR|HUAWEI|NOKIA|NOTHING|CMF|LAVA|GOOGLE|PIXEL|ASUS|ZTE|NUBIA|LENOVO|SONY|MEIZU|MICROMAX|KARBONN|ALCATEL|TCL)\b""",
         RegexOption.IGNORE_CASE
@@ -60,14 +97,14 @@ object DisplayComboParser {
         "videos", "shopping", "news", "more tools", "all filters", "privacy",
         "terms", "feedback", "dive deeper", "ask a follow", "show more",
         "read more", "learn more", "view all", "sources", "related searches",
-        "copyright", "google search", "flipkart", "amazon", "youtube", "reddit",
-        "gsmarena", "indiamart", "cookie", "before you continue", "accept all",
-        "reject all", "settings", "try again", "no results", "disclaimer",
-        "sponsored", "web results", "copy link", "share", "helpful", "not helpful",
-        "thinking", "searching the web", "generating", "quick answers",
-        "can make mistakes", "learn about ai", "view more", "show less",
-        "search labs", "new chat", "delete", "history", "dark theme", "safe search",
-        "send feedback", "help", "about", "advertising", "business", "how search works"
+        "copyright", "google search", "youtube", "reddit", "cookie",
+        "before you continue", "accept all", "reject all", "settings",
+        "try again", "no results", "disclaimer", "sponsored", "web results",
+        "copy link", "share", "helpful", "not helpful", "thinking",
+        "searching the web", "generating", "quick answers", "can make mistakes",
+        "learn about ai", "view more", "show less", "search labs", "new chat",
+        "delete", "history", "dark theme", "safe search", "send feedback",
+        "help", "about", "advertising", "business", "how search works"
     )
 
     private val PANEL_REGEX = Regex(
@@ -86,6 +123,23 @@ object DisplayComboParser {
     }
 
     /**
+     * Returns true if the user's input itself is a standalone OEM spare-part code
+     * (e.g. `BB50`, `BLP923`, `BM5T`, `EB-BA546ABY`).
+     */
+    fun looksLikePartCode(raw: String): Boolean {
+        val clean = raw.trim().uppercase(Locale.US)
+        if (clean.contains(' ') || clean.length !in 4..14) return false
+        if (!clean.any { it.isLetter() } || !clean.any { it.isDigit() }) return false
+        if (clean in EXCLUDED_PART_CODES) return false
+        if (PHONE_MODEL_NUMBER_CODE.matches(clean)) return false
+        if (PHONE_BRAND_REGEX.containsMatchIn(clean)) return false
+        if (!Regex("""^[A-Z]{2,3}-?[A-Z0-9]{2,11}$""").matches(clean)) return false
+        // Exclude wattages / battery capacities / refresh rates
+        if (clean.endsWith("MAH") || clean.endsWith("HZ") || clean.endsWith("MM") || clean.endsWith("GB")) return false
+        return true
+    }
+
+    /**
      * Returns true when a line or block is merely an echo of our own prompt or a stub phrase.
      */
     fun isPromptEcho(raw: String): Boolean {
@@ -100,7 +154,7 @@ object DisplayComboParser {
     fun isMeaningfulAnswer(rawText: String, bullets: List<String> = emptyList()): Boolean {
         val cleanBullets = bullets
             .map { stripTrailingDomain(cleanBulletPrefix(it)) }
-            .filter { it.length in 3..140 && !isPromptEcho(it) && !isUiNoiseLine(it) }
+            .filter { it.length in 3..140 && !isPromptEcho(it) && !isUiNoiseLine(it) && !containsJunk(it) }
         if (cleanBullets.any { PHONE_BRAND_REGEX.containsMatchIn(it) }) return true
 
         val nonEchoLines = rawText
@@ -108,12 +162,13 @@ object DisplayComboParser {
             .replace('\r', '\n')
             .lineSequence()
             .map { it.trim() }
-            .filter { it.length >= 6 && !isPromptEcho(it) && !isUiNoiseLine(it) }
+            .filter { it.length >= 4 && !isPromptEcho(it) && !isUiNoiseLine(it) }
             .toList()
 
         if (nonEchoLines.isEmpty()) return false
         val joined = nonEchoLines.joinToString("\n")
-        return joined.length >= 30 && PHONE_BRAND_REGEX.containsMatchIn(joined)
+        return (joined.length >= 20 && PHONE_BRAND_REGEX.containsMatchIn(joined)) ||
+            extractPartCodes(nonEchoLines).isNotEmpty()
     }
 
     fun extractComboResultForPart(
@@ -133,8 +188,8 @@ object DisplayComboParser {
     ).copy(sparePart = sparePart)
 
     /**
-     * Extracts structured panel info, cross-compatible phone models, and notes from
-     * real DOM `<li>` bullets and/or plain text scraped from Google AI Mode.
+     * Extracts structured panel info, standalone OEM part codes, deduplicated compatible phone
+     * models (strictly cleaned of shopping/price/carousel junk), and concise genuine notes.
      */
     fun extractComboResult(
         rawText: String,
@@ -147,8 +202,8 @@ object DisplayComboParser {
         val modelKey = normalizeModelKey(queryModel)
         val displayModel = modelKey.ifBlank { queryModel.trim().uppercase(Locale.US) }
         val targetCompact = modelKey.replace(" ", "")
+        val queryIsCode = looksLikePartCode(modelKey)
 
-        // Filter out echoed prompt sentences & Google chrome from raw text
         val cleanedLines = rawText
             .replace("\r\n", "\n")
             .replace('\r', '\n')
@@ -173,6 +228,10 @@ object DisplayComboParser {
                     !b.startsWith("Model:", ignoreCase = true)
             }
 
+        // Extract standalone OEM part codes separately (BB50, BB49, BLP923, BM5T, BN57, EB-BA546ABY, etc.)
+        val extractedCodes = extractPartCodes(cleanedBullets + cleanedLines)
+            .filter { !queryIsCode || !it.equals(modelKey, ignoreCase = true) }
+
         // Detect optional panel metadata if present in the AI reply
         val joinedForPanel = (cleanedBullets + cleanedLines).joinToString(" ")
         val panelMatch = PANEL_REGEX.find(joinedForPanel)?.value?.let { raw ->
@@ -191,17 +250,68 @@ object DisplayComboParser {
         val hzMatch = HZ_REGEX.find(joinedForPanel)?.groupValues?.getOrNull(1)?.let { "${it}Hz" } ?: ""
         val panelSummary = listOf(sizeMatch, panelMatch, hzMatch).filter { it.isNotBlank() }.joinToString(" • ")
 
-        val seenKeys = mutableSetOf<String>()
-        val compatible = mutableListOf<CompatibleComboModel>()
+        // Deduplicate with richer-entry preference:
+        // If both `Vivo V70 FE 5G` and `Vivo V70 FE 5G (V2558)` appear, keep the richer entry.
+        val resultsByKey = linkedMapOf<String, CompatibleComboModel>()
+        val baseIndexMap = mutableMapOf<String, String>() // baseKey -> current key in resultsByKey
         val noteLines = mutableListOf<String>()
 
-        fun consumeCandidateLine(line: String, fromDomBullet: Boolean) {
-            val lower = line.lowercase(Locale.US)
-            if (isNoteLine(lower) && noteLines.size < 4 && line.length in 22..220) {
-                noteLines.add(cleanBulletPrefix(line))
+        fun upsertCandidate(cand: String, contextLine: String, rawChunk: String) {
+            val candKey = normalizeModelKey(cand)
+            val candCompact = candKey.replace(" ", "")
+            if (candCompact.length < 4 || (!queryIsCode && candCompact == targetCompact)) return
+
+            val baseName = cand.replace(Regex("""\s*\([^()]*\)\s*$"""), "").trim()
+            val baseKey = normalizeModelKey(baseName)
+            val baseCompact = baseKey.replace(" ", "")
+            if (!queryIsCode && baseCompact == targetCompact && cand == baseName) return
+
+            val confidence = inferConfidence(contextLine, extractedCodes, queryIsCode, modelKey)
+            val note = extractShortNote(contextLine, rawChunk, cand)
+            val model = CompatibleComboModel(cand, confidence, note)
+
+            val hasParen = cand.contains('(') && cand.contains(')')
+            val existingExact = resultsByKey[candKey]
+            if (existingExact != null) {
+                if (existingExact.confidence != ComboConfidence.SAME_CODE && confidence == ComboConfidence.SAME_CODE) {
+                    resultsByKey[candKey] = model
+                }
+                return
             }
 
+            val existingForBaseKey = baseIndexMap[baseKey]
+            if (existingForBaseKey != null) {
+                val existingEntry = resultsByKey[existingForBaseKey]
+                val existingHasParen = existingEntry?.name?.contains('(') == true
+                if (hasParen && !existingHasParen) {
+                    // Upgrade plain entry to richer parenthetical version
+                    resultsByKey.remove(existingForBaseKey)
+                    resultsByKey[candKey] = model
+                    baseIndexMap[baseKey] = candKey
+                    return
+                }
+                if (!hasParen && existingHasParen) {
+                    // Keep existing richer parenthetical entry
+                    return
+                }
+            }
+
+            if (resultsByKey.size >= 40) return
+            resultsByKey[candKey] = model
+            baseIndexMap.putIfAbsent(baseKey, candKey)
+        }
+
+        fun consumeCandidateLine(line: String, fromDomBullet: Boolean) {
+            if (isGenuineTechnicianNote(line) && noteLines.size < 3) {
+                noteLines.add(cleanBulletPrefix(line))
+            }
+            if (containsJunk(line)) return
+            if (line.endsWith('.')) return
+
             val stripped = stripTrailingDomain(cleanBulletPrefix(line))
+            if (stripped.length < 3 || BARE_NUMBER_REGEX.matches(stripped)) return
+            if (looksLikePartCode(stripped)) return
+
             val isTextBullet = line.startsWith("•") || line.startsWith("-") || line.startsWith("*") ||
                 line.startsWith("▪") || line.startsWith("▸") ||
                 Regex("""^\d{1,2}[.)]\s+""").containsMatchIn(line)
@@ -217,51 +327,39 @@ object DisplayComboParser {
                 (fromDomBullet || isTextBullet) && PHONE_BRAND_REGEX.containsMatchIn(stripped) -> {
                     candidateChunks.add(stripped)
                 }
-                stripped.length <= 72 && PHONE_BRAND_REGEX.containsMatchIn(stripped) -> {
+                stripped.length <= 42 && PHONE_BRAND_REGEX.containsMatchIn(stripped) -> {
                     candidateChunks.add(stripped)
                 }
                 else -> {
-                    val inlineRegex = Regex(
-                        """\b((?:OPPO|VIVO|REALME|REDMI|XIAOMI|POCO|SAMSUNG\s+GALAXY|GALAXY|ONEPLUS|IQOO|MOTOROLA|MOTO|INFINIX|TECNO|ITEL|HONOR|NOKIA|NOTHING|CMF|LAVA|GOOGLE\s+PIXEL|PIXEL)\s+[A-Z0-9][A-Za-z0-9+ ]{0,26}(?:\s*\([^)]{1,24}\))?)(?=\s*(?:[,.;:/\n]|and\b|or\b|is\b|are\b|has\b|with\b|also\b|share|same|combo|folder|display|lcd|oled|screen|touch|battery|charging|$))""",
-                        RegexOption.IGNORE_CASE
-                    )
-                    inlineRegex.findAll(stripped).forEach { m ->
-                        candidateChunks.add(m.groupValues[1])
-                    }
+                    // Only extract inline brand mentions from crisp short lines, never prose paragraphs
+                    return
                 }
             }
 
             for (rawChunk in candidateChunks) {
                 val cand = normalizeCandidateModel(rawChunk) ?: continue
-                val candKey = normalizeModelKey(cand)
-                val candCompact = candKey.replace(" ", "")
-                if (candCompact.length < 4 || candCompact == targetCompact) continue
-                if (!seenKeys.add(candKey)) continue
-
-                val confidence = inferConfidence(line, fromDomBullet)
-                val note = extractShortNote(line, rawChunk, cand)
-                compatible.add(CompatibleComboModel(cand, confidence, note))
-                if (compatible.size >= 40) return
+                upsertCandidate(cand, line, rawChunk)
+                if (resultsByKey.size >= 40) return
             }
         }
 
-        // Priority 1: real DOM <li> bullets from Google AI Mode
+        // Priority 1: real DOM <li> bullets from Google AI Mode answer container
         for (bullet in cleanedBullets) {
             consumeCandidateLine(bullet, fromDomBullet = true)
-            if (compatible.size >= 40) break
+            if (resultsByKey.size >= 40) break
         }
-        // Priority 2: fallback / additional lines from non-echo main content
-        if (compatible.size < 40) {
+        // Priority 2: fallback lines from cleaned non-echo answer container
+        if (resultsByKey.size < 40) {
             for (line in cleanedLines) {
                 consumeCandidateLine(line, fromDomBullet = false)
-                if (compatible.size >= 40) break
+                if (resultsByKey.size >= 40) break
             }
         }
 
-        val excerptSource = if (cleanedBullets.isNotEmpty() && compatible.isNotEmpty()) {
+        val excerptSource = if (cleanedBullets.isNotEmpty()) {
             cleanedBullets.take(30).joinToString("\n") { "• ${cleanBulletPrefix(it)}" }
         } else {
-            cleanedLines.filter { it.length >= 10 }.take(24).joinToString("\n")
+            cleanedLines.filter { it.length >= 6 && !containsJunk(it) }.take(20).joinToString("\n")
         }.take(2400)
 
         return DisplayComboResult(
@@ -269,13 +367,71 @@ object DisplayComboParser {
             displayModel = displayModel,
             partType = partType,
             panelSummary = panelSummary,
-            compatibleModels = compatible,
+            compatibleModels = resultsByKey.values.toList(),
+            partCodes = extractedCodes,
             notes = noteLines.distinct().joinToString("\n"),
             rawExcerpt = excerptSource,
             sourceUrl = sourceUrl,
             updatedAtMs = timestampMs,
             fromCache = false
         )
+    }
+
+    /**
+     * Extracts standalone uppercase OEM part codes (`BB50`, `BB49`, `BLP923`, `BM5T`, `BN57`,
+     * `EB-BA546ABY`, `BP4K`, `BA957`) without mixing in phone model names or capacities.
+     */
+    fun extractPartCodes(lines: List<String>): List<String> {
+        val found = linkedSetOf<String>()
+        for (rawLine in lines) {
+            val line = stripTrailingDomain(cleanBulletPrefix(rawLine))
+            if (line.isBlank() || isPromptEcho(line) || isUiNoiseLine(line)) continue
+            if (line.contains('₹') || line.contains('$') || line.contains('€')) continue
+            if (line.contains("released", ignoreCase = true)) continue
+
+            PART_CODE_REGEX.findAll(line).forEach { match ->
+                val token = match.groupValues[1].uppercase(Locale.US)
+                if (!looksLikePartCode(token)) return@forEach
+
+                // Skip tokens immediately preceded by a phone brand (e.g. "OPPO A6X", "Vivo T5", "Realme C85")
+                val before = line.substring(0, match.range.first).trimEnd()
+                val prevWord = before.substringAfterLast(' ').replace(Regex("[^A-Za-z]"), "")
+                val after = line.substring(match.range.last + 1)
+                val insideModelParens = before.endsWith("(") && after.startsWith(")") &&
+                    PHONE_BRAND_REGEX.containsMatchIn(before)
+                if (insideModelParens) return@forEach
+                if (prevWord.isNotEmpty() && PHONE_BRAND_REGEX.matches(prevWord)) return@forEach
+
+                // Also skip tokens inside phone model phrases like "Vivo V70 FE 5G" or "OPPO A6t Pro"
+                val rawToken = match.value
+                if (rawToken.any { it.isLowerCase() }) return@forEach // Part codes are uppercase (BB50, BLP923), not "A6x"
+
+                found.add(token)
+                if (found.size >= 8) return found.toList()
+            }
+        }
+        return found.toList()
+    }
+
+    private fun containsJunk(raw: String): Boolean {
+        val lower = raw.lowercase(Locale.US)
+        if (RATING_PAREN_REGEX.containsMatchIn(raw)) return true
+        if (MAH_VALUE_REGEX.containsMatchIn(raw)) return true
+        if (MM_VALUE_REGEX.containsMatchIn(raw)) return true
+        return JUNK_SUBSTRINGS.any { lower.contains(it) }
+    }
+
+    private fun isGenuineTechnicianNote(line: String): Boolean {
+        if (line.length !in 18..120) return false
+        val lower = line.lowercase(Locale.US)
+        if (containsJunk(line) || isPromptEcho(line) || isUiNoiseLine(line)) return false
+        if (lower.contains("released") || lower.contains("if you share") || lower.contains("unavailable")) return false
+        return lower.contains("flex") ||
+            lower.contains("connector") ||
+            lower.contains("bezel") ||
+            lower.contains("pin ") ||
+            lower.contains("ic ") ||
+            lower.contains("frame")
     }
 
     private fun hasSlashOutsideParens(s: String): Boolean {
@@ -331,20 +487,6 @@ object DisplayComboParser {
         return UI_NOISE_PATTERNS.any { lower == it || (lower.length < 44 && lower.contains(it)) }
     }
 
-    private fun isNoteLine(lower: String): Boolean {
-        return lower.contains("connector") ||
-            lower.contains("flex") ||
-            lower.contains("frame") ||
-            lower.contains("fingerprint") ||
-            lower.contains("bezel") ||
-            lower.contains("resolution") ||
-            lower.contains("ic ") ||
-            lower.contains("brightness") ||
-            lower.contains("not compatible") ||
-            lower.contains("difference") ||
-            lower.contains("verify")
-    }
-
     private fun cleanBulletPrefix(line: String): String {
         return line
             .replace(Regex("""^\*\*(.*?)\*\*"""), "$1")
@@ -354,8 +496,8 @@ object DisplayComboParser {
     }
 
     /**
-     * Preserves valid parenthetical region/model/network tags such as `(India)`, `(V2338)`,
-     * and `(4G / 5G)` while stripping descriptive note parentheticals (e.g. `(same frame alignment)`).
+     * Preserves valid parenthetical region/model/network tags such as `(India)`, `(V2558)`,
+     * `(V2338)`, and `(4G / 5G)` while dropping descriptive note parentheticals.
      */
     private fun isPreservedParenTag(inner: String): Boolean {
         val trimmed = inner.trim()
@@ -366,20 +508,26 @@ object DisplayComboParser {
             "4g / 5g", "4g/5g", "5g / 4g", "nfc", "lte", "dual sim", "pro", "plus", "lite", "neo", "se"
         )
         if (lower in regionOrVariantTokens) return true
-        // Preserve compact model codes like (V2338), (CPH2603), (RMX3930), (SM-A146B)
         if (Regex("""^[A-Za-z]{1,4}-?\d{3,5}[A-Za-z0-9]*$""").matches(trimmed)) return true
-        // Preserve compact slash network tags like (4G / 5G)
         if (Regex("""^(?:4G|5G|LTE)(?:\s*/\s*(?:4G|5G|LTE))+$""", RegexOption.IGNORE_CASE).matches(trimmed)) return true
         return false
     }
 
     private fun normalizeCandidateModel(chunk: String): String? {
-        var working = stripTrailingDomain(chunk.trim().replace("**", ""))
+        val rawTrimmed = chunk.trim()
+        if (rawTrimmed.isEmpty() || rawTrimmed.endsWith('.')) return null
+        if (containsJunk(rawTrimmed)) return null
+        if (BARE_NUMBER_REGEX.matches(rawTrimmed)) return null
+
+        var working = stripTrailingDomain(rawTrimmed.replace("**", ""))
             .substringBefore(':')
             .substringBefore('–')
             .substringBefore(" — ")
             .substringBefore(" - ")
             .trim()
+
+        if (working.length > 42 || working.endsWith('.')) return null
+        if (containsJunk(working)) return null
 
         // Extract trailing parenthetical tag if present and preserve only region/code/network tags
         val preservedTag = Regex("""\s*\(([^()]{1,40})\)\s*$""").find(working)?.let { match ->
@@ -388,25 +536,26 @@ object DisplayComboParser {
             if (isPreservedParenTag(inner)) "($inner)" else null
         }
 
-        // Remove any remaining inline descriptive parentheticals (e.g. notes)
+        // Remove any remaining inline descriptive parentheticals
         working = working.replace(Regex("""\([^()]*\)"""), " ")
 
         working = working
-            .replace(Regex("""\s+(?:4G|5G)\s+combo$""", RegexOption.IGNORE_CASE), "")
-            .replace(
-                Regex(
-                    """\b(?:combo|folder|display|lcd|oled|screen|touch|battery|charging|board|models?|compatible|universal|original|same|exact|fits?|aftermarket|replacement|unit|assembly)\b""",
-                    RegexOption.IGNORE_CASE
-                ),
-                ""
-            )
             .replace(MULTI_SPACE, " ")
             .trim(' ', ',', '.', ';', '-', '/', '*', '•')
 
         working = stripTrailingDomain(working)
 
         if (working.length !in 4..42) return null
+        if (BARE_NUMBER_REGEX.matches(working)) return null
         if (!PHONE_BRAND_REGEX.containsMatchIn(working)) return null
+        if (containsJunk(working)) return null
+
+        val words = working.split(' ').filter { it.isNotBlank() }
+        if (words.isEmpty() || words.size > 6) return null
+
+        // Reject strings ending with dangling stop words ("Vivo V70 FE 5G And", "OPPO A3 Combo", etc.)
+        if (words.last().lowercase(Locale.US) in DANGLING_STOP_WORDS) return null
+
         if (working.count { it.isDigit() } == 0 &&
             !working.contains("Lite", ignoreCase = true) &&
             !working.contains("Pro", ignoreCase = true) &&
@@ -417,8 +566,7 @@ object DisplayComboParser {
         ) {
             return null
         }
-        val words = working.split(' ').filter { it.isNotBlank() }
-        if (words.size > 6) return null
+
         // Reject generic brand-only prose fragments like "Vivo iQOO Oppo Realme"
         val brandWordCount = words.count { PHONE_BRAND_REGEX.matches(it) }
         if (brandWordCount >= 2 && words.size >= 3) return null
@@ -428,7 +576,6 @@ object DisplayComboParser {
             when {
                 upper in setOf("OPPO", "VIVO", "IQOO", "CMF", "ZTE", "LG", "SE", "FE", "GT", "4G", "5G", "HD", "FHD", "NFC") ->
                     if (w == "iQOO") "iQOO" else if (w == "Vivo") "Vivo" else upper
-                // Preserve intentional mixed model casing such as A6x, A6s, A6t, 15x, 90x, Narzo, Realme
                 w.any { it.isLowerCase() } && w.any { it.isUpperCase() || it.isDigit() } -> w
                 w.any { it.isDigit() } && w.length <= 5 -> w
                 w.all { it.isLowerCase() } -> w.replaceFirstChar { it.titlecase(Locale.US) }
@@ -436,20 +583,29 @@ object DisplayComboParser {
             }
         }
 
-        return if (preservedTag != null) "$formattedWords $preservedTag" else formattedWords
+        val finalCandidate = if (preservedTag != null) "$formattedWords $preservedTag" else formattedWords
+        if (finalCandidate.length > 42 || finalCandidate.endsWith('.')) return null
+        return finalCandidate
     }
 
-    private fun inferConfidence(contextLine: String, fromDomBullet: Boolean): ComboConfidence {
-        val lower = contextLine.lowercase(Locale.US)
-        return when {
-            lower.contains("exact") || lower.contains("direct") || lower.contains("100%") ||
-                lower.contains("same combo") || lower.contains("same lcd") || lower.contains("universal") ->
-                ComboConfidence.DIRECT_FIT
-            lower.contains("frame") || lower.contains("bezel") || lower.contains("housing") ->
-                ComboConfidence.SAME_FRAME
-            fromDomBullet -> ComboConfidence.DIRECT_FIT
-            else -> ComboConfidence.VERIFY_FLEX
+    /**
+     * Honest confidence classification: ONLY marks [ComboConfidence.SAME_CODE] when a line or
+     * lookup explicitly shares a confirmed OEM part code. Never fabricates `Direct Fit`.
+     */
+    private fun inferConfidence(
+        contextLine: String,
+        extractedPartCodes: List<String>,
+        queryIsCode: Boolean,
+        normalizedQuery: String
+    ): ComboConfidence {
+        val upper = contextLine.uppercase(Locale.US)
+        if (queryIsCode && looksLikePartCode(normalizedQuery)) {
+            return ComboConfidence.SAME_CODE
         }
+        if (extractedPartCodes.any { code -> upper.contains(code) }) {
+            return ComboConfidence.SAME_CODE
+        }
+        return ComboConfidence.VERIFY_FLEX
     }
 
     private fun extractShortNote(line: String, rawChunk: String, modelName: String): String {
@@ -458,30 +614,21 @@ object DisplayComboParser {
         } else if (line.contains('(') && line.contains(')')) {
             line.substringAfter('(').substringBefore(')').trim()
         } else ""
-        if (paren.length in 3..48 &&
+        if (paren.length in 3..36 &&
             !paren.equals(modelName, ignoreCase = true) &&
             !isPreservedParenTag(paren) &&
-            !modelName.contains("($paren)", ignoreCase = true)
+            !modelName.contains("($paren)", ignoreCase = true) &&
+            !containsJunk(paren)
         ) {
             return paren
         }
         val modelCode = MODEL_CODE_REGEX.find(line)?.groupValues?.getOrNull(1).orEmpty()
-        if (modelCode.isNotBlank() && !modelName.contains(modelCode, ignoreCase = true)) {
-            return modelCode
-        }
-        val after = when {
-            line.contains(':') -> line.substringAfter(':').trim()
-            line.contains(" — ") -> line.substringAfter(" — ").trim()
-            line.contains(" - ") -> line.substringAfter(" - ").trim()
-            line.contains('–') -> line.substringAfter('–').trim()
-            else -> ""
-        }
-        if (after.length in 3..72 &&
-            !after.equals(modelName, ignoreCase = true) &&
-            !isPromptEcho(after) &&
-            !BARE_DOMAIN_REGEX.matches(after)
+        if (modelCode.isNotBlank() &&
+            !modelName.contains(modelCode, ignoreCase = true) &&
+            !looksLikePartCode(modelCode) &&
+            !containsJunk(modelCode)
         ) {
-            return stripTrailingDomain(after)
+            return modelCode
         }
         return ""
     }

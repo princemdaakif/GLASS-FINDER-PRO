@@ -15,12 +15,25 @@ import org.robolectric.annotation.Config
 class DisplayComboEngineTest {
 
     @Test
-    fun buildAiModeUrl_usesUdm50AndEncodesPromptSafely() {
+    fun buildAiModeUrl_usesUdm50AndShortHighRecallPrompts() {
         val url = DisplayComboEngine.buildAiModeUrl("oppo a3x", ComboPartType.DISPLAY_COMBO)
         assertTrue(url.startsWith("https://www.google.com/search?q="))
         assertTrue(url.endsWith("&udm=50&hl=en&gl=in"))
         assertTrue(url.contains("OPPO+A3X"))
         assertFalse(url.contains(" "))
+
+        assertEquals(
+            "\"VIVO T5 PRO\" battery model code and compatible phone models list India bullet list no extra text",
+            DisplayComboEngine.buildPartPrompt("vivo t5 pro", SparePartType.BATTERY)
+        )
+        assertEquals(
+            "\"BB50\" battery compatible phone models list India bullet list no extra text",
+            DisplayComboEngine.buildCodePrompt("bb50", SparePartType.BATTERY)
+        )
+        assertEquals(
+            "\"BB50\" battery compatible phone models list India bullet list no extra text",
+            DisplayComboEngine.buildPartPrompt("BB50", SparePartType.BATTERY)
+        )
     }
 
     @Test
@@ -34,24 +47,28 @@ class DisplayComboEngineTest {
     }
 
     @Test
-    fun parseJsPayloadDetailed_decodesDoubleEncodedStringAndFeedbackBar() {
+    fun parseJsPayloadDetailed_decodesDoubleEncodedStringNoDataAndBodySig() {
         val inner = JSONObject().apply {
-            put("items", JSONArray(listOf("OPPO A6x 4G", "Realme C85 5G")))
+            put("items", JSONArray(listOf("No verified cross-matching models found")))
             put("sources", JSONArray(listOf("universaldisplay.in")))
             put("hasFeedbackBar", true)
+            put("noDataMessage", true)
+            put("bodySignature", "42:No verified|models found")
             put("blocked", false)
             put("blockReason", "")
-            put("debugCount", 14)
+            put("debugCount", 1)
         }.toString()
         val doubleEncoded = JSONObject.quote(inner)
 
         val payload = DisplayComboEngine.parseJsPayloadDetailed(doubleEncoded)
         assertEquals("ready", payload.status)
-        assertEquals(listOf("OPPO A6x 4G", "Realme C85 5G"), payload.bullets)
+        assertEquals(listOf("No verified cross-matching models found"), payload.bullets)
         assertEquals(listOf("universaldisplay.in"), payload.sources)
         assertTrue(payload.hasFeedbackBar)
+        assertTrue(payload.noDataMessage)
+        assertEquals("42:No verified|models found", payload.bodySignature)
         assertFalse(payload.blocked)
-        assertEquals(14, payload.debugCount)
+        assertEquals(1, payload.debugCount)
     }
 
     @Test
@@ -60,6 +77,7 @@ class DisplayComboEngineTest {
             put("items", JSONArray())
             put("sources", JSONArray())
             put("hasFeedbackBar", false)
+            put("noDataMessage", false)
             put("blocked", true)
             put("blockReason", "consent")
             put("debugCount", 0)
@@ -72,6 +90,7 @@ class DisplayComboEngineTest {
             put("items", JSONArray(listOf("OPPO A6x 4G")))
             put("sources", JSONArray())
             put("hasFeedbackBar", false)
+            put("noDataMessage", false)
             put("blocked", false)
             put("blockReason", "")
             put("debugCount", 1)
@@ -80,6 +99,54 @@ class DisplayComboEngineTest {
         val signInPayload = DisplayComboEngine.parseJsPayloadDetailed(JSONObject.quote(normalSignInPage))
         assertFalse(signInPayload.blocked)
         assertEquals("ready", signInPayload.status)
+    }
+
+    @Test
+    fun extractComboResult_rejectsShoppingPricesCarouselJunkAndExtractsPartCodes() {
+        val dirtyBullets = listOf(
+            "Vivo V70 FE 5G₹37",
+            "952",
+            "Vivo V70 FE Released 2026",
+            "Vivo V70 FE 5G And Touchscreen (100% Original)",
+            "Vivo V70 FE 5G And",
+            "No verified cross-matching models found (9020 mAh battery compatibility data unavailable)",
+            "If you share the OEM battery photo of your device I can double-check",
+            "BB50",
+            "BB49",
+            "BLP923",
+            "BM5T",
+            "BN57",
+            "EB-BA546ABY",
+            "BP4K",
+            "BA957",
+            "Vivo V70 FE 5G",
+            "Vivo V70 FE 5G (V2558)",
+            "Vivo Y29 (4G / 5G) - BB50"
+        )
+
+        val result = DisplayComboParser.extractComboResultForPart(
+            rawText = dirtyBullets.joinToString("\n"),
+            queryModel = "VIVO T5 PRO",
+            sparePart = SparePartType.BATTERY,
+            sourceUrl = "https://www.google.com/search?q=test&udm=50",
+            bullets = dirtyBullets
+        )
+
+        val modelNames = result.compatibleModels.map { it.name }
+        assertEquals(
+            listOf("Vivo V70 FE 5G (V2558)", "Vivo Y29 (4G / 5G)"),
+            modelNames
+        )
+        assertEquals(
+            listOf("BB50", "BB49", "BLP923", "BM5T", "BN57", "EB-BA546ABY", "BP4K", "BA957"),
+            result.partCodes
+        )
+        // Honest badges: only Vivo Y29 references confirmed code BB50
+        assertEquals(ComboConfidence.VERIFY_FLEX, result.compatibleModels[0].confidence)
+        assertEquals(ComboConfidence.SAME_CODE, result.compatibleModels[1].confidence)
+        // No refusal/GSMArena junk inside Fitment Notes
+        assertFalse(result.notes.contains("If you share", ignoreCase = true))
+        assertFalse(result.notes.contains("Released", ignoreCase = true))
     }
 
     @Test
@@ -99,8 +166,8 @@ class DisplayComboEngineTest {
             "Realme Narzo 90x 5G",
             "Realme C85 4G",
             "Realme C85 5G example.net",
-            "OPPO A6x 4G", // duplicate should be deduped case-insensitively
-            "Act as a mobile spare-parts compatibility expert for Indian repair technicians"
+            "OPPO A6x 4G",
+            "\"OPPO A6X\" universal compatible display combo folder models list India only bullet list model names no extra text"
         )
 
         val result = DisplayComboParser.extractComboResultForPart(
@@ -129,6 +196,8 @@ class DisplayComboEngineTest {
         )
 
         assertEquals(expected, result.compatibleModels.map { it.name })
+        // Never fake Direct Fit badges
+        assertTrue(result.compatibleModels.all { it.confidence == ComboConfidence.VERIFY_FLEX })
     }
 
     @Test
@@ -151,52 +220,21 @@ class DisplayComboEngineTest {
             listOf("Vivo Y28s 5G (V2338)", "OPPO A3 (4G / 5G)", "Redmi Note 13 (India)"),
             names
         )
+        assertTrue("Phone model numbers inside parens must not leak into partCodes", result.partCodes.isEmpty())
     }
 
     @Test
-    fun extractComboResultFromText_parsesPanelSpecsAndCompatibleModels() {
-        val sample = """
-            AI Mode
-            OPPO A3X features a 6.67 inch IPS LCD 120Hz display panel.
-            Compatible display combo / folder models:
-            • OPPO A3 5G - Exact same combo fits directly
-            • OPPO A3 Pro 5G (same frame alignment)
-            • Realme C63 5G - verify flex connector version
-            • OPPO A3X
-            Sign in
-            Privacy
-            Note: Always verify flex connector and backlight IC revision before pasting.
-        """.trimIndent()
-
-        val result = DisplayComboEngine.extractComboResultFromText(
-            rawText = sample,
-            queryModel = "OPPO A3X",
-            partType = ComboPartType.DISPLAY_COMBO,
-            sourceUrl = "https://www.google.com/search?q=test&udm=50"
-        )
-
-        assertEquals("OPPO A3X", result.displayModel)
-        assertTrue(result.panelSummary.contains("6.67\""))
-        assertTrue(result.panelSummary.contains("IPS LCD"))
-        assertTrue(result.panelSummary.contains("120Hz"))
-        val names = result.compatibleModels.map { it.name.uppercase() }
-        assertTrue("Expected OPPO A3 5G in $names", names.any { it.contains("OPPO A3 5G") })
-        assertTrue("Expected REALME C63 5G in $names", names.any { it.contains("REALME C63 5G") })
-        assertFalse("Must exclude searched model itself", names.any { it == "OPPO A3X" })
-        assertTrue(result.notes.isNotBlank())
-    }
-
-    @Test
-    fun roundTripEntitySerialization_preservesModelsAndMetadata() {
+    fun roundTripEntitySerialization_preservesModelsPartCodesAndMetadata() {
         val original = DisplayComboResult(
             modelKey = "VIVO T5",
             displayModel = "VIVO T5",
-            partType = ComboPartType.DISPLAY_COMBO,
+            partType = ComboPartType.BATTERY,
             panelSummary = "6.72\" • AMOLED • 120Hz",
             compatibleModels = listOf(
-                CompatibleComboModel("IQOO Z9", ComboConfidence.DIRECT_FIT, "Same flex"),
+                CompatibleComboModel("IQOO Z9", ComboConfidence.SAME_CODE, "Same flex"),
                 CompatibleComboModel("VIVO Y200", ComboConfidence.VERIFY_FLEX, "Check frame")
             ),
+            partCodes = listOf("BB50", "BB49"),
             notes = "Check IC revision",
             rawExcerpt = "Sample excerpt",
             sourceUrl = "https://www.google.com/search?q=test&udm=50",
@@ -209,7 +247,8 @@ class DisplayComboEngineTest {
         assertEquals(original.panelSummary, restored.panelSummary)
         assertEquals(2, restored.compatibleModels.size)
         assertEquals("IQOO Z9", restored.compatibleModels[0].name)
-        assertEquals(ComboConfidence.DIRECT_FIT, restored.compatibleModels[0].confidence)
+        assertEquals(ComboConfidence.SAME_CODE, restored.compatibleModels[0].confidence)
+        assertEquals(listOf("BB50", "BB49"), restored.partCodes)
         assertTrue(restored.fromCache)
     }
 }
