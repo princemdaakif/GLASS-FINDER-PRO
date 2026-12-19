@@ -135,7 +135,45 @@ object DisplayComboParser {
         "lenovo" to "Lenovo",
         "meizu" to "Meizu",
         "tcl" to "TCL",
-        "alcatel" to "Alcatel"
+        "alcatel" to "Alcatel",
+        "mi" to "Mi",
+        "hmd" to "HMD",
+        "micromax" to "Micromax",
+        "karbonn" to "Karbonn",
+        "rog" to "ROG",
+        "redmagic" to "RedMagic",
+        "lg" to "LG",
+        "htc" to "HTC",
+        "sharp" to "Sharp",
+        "wiko" to "Wiko",
+        "gionee" to "Gionee",
+        "coolpad" to "Coolpad",
+        "leeco" to "LeEco",
+        "benco" to "Benco",
+        "vsmart" to "Vsmart",
+        "acer" to "Acer",
+        "blackview" to "Blackview",
+        "doogee" to "Doogee",
+        "umidigi" to "Umidigi",
+        "oukitel" to "Oukitel",
+        "cubot" to "Cubot",
+        "symphony" to "Symphony",
+        "walton" to "Walton",
+        "cat" to "CAT",
+        "fairphone" to "Fairphone",
+        "xperia" to "Xperia"
+    )
+
+    private val CORPORATE_SIBLING_GROUPS: List<Set<String>> = listOf(
+        setOf("vivo", "iqoo"),
+        setOf("oppo", "realme", "oneplus"),
+        setOf("redmi", "poco", "xiaomi"),
+        setOf("infinix", "tecno", "itel"),
+        setOf("huawei", "honor"),
+        setOf("lenovo", "motorola"),
+        setOf("nokia", "hmd"),
+        setOf("nothing", "cmf"),
+        setOf("zte", "nubia")
     )
 
     // Sub-series -> parent brand implication when brand is omitted
@@ -152,7 +190,10 @@ object DisplayComboParser {
         "edge" to "Motorola",
         "razr" to "Motorola",
         "hot" to "Infinix",
-        "smart" to "Infinix"
+        "smart" to "Infinix",
+        "legion" to "Lenovo",
+        "blade" to "ZTE",
+        "xperia" to "Sony"
     )
 
     // Multi-word series tokens inherited when a sibling shorthand starts with a bare number (e.g. "13 Pro")
@@ -210,6 +251,13 @@ object DisplayComboParser {
         "zero introductory",
         "zero explanations",
         "zero extra messages",
+        "including unrelated oems",
+        "all brands including unrelated oems",
+        "unrelated cross-brand rebranded",
+        "shared sibling and unrelated cross-brand",
+        "same screen/body/part across different brands",
+        "lenovo, moto, motorola, zte, nubia, hmd, tcl",
+        "flipkart/amazon/meesho fits-also models",
         "ai mode reply for",
         "ask anything",
         "all mode"
@@ -281,7 +329,7 @@ object DisplayComboParser {
     )
 
     private val PHONE_BRAND_REGEX = Regex(
-        """\b(OPPO|VIVO|REALME|REDMI|XIAOMI|MI|POCO|SAMSUNG|GALAXY|ONEPLUS|ONE\s+PLUS|IQOO|MOTOROLA|MOTO|INFINIX|TECNO|ITEL|HONOR|HUAWEI|NOKIA|NOTHING|CMF|LAVA|GOOGLE|PIXEL|ASUS|ZTE|NUBIA|LENOVO|SONY|MEIZU|MICROMAX|KARBONN|ALCATEL|TCL|APPLE|IPHONE|NARZO|NORD|RENO|FIND|SPARK|POVA|CAMON)\b""",
+        """\b(OPPO|VIVO|REALME|REDMI|XIAOMI|MI|POCO|SAMSUNG|GALAXY|ONEPLUS|ONE\s+PLUS|IQOO|MOTOROLA|MOTO|INFINIX|TECNO|ITEL|HONOR|HUAWEI|NOKIA|HMD|NOTHING|CMF|LAVA|GOOGLE|PIXEL|ASUS|ROG|ZTE|NUBIA|REDMAGIC|LENOVO|LEGION|BLADE|SONY|XPERIA|MEIZU|MICROMAX|KARBONN|ALCATEL|TCL|APPLE|IPHONE|LG|HTC|SHARP|WIKO|GIONEE|COOLPAD|LEECO|BENCO|VSMART|ACER|BLACKVIEW|DOOGEE|UMIDIGI|OUKITEL|CUBOT|SYMPHONY|WALTON|CAT|FAIRPHONE|NARZO|NORD|RENO|FIND|SPARK|POVA|CAMON)\b""",
         RegexOption.IGNORE_CASE
     )
 
@@ -538,6 +586,8 @@ object DisplayComboParser {
             val marketTag = inferMarketTag(sectionHeading, contextLine, cand)
             val fitTag = inferFitTag(sectionHeading, contextLine)
             val tierTag = inferTierTag(sectionHeading, contextLine, isCoverPart) ?: defaultTierTag
+            val candBrandKey = canonicalBrandKey(cand)
+            val relation = resolveCrossBrandRelation(displayModel, cand)
             val incoming = CompatibleComboModel(
                 name = cand,
                 confidence = confidence,
@@ -546,7 +596,9 @@ object DisplayComboParser {
                 fitTag = fitTag,
                 variantNote = strippedVariantNote,
                 tierTag = tierTag,
-                hitCount = 1
+                hitCount = 1,
+                canonicalBrand = candBrandKey,
+                crossBrandRelation = relation
             )
 
             // Exact normalized match (with Pro+ <-> Pro Plus equivalence)
@@ -895,6 +947,15 @@ object DisplayComboParser {
             return ColonPrefixResult(skipLine = false, rightBody = right, defaultBrand = firstBrand)
         }
 
+        // Allow clean category prefixes (e.g. "Direct OEM:", "Sibling Brand:", "Unrelated Cross-Brand:", "Other Brands:")
+        // when the right side is a clean phone-model list without prose verbs.
+        val rightHasBrandModel = PHONE_BRAND_REGEX.containsMatchIn(right) &&
+            !INNER_PROSE_WORDS_REGEX.containsMatchIn(right) &&
+            !right.endsWith('.')
+        if (rightHasBrandModel && left.length <= 42 && !left.contains('?')) {
+            return ColonPrefixResult(skipLine = false, rightBody = right, defaultBrand = null)
+        }
+
         // Unknown non-brand colon prefix (e.g. prose/rule line) -> skip cleanly
         return ColonPrefixResult(skipLine = true, rightBody = "", defaultBrand = null)
     }
@@ -1026,6 +1087,61 @@ object DisplayComboParser {
         return PrefixContext(brand = brand, seriesPrefix = seriesPrefix)
     }
 
+    /**
+     * Resolves a canonical lowercase brand key for grouping and cross-brand comparison,
+     * unifying aliases (`moto` <-> `motorola`, `mi` <-> `xiaomi`, `rog` <-> `asus`,
+     * `redmagic` <-> `nubia`, `xperia` <-> `sony`, `iphone` <-> `apple`, `pixel` <-> `google`,
+     * `galaxy` <-> `samsung`, `legion` <-> `lenovo`, `blade` <-> `zte`) while preserving
+     * readable display labels like `"Moto G10 Power"`.
+     */
+    fun canonicalBrandKey(rawNameOrBrand: String): String {
+        val clean = rawNameOrBrand.replace(MULTI_SPACE, " ").trim()
+        if (clean.isEmpty()) return ""
+        val firstWord = clean.substringBefore(' ').lowercase(Locale.US)
+        val twoWords = clean.split(' ').take(2).joinToString(" ").lowercase(Locale.US)
+        val detected = BRAND_CANONICAL_MAP[twoWords]
+            ?: BRAND_CANONICAL_MAP[firstWord]
+            ?: SUBSERIES_TO_BRAND[firstWord]
+            ?: return ""
+        return when (detected.lowercase(Locale.US)) {
+            "moto", "motorola" -> "motorola"
+            "mi", "xiaomi" -> "xiaomi"
+            "rog", "asus" -> "asus"
+            "redmagic", "nubia" -> "nubia"
+            "xperia", "sony" -> "sony"
+            "iphone", "apple" -> "apple"
+            "pixel", "google" -> "google"
+            "galaxy", "samsung" -> "samsung"
+            "narzo", "realme" -> "realme"
+            "nord", "oneplus", "one plus" -> "oneplus"
+            "reno", "find", "oppo" -> "oppo"
+            "spark", "pova", "camon", "tecno" -> "tecno"
+            "hot", "smart", "infinix" -> "infinix"
+            "legion", "lenovo" -> "lenovo"
+            "blade", "zte" -> "zte"
+            else -> detected.lowercase(Locale.US)
+        }
+    }
+
+    /**
+     * Classifies whether a compatible candidate model belongs to the same brand, a corporate
+     * sibling brand (e.g. `Vivo <-> iQOO`, `Lenovo <-> Moto`), or an unrelated cross-brand
+     * OEM (e.g. `Vivo <-> Lenovo / Moto`, `Vivo <-> ZTE`).
+     */
+    fun resolveCrossBrandRelation(
+        masterModelOrBrand: String,
+        candidateModelOrBrand: String
+    ): CrossBrandRelation {
+        val masterKey = canonicalBrandKey(masterModelOrBrand)
+        val candKey = canonicalBrandKey(candidateModelOrBrand)
+        if (masterKey.isBlank() || candKey.isBlank()) return CrossBrandRelation.SAME_BRAND
+        if (masterKey == candKey) return CrossBrandRelation.SAME_BRAND
+        val sameCorporateGroup = CORPORATE_SIBLING_GROUPS.any { group ->
+            masterKey in group && candKey in group
+        }
+        return if (sameCorporateGroup) CrossBrandRelation.SIBLING_BRAND else CrossBrandRelation.CROSS_BRAND
+    }
+
     private fun applyInheritedPrefix(rawChunk: String, prefix: PrefixContext): String {
         val trimmed = rawChunk.trim()
         val brand = prefix.brand ?: return trimmed
@@ -1098,7 +1214,14 @@ object DisplayComboParser {
         val incomingIsYear = incomingParen != null && isYearParen(incomingParen)
         if (existingIsYear != incomingIsYear) return false
 
-        // Keep multi-word region+code parens like (China V2034A) separate from bare models
+        // Keep multi-word region+code parens like (China V2034A) and explicit region tags like (China)/(India)/(Global) separate from bare models
+        val existingInner = existingParen?.removeSurrounding("(", ")")?.trim()?.lowercase(Locale.US)
+        val incomingInner = incomingParen?.removeSurrounding("(", ")")?.trim()?.lowercase(Locale.US)
+        val regionTags = setOf("china", "cn", "india", "indian", "in", "global", "eu", "us", "intl", "international")
+        val existingIsRegion = existingInner != null && existingInner in regionTags
+        val incomingIsRegion = incomingInner != null && incomingInner in regionTags
+        if (existingIsRegion != incomingIsRegion) return false
+
         val existingIsRegionCode = existingParen != null && existingParen.contains(' ') && !NETWORK_SLASH_PAREN_REGEX.matches(existingParen.removeSurrounding("(", ")"))
         val incomingIsRegionCode = incomingParen != null && incomingParen.contains(' ') && !NETWORK_SLASH_PAREN_REGEX.matches(incomingParen.removeSurrounding("(", ")"))
         if (existingIsRegionCode != incomingIsRegionCode) return false
@@ -1167,6 +1290,12 @@ object DisplayComboParser {
         val mergedVariantNote = existing.variantNote?.takeIf { it.isNotBlank() }
             ?: incoming.variantNote?.takeIf { it.isNotBlank() }
 
+        val mergedBrand = existing.canonicalBrand.ifBlank { incoming.canonicalBrand }.ifBlank { canonicalBrandKey(rebuiltName) }
+        val mergedRelation = when {
+            existing.crossBrandRelation != CrossBrandRelation.SAME_BRAND -> existing.crossBrandRelation
+            else -> incoming.crossBrandRelation
+        }
+
         return CompatibleComboModel(
             name = rebuiltName,
             confidence = if (existing.confidence == ComboConfidence.SAME_CODE || incoming.confidence == ComboConfidence.SAME_CODE) {
@@ -1179,7 +1308,9 @@ object DisplayComboParser {
             fitTag = existing.fitTag ?: incoming.fitTag,
             variantNote = mergedVariantNote,
             tierTag = bestTier,
-            hitCount = if (incrementHit) existing.hitCount + 1 else maxOf(existing.hitCount, incoming.hitCount)
+            hitCount = if (incrementHit) existing.hitCount + 1 else maxOf(existing.hitCount, incoming.hitCount),
+            canonicalBrand = mergedBrand,
+            crossBrandRelation = mergedRelation
         )
     }
 

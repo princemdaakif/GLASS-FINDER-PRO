@@ -154,19 +154,19 @@ enum class SparePartType(
             val clean = model.trim()
             if (part.group == PartGroup.COVER) {
                 return listOf(
-                    "\"$clean\" exact same body dimensions, camera cutout and button placement compatible ${part.partTerms} phone models list — group as Brand Series: Model1, Model2",
-                    "\"$clean\" universal ${part.partTerms} compatibility list used by Indian wholesalers and online listings (Flipkart, Amazon, Meesho fits-also models) — list ALL matching phone models",
-                    "\"$clean\" shared cross-brand rebranded phones using the same ${part.partTerms} across Vivo, iQOO, OPPO, Realme, OnePlus, Redmi, POCO, Xiaomi, Samsung, Motorola, Infinix, Tecno, itel",
-                    "\"$clean\" global and China rebrand names, year variants, and 4G vs 5G body twins sharing identical outer size for ${part.partTerms}",
-                    "\"$clean\" complete master list of ALL remaining ${part.partTerms} compatible models not to miss (include every s, e, t, i, a, g, c, x, Pro, Plus, 4G, 5G sub-variant) grouped as 1. Direct Body Fit 2. Universal Case Listing 3. Verify Cutout"
+                    "\"$clean\" exact same body dimensions, camera cutout and button placement compatible ${part.partTerms} phone models list across ALL brands including unrelated OEMs — group as Brand Series: Model1, Model2",
+                    "\"$clean\" universal ${part.partTerms} compatibility chart used by Indian wholesalers and Flipkart/Amazon/Meesho fits-also models — include ALL same-brand and cross-brand matches",
+                    "\"$clean\" unrelated cross-brand rebranded and twin phones sharing the same ${part.partTerms} across Vivo, iQOO, OPPO, Realme, OnePlus, Redmi, POCO, Xiaomi, Samsung, Motorola, Moto, Lenovo, Infinix, Tecno, itel, Nokia, HMD, ZTE, Nubia, TCL",
+                    "\"$clean\" global and China rebrand names, carrier editions, year variants, and 4G vs 5G body twins (including Lenovo, Moto, Motorola, ZTE, Nubia, HMD, TCL) sharing identical outer size for ${part.partTerms}",
+                    "\"$clean\" complete master list of ALL remaining ${part.partTerms} compatible models not to miss (include every s, e, t, i, a, g, c, x, Standard, [G], Pro, Plus, 4G, 5G sub-variant across all brands) grouped as 1. Direct Body Fit 2. Universal Case Listing 3. Verify Cutout"
                 )
             }
             return listOf(
-                "\"$clean\" direct OEM service-pack compatible ${part.partTerms} models India and global as Brand Series: Model1, Model2",
-                "\"$clean\" universal aftermarket loose ${part.partTerms} compatibility chart models India wholesale",
-                "\"$clean\" shared cross-brand ${part.partTerms} twin models across Vivo/iQOO, OPPO/Realme/OnePlus, Redmi/POCO/Xiaomi, Samsung, Infinix/Tecno/itel, Motorola",
-                "\"$clean\" ${part.partTerms} OEM part code, chassis code, China/global rebrands and release-year variants",
-                "\"$clean\" all remaining ${part.partTerms} sub-variants (s/e/t/i/a/g/c/x/Pro/Plus/4G/5G) grouped as 1. Direct 2. Universal 3. Verify IC"
+                "\"$clean\" direct OEM service-pack compatible ${part.partTerms} models India and global across ALL brands including unrelated OEMs as Brand Series: Model1, Model2",
+                "\"$clean\" universal aftermarket loose ${part.partTerms} compatibility chart models India wholesale (same screen/body/part across different brands)",
+                "\"$clean\" shared sibling and unrelated cross-brand ${part.partTerms} twin models across Vivo, iQOO, OPPO, Realme, OnePlus, Redmi, POCO, Xiaomi, Samsung, Motorola, Moto, Lenovo, Infinix, Tecno, itel, Nokia, HMD, ZTE, Nubia, TCL",
+                "\"$clean\" ${part.partTerms} OEM part code, chassis code, China/global rebrands and release-year variants (including Lenovo, Moto, Motorola, ZTE, Nubia, HMD, TCL)",
+                "\"$clean\" all remaining ${part.partTerms} sub-variants (s/e/t/i/a/g/c/x/Standard/[G]/Pro/Plus/4G/5G) across all brands grouped as 1. Direct 2. Universal 3. Verify IC"
             )
         }
 

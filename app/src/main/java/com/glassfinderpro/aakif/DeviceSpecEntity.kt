@@ -40,7 +40,11 @@ data class DeviceSpec(
     val weight: String? = null,
     val colours: String? = null,
     val launchDate: String? = null,
-    val indiaPrice: String? = null
+    val indiaPrice: String? = null,
+    val dimensionsMm: String? = null,
+    val thicknessMm: Float? = null,
+    val screenToBodyPct: String? = null,
+    val batteryMah: String? = null
 ) {
     fun isTablet(): Boolean =
         deviceType.equals(DeviceSpecEntity.DEVICE_TYPE_TABLET, ignoreCase = true) ||
@@ -188,7 +192,11 @@ data class DeviceSpecEntity(
     val weight: String? = null,
     val colours: String? = null,
     val launchDate: String? = null,
-    val indiaPrice: String? = null
+    val indiaPrice: String? = null,
+    val dimensionsMm: String? = null,
+    val thicknessMm: Float? = null,
+    val screenToBodyPct: String? = null,
+    val batteryMah: String? = null
 ) {
     fun isTablet(): Boolean =
         deviceType.equals(DEVICE_TYPE_TABLET, ignoreCase = true) ||
@@ -271,7 +279,12 @@ data class DeviceSpecEntity(
             weight = weight?.takeIf { it.isNotBlank() },
             colours = colours?.takeIf { it.isNotBlank() },
             launchDate = launchDate?.takeIf { it.isNotBlank() },
-            indiaPrice = indiaPrice?.takeIf { it.isNotBlank() }
+            indiaPrice = indiaPrice?.takeIf { it.isNotBlank() },
+            dimensionsMm = dimensionsMm?.takeIf { it.isNotBlank() },
+            thicknessMm = thicknessMm?.takeIf { it in 4f..20f },
+            screenToBodyPct = screenToBodyPct?.takeIf { it.isNotBlank() }
+                ?: bodyToScreenPct.takeIf { it > 0.0 }?.let { String.format(Locale.US, "%.1f%%", it) },
+            batteryMah = batteryMah?.takeIf { it.isNotBlank() }
         )
     }
 

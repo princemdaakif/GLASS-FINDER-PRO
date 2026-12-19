@@ -114,6 +114,18 @@ data class SweepRoundSpec(
 )
 
 @Immutable
+enum class CrossBrandRelation(val label: String) {
+    SAME_BRAND("Same Brand"),
+    SIBLING_BRAND("Sibling"),
+    CROSS_BRAND("Cross-Brand");
+
+    companion object {
+        fun fromStored(raw: String?): CrossBrandRelation? =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) }
+    }
+}
+
+@Immutable
 data class CompatibleComboModel(
     val name: String,
     val confidence: ComboConfidence = ComboConfidence.VERIFY_FLEX,
@@ -122,7 +134,9 @@ data class CompatibleComboModel(
     val fitTag: String? = null,
     val variantNote: String? = null,
     val tierTag: String? = null,
-    val hitCount: Int = 1
+    val hitCount: Int = 1,
+    val canonicalBrand: String = "",
+    val crossBrandRelation: CrossBrandRelation = CrossBrandRelation.SAME_BRAND
 )
 
 @Immutable
@@ -388,8 +402,8 @@ object DisplayComboEngine {
         val meta = if (partType.isCover) {
             listOf(
                 "Exact Body" to "Direct",
-                "Case Charts" to "Universal",
-                "Body Twins" to "Universal",
+                "Cross-Brand Cases" to "Universal",
+                "All-Brand Twins" to "Universal",
                 "Rebrands" to "Verify Cutout",
                 "Master Sweep" to null
             )
@@ -658,6 +672,13 @@ object DisplayComboEngine {
                     'all remaining',
                     'sub-variants (s/e/t/i/a/g/c/x/pro/plus/4g/5g)',
                     'china/global rebrands and release-year variants',
+                    'including unrelated oems',
+                    'all brands including unrelated oems',
+                    'unrelated cross-brand rebranded',
+                    'shared sibling and unrelated cross-brand',
+                    'same screen/body/part across different brands',
+                    'lenovo, moto, motorola, zte, nubia, hmd, tcl',
+                    'flipkart/amazon/meesho fits-also models',
                     'ai mode reply for',
                     'ask anything',
                     'all mode'
@@ -1328,6 +1349,10 @@ object DisplayComboEngine {
                     if (!item.variantNote.isNullOrBlank()) put("variantNote", item.variantNote)
                     if (!item.tierTag.isNullOrBlank()) put("tierTag", item.tierTag)
                     if (item.hitCount > 1) put("hitCount", item.hitCount)
+                    if (item.canonicalBrand.isNotBlank()) put("canonicalBrand", item.canonicalBrand)
+                    if (item.crossBrandRelation != CrossBrandRelation.SAME_BRAND) {
+                        put("crossBrandRelation", item.crossBrandRelation.name)
+                    }
                 }
             )
         }
@@ -1397,6 +1422,10 @@ object DisplayComboEngine {
                 val variantNote = o.optString("variantNote").trim().takeIf { it.isNotEmpty() }
                 val tierTag = o.optString("tierTag").trim().takeIf { it.isNotEmpty() }
                 val hitCount = o.optInt("hitCount", 1).coerceAtLeast(1)
+                val storedBrand = o.optString("canonicalBrand").trim()
+                val resolvedBrand = storedBrand.ifBlank { DisplayComboParser.canonicalBrandKey(name) }
+                val storedRel = CrossBrandRelation.fromStored(o.optString("crossBrandRelation"))
+                val resolvedRel = storedRel ?: DisplayComboParser.resolveCrossBrandRelation(entity.displayModel, name)
                 models.add(
                     CompatibleComboModel(
                         name = name,
@@ -1406,7 +1435,9 @@ object DisplayComboEngine {
                         fitTag = fitTag,
                         variantNote = variantNote,
                         tierTag = tierTag,
-                        hitCount = hitCount
+                        hitCount = hitCount,
+                        canonicalBrand = resolvedBrand,
+                        crossBrandRelation = resolvedRel
                     )
                 )
             }

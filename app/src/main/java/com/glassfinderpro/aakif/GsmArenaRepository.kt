@@ -111,8 +111,10 @@ private val NON_DEVICE_HREF_REGEX = Regex(
     """(?i)(news|reviews|makers|search|glossary|compare|contact|privacy|terms|tipus|deals|coverage|network-bands|rumored|piccmp|vidcmp|battery-test)""",
     RegexOption.IGNORE_CASE
 )
-private val PHOTO_PAREN_STRIP_REGEX = Regex("""\s*\([^()]*\)\s*""")
+private val PHOTO_PAREN_STRIP_REGEX = Regex("""\s*(?:\([^()]*\)|\[[^\[\]]*])\s*""")
 private val PHOTO_TRAILING_NET_REGEX = Regex("""\s+\b(4G|5G)\b\s*$""", RegexOption.IGNORE_CASE)
+private val PHOTO_STANDARD_SUFFIX_REGEX = Regex("""\s+\bStandard\b(?:\s+Edition)?""", RegexOption.IGNORE_CASE)
+private val PHOTO_MOTO_PREFIX_REGEX = Regex("""^moto\s+""", RegexOption.IGNORE_CASE)
 private const val NEGATIVE_MISS_TTL_MS = 12L * 60L * 60L * 1_000L // 12 hours
 private val KNOWN_BRAND_TOKENS = setOf(
     "apple", "iphone", "ipad", "samsung", "galaxy", "xiaomi", "redmi", "poco",
@@ -2295,13 +2297,17 @@ class GsmArenaRepository private constructor(context: Context) {
             val miscModelsText = miscRows["models"].orEmpty()
                 .ifBlank { doc.selectFirst("td[data-spec=models], [data-spec=models]")?.text().orEmpty() }
 
-            // Body -> Dimensions -> Height × Width mm
-            val dimMatch = GSM_BODY_DIMENSIONS_REGEX.find(dimensionsText)
-                ?: DIMENSIONS_MM_REGEX.find(dimensionsText)
+            // Body -> Dimensions -> Height × Width × Thickness mm
+            val dim3Match = DIMENSIONS_MM_REGEX.find(dimensionsText)
+            val dimMatch = dim3Match ?: GSM_BODY_DIMENSIONS_REGEX.find(dimensionsText)
             val parsedH = dimMatch?.groupValues?.getOrNull(1)?.toDoubleOrNull()
             val parsedW = dimMatch?.groupValues?.getOrNull(2)?.toDoubleOrNull()
+            val parsedT = dim3Match?.groupValues?.getOrNull(3)?.toFloatOrNull()?.takeIf { it in 4f..20f }
             val heightMm = parsedH ?: (fallback?.heightMm ?: 0.0)
             val widthMm = parsedW ?: (fallback?.widthMm ?: 0.0)
+            val thicknessMm = parsedT ?: fallback?.thicknessMm
+            val dimensionsMm = formatDimensionsMmString(heightMm, widthMm, thicknessMm)
+                ?: fallback?.dimensionsMm
 
             // Display -> Size -> inches
             val parsedInches = GSM_DISPLAY_INCHES_REGEX.find(displaySizeText)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
@@ -2311,6 +2317,8 @@ class GsmArenaRepository private constructor(context: Context) {
                 ?: (fallback?.screenAreaCm2 ?: 0.0)
             val bodyPct = BODY_RATIO_PCT_REGEX.find(displaySizeText)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
                 ?: (fallback?.bodyToScreenPct ?: 0.0)
+            val screenToBodyPct = bodyPct.takeIf { it > 0.0 }?.let { String.format(Locale.US, "%.1f%%", it) }
+                ?: fallback?.screenToBodyPct
 
             val resolvedType = DeviceSpecEntity.inferDeviceType(title, displayInches, fallback?.deviceType)
             // Display -> Type -> Panel + strictly verified Curved / Flat (NEVER fake Flat when unknown)
@@ -2357,6 +2365,9 @@ class GsmArenaRepository private constructor(context: Context) {
                 capacityText = batteryTypeRaw,
                 chargingText = chargingRaw
             ) ?: fallback?.batteryCharging
+            val batteryMah = BATTERY_MAH_REGEX.find(batteryTypeRaw)?.groupValues?.getOrNull(1)?.let { "$it mAh" }
+                ?: BATTERY_MAH_REGEX.find(batteryCharging.orEmpty())?.groupValues?.getOrNull(1)?.let { "$it mAh" }
+                ?: fallback?.batteryMah
 
             val netRaw = networkRows["technology"].orEmpty()
                 .ifBlank { doc.selectFirst("[data-spec=nettech]")?.text().orEmpty() }
@@ -2437,7 +2448,11 @@ class GsmArenaRepository private constructor(context: Context) {
                 weight = weight,
                 colours = colours,
                 launchDate = launchDate,
-                indiaPrice = indiaPrice
+                indiaPrice = indiaPrice,
+                dimensionsMm = dimensionsMm,
+                thicknessMm = thicknessMm,
+                screenToBodyPct = screenToBodyPct,
+                batteryMah = batteryMah
             )
         }
 
@@ -2756,6 +2771,14 @@ class GsmArenaRepository private constructor(context: Context) {
             val (parsedH, parsedW) = extractBodyDimensionsMm(dimensionsCombined, isTablet)
             val finalH = if (parsedH > 0.0) parsedH else (fallback?.heightMm ?: 0.0)
             val finalW = if (parsedW > 0.0) parsedW else (fallback?.widthMm ?: 0.0)
+            val parsedThickness = DIMENSIONS_MM_REGEX.find(dimensionsCombined)?.groupValues?.getOrNull(3)
+                ?.toFloatOrNull()?.takeIf { it in 4f..20f }
+                ?: fallback?.thicknessMm
+            val spDimensionsMm = formatDimensionsMmString(finalH, finalW, parsedThickness)
+                ?: fallback?.dimensionsMm
+            val spScreenToBodyPct = BODY_RATIO_PCT_REGEX.find(displayCombined)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+                ?.let { String.format(Locale.US, "%.1f%%", it) }
+                ?: fallback?.screenToBodyPct
 
             val panel = extractDisplayPanelFromText(displayCombined) ?: fallback?.displayPanel
             val verifiedCurved = extractVerifiedCurvatureFromDisplayType(displayCombined)
@@ -2829,6 +2852,9 @@ class GsmArenaRepository private constructor(context: Context) {
                 capacityText = batterySizeRow,
                 chargingText = chargingParts
             ) ?: fallback?.batteryCharging
+            val spBatteryMah = BATTERY_MAH_REGEX.find(batterySizeRow)?.groupValues?.getOrNull(1)?.let { "$it mAh" }
+                ?: BATTERY_MAH_REGEX.find(batteryCharging.orEmpty())?.groupValues?.getOrNull(1)?.let { "$it mAh" }
+                ?: fallback?.batteryMah
 
             val netSupportList = buildList {
                 val v5g = specRows["5g"].orEmpty()
@@ -2897,7 +2923,11 @@ class GsmArenaRepository private constructor(context: Context) {
                 weight = weight,
                 colours = colours,
                 launchDate = launchDate,
-                indiaPrice = indiaPrice
+                indiaPrice = indiaPrice,
+                dimensionsMm = spDimensionsMm,
+                thicknessMm = parsedThickness,
+                screenToBodyPct = spScreenToBodyPct,
+                batteryMah = spBatteryMah
             )
         }
 
@@ -2968,6 +2998,14 @@ class GsmArenaRepository private constructor(context: Context) {
             val (hMm, wMm) = extractBodyDimensionsMm(briefAndTables, isTablet)
             val finalH = if (hMm > 0.0) hMm else (best?.heightMm ?: 0.0)
             val finalW = if (wMm > 0.0) wMm else (best?.widthMm ?: 0.0)
+            val dsThickness = DIMENSIONS_MM_REGEX.find(briefAndTables)?.groupValues?.getOrNull(3)
+                ?.toFloatOrNull()?.takeIf { it in 4f..20f }
+                ?: partialSpec?.thicknessMm
+            val dsDimensionsMm = formatDimensionsMmString(finalH, finalW, dsThickness)
+                ?: partialSpec?.dimensionsMm
+            val dsScreenToBodyPct = BODY_RATIO_PCT_REGEX.find(briefAndTables)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+                ?.let { String.format(Locale.US, "%.1f%%", it) }
+                ?: partialSpec?.screenToBodyPct
             val panel = extractDisplayPanelFromText(displayTypeRow)
                 ?: extractDisplayPanelFromText(briefAndTables)
             val verifiedCurved = extractVerifiedCurvatureFromDisplayType(displayTypeRow)
@@ -3003,6 +3041,9 @@ class GsmArenaRepository private constructor(context: Context) {
                 capacityText = specRows["capacity"] ?: specRows["battery"] ?: briefAndTables,
                 chargingText = specRows["fast charging"] ?: specRows["charging"].orEmpty()
             ) ?: partialSpec?.batteryCharging
+            val dsBatteryMah = BATTERY_MAH_REGEX.find(specRows["capacity"] ?: specRows["battery"] ?: batteryCharging.orEmpty())
+                ?.groupValues?.getOrNull(1)?.let { "$it mAh" }
+                ?: partialSpec?.batteryMah
             val rearCamera = (specRows["rear camera"] ?: specRows["primary camera"])?.let(::formatCameraSummary)
                 ?: partialSpec?.rearCamera
             val frontCamera = (specRows["front camera"] ?: specRows["secondary camera"])?.let(::formatCameraSummary)
@@ -3043,7 +3084,11 @@ class GsmArenaRepository private constructor(context: Context) {
                 weight = weight,
                 colours = colours,
                 launchDate = partialSpec?.launchDate,
-                indiaPrice = partialSpec?.indiaPrice
+                indiaPrice = partialSpec?.indiaPrice,
+                dimensionsMm = dsDimensionsMm,
+                thicknessMm = dsThickness,
+                screenToBodyPct = dsScreenToBodyPct,
+                batteryMah = dsBatteryMah
             )
         }
 
@@ -3177,8 +3222,29 @@ class GsmArenaRepository private constructor(context: Context) {
                 weight = base.weight?.takeIf { it.isNotBlank() } ?: incoming.weight?.takeIf { it.isNotBlank() },
                 colours = base.colours?.takeIf { it.isNotBlank() } ?: incoming.colours?.takeIf { it.isNotBlank() },
                 launchDate = base.launchDate?.takeIf { it.isNotBlank() } ?: incoming.launchDate?.takeIf { it.isNotBlank() },
-                indiaPrice = base.indiaPrice?.takeIf { it.isNotBlank() } ?: incoming.indiaPrice?.takeIf { it.isNotBlank() }
+                indiaPrice = base.indiaPrice?.takeIf { it.isNotBlank() } ?: incoming.indiaPrice?.takeIf { it.isNotBlank() },
+                dimensionsMm = base.dimensionsMm?.takeIf { it.isNotBlank() }
+                    ?: incoming.dimensionsMm?.takeIf { it.isNotBlank() }
+                    ?: formatDimensionsMmString(mergedHeight, mergedWidth, base.thicknessMm ?: incoming.thicknessMm),
+                thicknessMm = base.thicknessMm?.takeIf { it in 4f..20f } ?: incoming.thicknessMm?.takeIf { it in 4f..20f },
+                screenToBodyPct = base.screenToBodyPct?.takeIf { it.isNotBlank() }
+                    ?: incoming.screenToBodyPct?.takeIf { it.isNotBlank() }
+                    ?: mergedBodyPct.takeIf { it > 0.0 }?.let { String.format(Locale.US, "%.1f%%", it) },
+                batteryMah = base.batteryMah?.takeIf { it.isNotBlank() } ?: incoming.batteryMah?.takeIf { it.isNotBlank() }
             )
+        }
+
+        internal fun formatDimensionsMmString(
+            heightMm: Double,
+            widthMm: Double,
+            thicknessMm: Float?
+        ): String? {
+            if (heightMm !in 100.0..360.0 || widthMm !in 45.0..260.0) return null
+            return if (thicknessMm != null && thicknessMm in 4f..20f) {
+                String.format(Locale.US, "%.1f × %.1f × %.1f mm", heightMm, widthMm, thicknessMm)
+            } else {
+                String.format(Locale.US, "%.1f × %.1f mm", heightMm, widthMm)
+            }
         }
 
         private fun cleanYesPrefix(raw: String): String {
@@ -3339,26 +3405,46 @@ class GsmArenaRepository private constructor(context: Context) {
             val base = rawModel.trim().replace(MULTI_WHITESPACE_REGEX, " ")
             if (base.isEmpty()) return emptyList()
 
-            val noParens = base.replace(PHOTO_PAREN_STRIP_REGEX, " ")
+            val noTags = base.replace(PHOTO_PAREN_STRIP_REGEX, " ")
+                .replace(PHOTO_STANDARD_SUFFIX_REGEX, " ")
                 .replace(MULTI_WHITESPACE_REGEX, " ")
                 .trim()
-            val plusExpanded = noParens.replace("+", " Plus ")
+            val motorolaExpanded = if (PHOTO_MOTO_PREFIX_REGEX.containsMatchIn(noTags)) {
+                "Motorola ${noTags.replace(MULTI_WHITESPACE_REGEX, " ").trim()}"
+            } else {
+                ""
+            }
+            val plusExpanded = noTags.replace("+", " Plus ")
                 .replace(MULTI_WHITESPACE_REGEX, " ")
                 .trim()
+            val motorolaPlusExpanded = if (motorolaExpanded.isNotEmpty()) {
+                motorolaExpanded.replace("+", " Plus ")
+                    .replace(MULTI_WHITESPACE_REGEX, " ")
+                    .trim()
+            } else {
+                ""
+            }
             val plusNoNet = plusExpanded.replace(PHOTO_TRAILING_NET_REGEX, "").trim()
-            val baseNoNet = noParens.replace(PHOTO_TRAILING_NET_REGEX, "").trim()
+            val baseNoNet = noTags.replace(PHOTO_TRAILING_NET_REGEX, "").trim()
 
-            // Prefer expanded "Plus" first for '+' models so GSMArena/Smartprix match cleanly
+            // Prefer Motorola-expanded and Plus-expanded slugs for GSMArena/Smartprix while keeping display names untouched
+            if (motorolaPlusExpanded.isNotEmpty() && motorolaPlusExpanded.contains("Plus")) {
+                out.add(motorolaPlusExpanded)
+            }
+            if (motorolaExpanded.isNotEmpty()) {
+                out.add(motorolaExpanded)
+                out.add(motorolaExpanded.replace(PHOTO_TRAILING_NET_REGEX, "").trim())
+            }
             if (base.contains('+')) {
                 if (plusExpanded.isNotEmpty()) out.add(plusExpanded)
                 if (plusNoNet.isNotEmpty()) out.add(plusNoNet)
-                if (noParens.isNotEmpty()) out.add(noParens)
+                if (noTags.isNotEmpty()) out.add(noTags)
                 if (baseNoNet.isNotEmpty()) out.add(baseNoNet)
             } else {
-                if (noParens.isNotEmpty()) out.add(noParens)
+                if (noTags.isNotEmpty()) out.add(noTags)
                 if (baseNoNet.isNotEmpty()) out.add(baseNoNet)
             }
-            return out.filter { it.length >= 2 }.take(4)
+            return out.filter { it.length >= 2 }.take(5)
         }
 
         fun buildFallbackDeviceSpec(query: String): DeviceSpecEntity {

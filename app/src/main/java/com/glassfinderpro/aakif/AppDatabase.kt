@@ -16,9 +16,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MeiboCategoryEntity::class,
         NeMinuteCatalogEntity::class,
         CatalogSyncMetaEntity::class,
-        DisplayComboEntity::class
+        DisplayComboEntity::class,
+        PartFeedbackEntity::class
     ],
-    version = 13,
+    version = 14,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -27,6 +28,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun gsmArenaModelCardDao(): GsmArenaModelCardDao
     abstract fun catalogDao(): CatalogDao
     abstract fun displayComboDao(): DisplayComboDao
+    abstract fun partFeedbackDao(): PartFeedbackDao
 
     companion object {
         @Volatile
@@ -303,6 +305,33 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                addColumnIfMissing(db, "device_specs", "dimensionsMm", "TEXT")
+                addColumnIfMissing(db, "device_specs", "thicknessMm", "REAL")
+                addColumnIfMissing(db, "device_specs", "screenToBodyPct", "TEXT")
+                addColumnIfMissing(db, "device_specs", "batteryMah", "TEXT")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `part_feedback` (
+                        `masterKey` TEXT NOT NULL,
+                        `partType` TEXT NOT NULL,
+                        `candidateKey` TEXT NOT NULL,
+                        `thumbsUp` INTEGER NOT NULL DEFAULT 0,
+                        `thumbsDown` INTEGER NOT NULL DEFAULT 0,
+                        `userVote` INTEGER NOT NULL DEFAULT 0,
+                        `isHidden` INTEGER NOT NULL DEFAULT 0,
+                        `updatedAtMs` INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(`masterKey`, `partType`, `candidateKey`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_part_feedback_masterKey_partType` ON `part_feedback` (`masterKey`, `partType`)"
+                )
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -322,7 +351,8 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_9_10,
                         MIGRATION_10_11,
                         MIGRATION_11_12,
-                        MIGRATION_12_13
+                        MIGRATION_12_13,
+                        MIGRATION_13_14
                     )
                     // Note: in Room 2.7.0, fallbackToDestructiveMigration(dropAllTables = true)
                     // covers BOTH upgrades and downgrades; calling fallbackToDestructiveMigrationOnDowngrade

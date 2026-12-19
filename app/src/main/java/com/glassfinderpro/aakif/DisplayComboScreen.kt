@@ -49,17 +49,21 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Smartphone
+import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -212,13 +216,24 @@ private enum class HistoryPartFilter(
 }
 
 @Immutable
+private enum class ResultsViewMode(val label: String, val icon: ImageVector) {
+    COMPARE("Compare", Icons.Default.CompareArrows),
+    GRID("Grid", Icons.Default.GridView),
+    IMAGE("Image", Icons.Default.Image),
+    TABLE("Table", Icons.Default.TableChart)
+}
+
+@Immutable
 private enum class CompatibleModelFilter(val label: String) {
     ALL("All"),
+    SAME_BRAND("Same Brand"),
+    SIBLING("Sibling"),
+    CROSS_BRAND("Cross-Brand"),
     DIRECT("Direct"),
     UNIVERSAL("Universal"),
     VERIFY_IC("Verify IC"),
     VERIFY_CUTOUT("Verify Cutout"),
-    MATCHING_SPECS("Matching Specs"),
+    MATCHING_SPECS("Exact Specs"),
     EXACT_BODY("Exact Body"),
     INDIA("India"),
     GLOBAL("Global")
@@ -271,7 +286,8 @@ private fun DeviceSpecEntity.extractBodyDimensionsMm(): BodyDimensionsMm? {
     val h = verifiedHeightMm?.toDouble() ?: heightMm
     val w = verifiedWidthMm?.toDouble() ?: widthMm
     if (h !in 100.0..360.0 || w !in 45.0..260.0) return null
-    return BodyDimensionsMm(heightMm = h, widthMm = w, thicknessMm = null)
+    val t = thicknessMm?.toDouble()?.takeIf { it in 4.0..20.0 }
+    return BodyDimensionsMm(heightMm = h, widthMm = w, thicknessMm = t)
 }
 
 internal fun hasCoverDimensionMismatch(
@@ -392,9 +408,9 @@ fun DisplayComboScreen(
         if (isCoverMode) comboVm.coversSessionState.value else comboVm.sessionState.value
     }
 
-    val repository = remember {
-        DisplayComboRepository(AppDatabase.getDatabase(context).displayComboDao())
-    }
+    val db = remember { AppDatabase.getDatabase(context) }
+    val repository = remember { DisplayComboRepository(db.displayComboDao()) }
+    val feedbackDao = remember { db.partFeedbackDao() }
     val gsmRepo = remember { GsmArenaRepository.getInstance(context) }
     val allHistoryEntities by repository.observeRecent(500).collectAsStateWithLifecycle(initialValue = emptyList())
     val savedHistoryEntities = remember(allHistoryEntities, partGroup) {
@@ -2042,11 +2058,116 @@ fun DisplayComboScreen(
                                         exit = fadeOut(tween(140))
                                     ) {
                                         activeResult?.let { res ->
+                                            val feedbackFlow = remember(res.modelKey, res.sparePart) {
+                                                feedbackDao.observeForLookup(res.modelKey, res.sparePart.name)
+                                            }
+                                            val feedbackList by feedbackFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+                                            val feedbackMap = remember(feedbackList) {
+                                                feedbackList.associateBy { it.candidateKey }
+                                            }
+                                            var lastHiddenInfo by remember(res.modelKey, res.sparePart) {
+                                                mutableStateOf<Pair<String, String>?>(null)
+                                            }
+
+                                            val toggleVote: (String, Int) -> Unit = { candidateKey, voteDir ->
+                                                scope.launch(Dispatchers.IO) {
+                                                    val existing = feedbackDao.getOne(res.modelKey, res.sparePart.name, candidateKey)
+                                                        ?: PartFeedbackEntity(
+                                                            masterKey = res.modelKey,
+                                                            partType = res.sparePart.name,
+                                                            candidateKey = candidateKey
+                                                        )
+                                                    val newVote = if (existing.userVote == voteDir) 0 else voteDir
+                                                    var up = existing.thumbsUp
+                                                    var down = existing.thumbsDown
+                                                    if (existing.userVote == 1 && newVote != 1) up = (up - 1).coerceAtLeast(0)
+                                                    if (existing.userVote == -1 && newVote != -1) down = (down - 1).coerceAtLeast(0)
+                                                    if (existing.userVote != 1 && newVote == 1) up += 1
+                                                    if (existing.userVote != -1 && newVote == -1) down += 1
+                                                    feedbackDao.upsert(
+                                                        existing.copy(
+                                                            thumbsUp = up,
+                                                            thumbsDown = down,
+                                                            userVote = newVote,
+                                                            updatedAtMs = System.currentTimeMillis()
+                                                        )
+                                                    )
+                                                }
+                                            }
+
+                                            val hideCandidate: (String, String) -> Unit = { candidateKey, displayName ->
+                                                lastHiddenInfo = candidateKey to displayName
+                                                scope.launch(Dispatchers.IO) {
+                                                    val existing = feedbackDao.getOne(res.modelKey, res.sparePart.name, candidateKey)
+                                                        ?: PartFeedbackEntity(
+                                                            masterKey = res.modelKey,
+                                                            partType = res.sparePart.name,
+                                                            candidateKey = candidateKey
+                                                        )
+                                                    feedbackDao.upsert(
+                                                        existing.copy(
+                                                            isHidden = true,
+                                                            updatedAtMs = System.currentTimeMillis()
+                                                        )
+                                                    )
+                                                }
+                                            }
+
+                                            val undoLastHide: () -> Unit = {
+                                                val info = lastHiddenInfo
+                                                lastHiddenInfo = null
+                                                if (info != null) {
+                                                    scope.launch(Dispatchers.IO) {
+                                                        val existing = feedbackDao.getOne(res.modelKey, res.sparePart.name, info.first)
+                                                        if (existing != null) {
+                                                            feedbackDao.upsert(
+                                                                existing.copy(
+                                                                    isHidden = false,
+                                                                    updatedAtMs = System.currentTimeMillis()
+                                                                )
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            val restoreAllHidden: () -> Unit = {
+                                                lastHiddenInfo = null
+                                                scope.launch(Dispatchers.IO) {
+                                                    feedbackDao.restoreHiddenForLookup(res.modelKey, res.sparePart.name)
+                                                }
+                                                showSnackbar("Restored hidden models")
+                                            }
+
+                                            val shareWhatsApp: () -> Unit = {
+                                                val text = buildShareText(res)
+                                                val waIntent = Intent(Intent.ACTION_SEND).apply {
+                                                    type = "text/plain"
+                                                    setPackage("com.whatsapp")
+                                                    putExtra(Intent.EXTRA_TEXT, text)
+                                                }
+                                                val fallbackIntent = Intent(Intent.ACTION_SEND).apply {
+                                                    type = "text/plain"
+                                                    putExtra(Intent.EXTRA_TEXT, text)
+                                                }
+                                                runCatching {
+                                                    context.startActivity(waIntent)
+                                                }.onFailure {
+                                                    runCatching {
+                                                        context.startActivity(
+                                                            Intent.createChooser(fallbackIntent, "Share ${res.displayModel} ${res.sparePart.label}")
+                                                        )
+                                                    }
+                                                }
+                                            }
+
                                             MasterCompatibilityCard(
                                                 result = res,
                                                 sources = activeSources,
                                                 masterSpec = masterSpec,
                                                 deviceSpecs = deviceSpecs,
+                                                feedbackMap = feedbackMap,
+                                                lastHiddenName = lastHiddenInfo?.second,
                                                 isStreaming = isSearching,
                                                 showRawExcerpt = showRawExcerpt,
                                                 onToggleExcerpt = { showRawExcerpt = !showRawExcerpt },
@@ -2069,9 +2190,15 @@ fun DisplayComboScreen(
                                                         )
                                                     }
                                                 },
+                                                onShareWhatsApp = shareWhatsApp,
                                                 onRecheckLive = { triggerLiveLookup(res.displayModel, res.sparePart) },
                                                 onViewSource = { showLiveWebView = true },
-                                                onSearchCode = { code -> submitCodeLookup(code, res.sparePart) }
+                                                onSearchCode = { code -> submitCodeLookup(code, res.sparePart) },
+                                                onThumbsUp = { key -> toggleVote(key, 1) },
+                                                onThumbsDown = { key -> toggleVote(key, -1) },
+                                                onHideModel = hideCandidate,
+                                                onUndoHide = undoLastHide,
+                                                onRestoreHidden = restoreAllHidden
                                             )
                                         }
                                     }
@@ -2611,15 +2738,23 @@ private fun MasterCompatibilityCard(
     sources: List<String>,
     masterSpec: DeviceSpecEntity?,
     deviceSpecs: Map<String, DeviceSpecEntity?>,
+    feedbackMap: Map<String, PartFeedbackEntity>,
+    lastHiddenName: String?,
     isStreaming: Boolean,
     showRawExcerpt: Boolean,
     onToggleExcerpt: () -> Unit,
     onCopyAll: () -> Unit,
     onCopySingle: (String) -> Unit,
     onShare: () -> Unit,
+    onShareWhatsApp: () -> Unit,
     onRecheckLive: () -> Unit,
     onViewSource: () -> Unit,
-    onSearchCode: (String) -> Unit
+    onSearchCode: (String) -> Unit,
+    onThumbsUp: (String) -> Unit,
+    onThumbsDown: (String) -> Unit,
+    onHideModel: (String, String) -> Unit,
+    onUndoHide: () -> Unit,
+    onRestoreHidden: () -> Unit
 ) {
     val colors = NeoTheme.colors
     val hasLiveModels = !result.fromCache && result.compatibleModels.isNotEmpty()
@@ -2780,45 +2915,73 @@ private fun MasterCompatibilityCard(
                 }
                 val amberWarningColor = Color(0xFFF59E0B)
 
-                val filterCounts by remember(result.compatibleModels, result.sparePart, deviceSpecs, masterTech, masterInches, masterDims) {
+                val visibleModels = remember(result.compatibleModels, feedbackMap) {
+                    result.compatibleModels.filter { item ->
+                        val key = DisplayComboEngine.normalizeModelKey(item.name)
+                        feedbackMap[key]?.isHidden != true
+                    }
+                }
+                val hiddenCount = (result.compatibleModels.size - visibleModels.size).coerceAtLeast(0)
+
+                val filterCounts by remember(visibleModels, result.sparePart, deviceSpecs, masterTech, masterInches, masterDims, result.displayModel) {
                     derivedStateOf {
+                        val sameBrandCount = visibleModels.count { item ->
+                            val rel = item.crossBrandRelation.takeIf { it != CrossBrandRelation.SAME_BRAND || item.canonicalBrand.isNotBlank() }
+                                ?: DisplayComboParser.resolveCrossBrandRelation(result.displayModel, item.name)
+                            rel == CrossBrandRelation.SAME_BRAND
+                        }
+                        val siblingCount = visibleModels.count { item ->
+                            val rel = item.crossBrandRelation.takeIf { it != CrossBrandRelation.SAME_BRAND || item.canonicalBrand.isNotBlank() }
+                                ?: DisplayComboParser.resolveCrossBrandRelation(result.displayModel, item.name)
+                            rel == CrossBrandRelation.SIBLING_BRAND
+                        }
+                        val crossBrandCount = visibleModels.count { item ->
+                            val rel = item.crossBrandRelation.takeIf { it != CrossBrandRelation.SAME_BRAND || item.canonicalBrand.isNotBlank() }
+                                ?: DisplayComboParser.resolveCrossBrandRelation(result.displayModel, item.name)
+                            rel == CrossBrandRelation.CROSS_BRAND
+                        }
                         val matchingSpecsCount = if (result.sparePart == SparePartType.DISPLAY) {
-                            result.compatibleModels.count { item ->
+                            visibleModels.count { item ->
                                 val spec = deviceSpecs[DisplayComboEngine.normalizeModelKey(item.name)]
                                 val itemTech = normalizeDisplayTech(spec?.displayPanel)
                                 val itemInches = spec?.displayInches ?: 0.0
                                 !hasDisplaySpecMismatch(result.sparePart, masterTech, masterInches, itemTech, itemInches)
                             }
                         } else {
-                            result.compatibleModels.size
+                            visibleModels.size
                         }
                         val exactBodyCount = if (result.sparePart.isCover) {
-                            result.compatibleModels.count { item ->
+                            visibleModels.count { item ->
                                 val spec = deviceSpecs[DisplayComboEngine.normalizeModelKey(item.name)]
                                 !hasCoverDimensionMismatch(result.sparePart, masterDims, spec?.extractBodyDimensionsMm())
                             }
                         } else {
-                            result.compatibleModels.size
+                            visibleModels.size
                         }
-                        val bodyMismatchCount = result.compatibleModels.size - exactBodyCount
-                        val mismatchCount = result.compatibleModels.size - matchingSpecsCount
-                        val directCount = result.compatibleModels.count { it.tierTag.equals("Direct", ignoreCase = true) }
-                        val universalCount = result.compatibleModels.count { it.tierTag.equals("Universal", ignoreCase = true) }
-                        val verifyIcCount = result.compatibleModels.count { it.tierTag.equals("Verify IC", ignoreCase = true) }
-                        val verifyCutoutCount = result.compatibleModels.count { it.tierTag.equals("Verify Cutout", ignoreCase = true) }
-                        val india = result.compatibleModels.count { it.marketTag.equals("India", ignoreCase = true) }
-                        val global = result.compatibleModels.count { it.marketTag.equals("Global", ignoreCase = true) }
+                        val bodyMismatchCount = visibleModels.size - exactBodyCount
+                        val mismatchCount = visibleModels.size - matchingSpecsCount
+                        val directCount = visibleModels.count { it.tierTag.equals("Direct", ignoreCase = true) }
+                        val universalCount = visibleModels.count { it.tierTag.equals("Universal", ignoreCase = true) }
+                        val verifyIcCount = visibleModels.count { it.tierTag.equals("Verify IC", ignoreCase = true) }
+                        val verifyCutoutCount = visibleModels.count { it.tierTag.equals("Verify Cutout", ignoreCase = true) }
+                        val india = visibleModels.count { it.marketTag.equals("India", ignoreCase = true) }
+                        val global = visibleModels.count { it.marketTag.equals("Global", ignoreCase = true) }
                         buildList {
-                            add(Triple(CompatibleModelFilter.ALL, "All (${result.compatibleModels.size})", true))
+                            add(Triple(CompatibleModelFilter.ALL, "All (${visibleModels.size})", true))
+                            if (sameBrandCount > 0 && (siblingCount > 0 || crossBrandCount > 0)) {
+                                add(Triple(CompatibleModelFilter.SAME_BRAND, "Same Brand ($sameBrandCount)", true))
+                            }
+                            if (siblingCount > 0) add(Triple(CompatibleModelFilter.SIBLING, "Sibling ($siblingCount)", true))
+                            if (crossBrandCount > 0) add(Triple(CompatibleModelFilter.CROSS_BRAND, "Cross-Brand ($crossBrandCount)", true))
                             if (directCount > 0) add(Triple(CompatibleModelFilter.DIRECT, "Direct ($directCount)", true))
                             if (universalCount > 0) add(Triple(CompatibleModelFilter.UNIVERSAL, "Universal ($universalCount)", true))
                             if (result.sparePart.isCover) {
-                                if (verifyCutoutCount > 0) add(Triple(CompatibleModelFilter.VERIFY_CUTOUT, "Verify Cutout ($verifyCutoutCount)", true))
+                                if (verifyCutoutCount > 0) add(Triple(CompatibleModelFilter.VERIFY_CUTOUT, "Verify ($verifyCutoutCount)", true))
                                 if (bodyMismatchCount > 0) add(Triple(CompatibleModelFilter.EXACT_BODY, "Exact Body ($exactBodyCount)", true))
                             } else {
-                                if (verifyIcCount > 0) add(Triple(CompatibleModelFilter.VERIFY_IC, "Verify IC ($verifyIcCount)", true))
+                                if (verifyIcCount > 0) add(Triple(CompatibleModelFilter.VERIFY_IC, "Verify ($verifyIcCount)", true))
                                 if (result.sparePart == SparePartType.DISPLAY && mismatchCount > 0) {
-                                    add(Triple(CompatibleModelFilter.MATCHING_SPECS, "Matching Specs ($matchingSpecsCount)", true))
+                                    add(Triple(CompatibleModelFilter.MATCHING_SPECS, "Exact Specs ($matchingSpecsCount)", true))
                                 }
                             }
                             if (india > 0) add(Triple(CompatibleModelFilter.INDIA, "India ($india)", true))
@@ -2830,40 +2993,149 @@ private fun MasterCompatibilityCard(
                 var activeFilter by remember(result.modelKey, result.sparePart) {
                     mutableStateOf(CompatibleModelFilter.ALL)
                 }
+                var activeViewMode by remember(result.modelKey, result.sparePart) {
+                    mutableStateOf(ResultsViewMode.GRID)
+                }
                 var activeVariantNoteItem by remember { mutableStateOf<CompatibleComboModel?>(null) }
 
-                val filteredModels by remember(result.compatibleModels, activeFilter, result.sparePart, deviceSpecs, masterTech, masterInches, masterDims) {
+                val filteredModels by remember(visibleModels, activeFilter, result.sparePart, deviceSpecs, masterTech, masterInches, masterDims, result.displayModel) {
                     derivedStateOf {
                         when (activeFilter) {
-                            CompatibleModelFilter.ALL -> result.compatibleModels
-                            CompatibleModelFilter.DIRECT -> result.compatibleModels.filter { it.tierTag.equals("Direct", ignoreCase = true) }
-                            CompatibleModelFilter.UNIVERSAL -> result.compatibleModels.filter { it.tierTag.equals("Universal", ignoreCase = true) }
-                            CompatibleModelFilter.VERIFY_IC -> result.compatibleModels.filter { it.tierTag.equals("Verify IC", ignoreCase = true) }
-                            CompatibleModelFilter.VERIFY_CUTOUT -> result.compatibleModels.filter { it.tierTag.equals("Verify Cutout", ignoreCase = true) }
-                            CompatibleModelFilter.MATCHING_SPECS -> result.compatibleModels.filter { item ->
+                            CompatibleModelFilter.ALL -> visibleModels
+                            CompatibleModelFilter.SAME_BRAND -> visibleModels.filter { item ->
+                                val rel = item.crossBrandRelation.takeIf { it != CrossBrandRelation.SAME_BRAND || item.canonicalBrand.isNotBlank() }
+                                    ?: DisplayComboParser.resolveCrossBrandRelation(result.displayModel, item.name)
+                                rel == CrossBrandRelation.SAME_BRAND
+                            }
+                            CompatibleModelFilter.SIBLING -> visibleModels.filter { item ->
+                                val rel = item.crossBrandRelation.takeIf { it != CrossBrandRelation.SAME_BRAND || item.canonicalBrand.isNotBlank() }
+                                    ?: DisplayComboParser.resolveCrossBrandRelation(result.displayModel, item.name)
+                                rel == CrossBrandRelation.SIBLING_BRAND
+                            }
+                            CompatibleModelFilter.CROSS_BRAND -> visibleModels.filter { item ->
+                                val rel = item.crossBrandRelation.takeIf { it != CrossBrandRelation.SAME_BRAND || item.canonicalBrand.isNotBlank() }
+                                    ?: DisplayComboParser.resolveCrossBrandRelation(result.displayModel, item.name)
+                                rel == CrossBrandRelation.CROSS_BRAND
+                            }
+                            CompatibleModelFilter.DIRECT -> visibleModels.filter { it.tierTag.equals("Direct", ignoreCase = true) }
+                            CompatibleModelFilter.UNIVERSAL -> visibleModels.filter { it.tierTag.equals("Universal", ignoreCase = true) }
+                            CompatibleModelFilter.VERIFY_IC -> visibleModels.filter { it.tierTag.equals("Verify IC", ignoreCase = true) }
+                            CompatibleModelFilter.VERIFY_CUTOUT -> visibleModels.filter { it.tierTag.equals("Verify Cutout", ignoreCase = true) }
+                            CompatibleModelFilter.MATCHING_SPECS -> visibleModels.filter { item ->
                                 val spec = deviceSpecs[DisplayComboEngine.normalizeModelKey(item.name)]
                                 val itemTech = normalizeDisplayTech(spec?.displayPanel)
                                 val itemInches = spec?.displayInches ?: 0.0
                                 !hasDisplaySpecMismatch(result.sparePart, masterTech, masterInches, itemTech, itemInches)
                             }
-                            CompatibleModelFilter.EXACT_BODY -> result.compatibleModels.filter { item ->
+                            CompatibleModelFilter.EXACT_BODY -> visibleModels.filter { item ->
                                 val spec = deviceSpecs[DisplayComboEngine.normalizeModelKey(item.name)]
                                 !hasCoverDimensionMismatch(result.sparePart, masterDims, spec?.extractBodyDimensionsMm())
                             }
-                            CompatibleModelFilter.INDIA -> result.compatibleModels.filter { it.marketTag.equals("India", ignoreCase = true) }
-                            CompatibleModelFilter.GLOBAL -> result.compatibleModels.filter { it.marketTag.equals("Global", ignoreCase = true) }
+                            CompatibleModelFilter.INDIA -> visibleModels.filter { it.marketTag.equals("India", ignoreCase = true) }
+                            CompatibleModelFilter.GLOBAL -> visibleModels.filter { it.marketTag.equals("Global", ignoreCase = true) }
                         }
                     }
                 }
 
-                Text(
-                    text = if (activeFilter == CompatibleModelFilter.ALL) {
-                        "Matching Models (${result.compatibleModels.size})"
-                    } else {
-                        "Matching Models (${filteredModels.size} of ${result.compatibleModels.size})"
-                    },
-                    style = partsTextStyle(13f, FontWeight.Bold, colors.textPrimary, tabular = true)
-                )
+                // Toolbar row: Compatible Devices ({count}) + Compare | Grid | Image | Table segmented control
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (activeFilter == CompatibleModelFilter.ALL) {
+                                "Compatible Devices (${visibleModels.size})"
+                            } else {
+                                "Compatible (${filteredModels.size}/${visibleModels.size})"
+                            },
+                            style = partsTextStyle(13f, FontWeight.Bold, colors.textPrimary, tabular = true),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.secondaryCard,
+                        border = BorderStroke(0.5.dp, colors.border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("results_view_mode_switcher")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            ResultsViewMode.entries.forEach { mode ->
+                                val selected = activeViewMode == mode
+                                Surface(
+                                    onClick = { activeViewMode = mode },
+                                    shape = RoundedCornerShape(9.dp),
+                                    color = if (selected) colors.accent else Color.Transparent,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 36.dp)
+                                        .testTag("view_mode_${mode.name.lowercase(Locale.US)}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
+                                    ) {
+                                        Icon(
+                                            imageVector = mode.icon,
+                                            contentDescription = mode.label,
+                                            tint = if (selected) Color.White else colors.textSecondary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = mode.label,
+                                            style = partsTextStyle(
+                                                10.5f,
+                                                if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                if (selected) Color.White else colors.textSecondary
+                                            ),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Inline Undo banner after hiding a row
+                if (!lastHiddenName.isNullOrBlank() && hiddenCount > 0) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.secondaryCard,
+                        border = BorderStroke(0.5.dp, colors.accent.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Hidden: $lastHiddenName",
+                                style = partsTextStyle(11.5f, FontWeight.Medium, colors.textSecondary),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = onUndoHide) {
+                                Text("Undo", style = partsTextStyle(12f, FontWeight.Bold, colors.accent))
+                            }
+                        }
+                    }
+                }
 
                 if (filterCounts.size > 1) {
                     LazyRow(
@@ -2902,187 +3174,461 @@ private fun MasterCompatibilityCard(
                     }
                 }
 
-                val rows = remember(filteredModels) { filteredModels.chunked(3) }
-
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.testTag("compatible_models_3col_grid")
-                ) {
-                    rows.forEach { rowItems ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            rowItems.forEach { item ->
-                                val spec = deviceSpecs[DisplayComboEngine.normalizeModelKey(item.name)]
-                                val isConfirmedSameCode = item.confidence == ComboConfidence.SAME_CODE
+                when (activeViewMode) {
+                    ResultsViewMode.TABLE -> {
+                        val masterDimsObj = masterSpec?.extractBodyDimensionsMm()
+                        val masterRow = remember(result.displayModel, result.modelKey, masterSpec) {
+                            PartsTableRow(
+                                modelKey = result.modelKey,
+                                name = result.displayModel,
+                                isMaster = true,
+                                canonicalBrand = DisplayComboParser.canonicalBrandKey(result.displayModel),
+                                crossBrandRelation = CrossBrandRelation.SAME_BRAND,
+                                displayInches = masterSpec?.displayInches ?: 0.0,
+                                heightMm = masterDimsObj?.heightMm ?: 0.0,
+                                widthMm = masterDimsObj?.widthMm ?: 0.0,
+                                thicknessMm = masterSpec?.thicknessMm,
+                                screenToBodyPct = masterSpec?.screenToBodyPct
+                                    ?: masterSpec?.bodyToScreenPct?.takeIf { it > 0.0 }?.let { String.format(Locale.US, "%.1f%%", it) },
+                                screenAreaCm2 = masterSpec?.screenAreaCm2 ?: 0.0,
+                                batteryMah = masterSpec?.batteryMah,
+                                displayPanel = masterSpec?.displayPanel,
+                                imageUrl = masterSpec?.imageUrl,
+                                gsmArenaUrl = masterSpec?.gsmArenaUrl,
+                                specFetched = masterSpec != null,
+                                spec = masterSpec
+                            )
+                        }
+                        val candidateRows = remember(filteredModels, deviceSpecs, feedbackMap, masterTech, masterInches, masterDimsObj, result.sparePart, result.displayModel) {
+                            filteredModels.map { item ->
+                                val key = DisplayComboEngine.normalizeModelKey(item.name)
+                                val spec = deviceSpecs[key]
+                                val dims = spec?.extractBodyDimensionsMm()
                                 val itemInches = spec?.displayInches ?: 0.0
                                 val itemTech = normalizeDisplayTech(spec?.displayPanel)
+                                val fb = feedbackMap[key]
+                                val rel = item.crossBrandRelation.takeIf { it != CrossBrandRelation.SAME_BRAND || item.canonicalBrand.isNotBlank() }
+                                    ?: DisplayComboParser.resolveCrossBrandRelation(result.displayModel, item.name)
+                                PartsTableRow(
+                                    modelKey = key,
+                                    name = item.name,
+                                    isMaster = false,
+                                    canonicalBrand = item.canonicalBrand.ifBlank { DisplayComboParser.canonicalBrandKey(item.name) },
+                                    crossBrandRelation = rel,
+                                    tierTag = item.tierTag,
+                                    marketTag = item.marketTag,
+                                    variantNote = item.variantNote,
+                                    hitCount = item.hitCount,
+                                    displayInches = itemInches,
+                                    heightMm = dims?.heightMm ?: 0.0,
+                                    widthMm = dims?.widthMm ?: 0.0,
+                                    thicknessMm = spec?.thicknessMm,
+                                    screenToBodyPct = spec?.screenToBodyPct
+                                        ?: spec?.bodyToScreenPct?.takeIf { it > 0.0 }?.let { String.format(Locale.US, "%.1f%%", it) },
+                                    screenAreaCm2 = spec?.screenAreaCm2 ?: 0.0,
+                                    batteryMah = spec?.batteryMah,
+                                    displayPanel = spec?.displayPanel,
+                                    imageUrl = spec?.imageUrl,
+                                    gsmArenaUrl = spec?.gsmArenaUrl,
+                                    specFetched = spec != null,
+                                    isSizeMismatch = result.sparePart == SparePartType.DISPLAY &&
+                                        masterInches > 0.0 && itemInches > 0.0 &&
+                                        kotlin.math.abs(itemInches - masterInches) >= 0.08,
+                                    isBodyMismatch = hasCoverDimensionMismatch(result.sparePart, masterDimsObj, dims),
+                                    isPanelMismatch = result.sparePart == SparePartType.DISPLAY &&
+                                        masterTech != null && itemTech != null && masterTech != itemTech,
+                                    thumbsUp = fb?.thumbsUp ?: 0,
+                                    thumbsDown = fb?.thumbsDown ?: 0,
+                                    userVote = fb?.userVote ?: 0,
+                                    spec = spec
+                                )
+                            }
+                        }
+
+                        PartsTableView(
+                            masterRow = masterRow,
+                            candidateRows = candidateRows,
+                            sparePart = result.sparePart,
+                            hiddenCount = hiddenCount,
+                            onRestoreHidden = onRestoreHidden,
+                            onThumbsUp = { onThumbsUp(it.modelKey) },
+                            onThumbsDown = { onThumbsDown(it.modelKey) },
+                            onHideRow = { onHideModel(it.modelKey, it.name) },
+                            onCopySingle = onCopySingle,
+                            onCopyList = onCopyAll,
+                            onShareWhatsApp = onShareWhatsApp,
+                            onRecheckLive = onRecheckLive,
+                            onViewSource = onViewSource
+                        )
+                    }
+
+                    ResultsViewMode.IMAGE -> {
+                        val imageRows = remember(filteredModels) { filteredModels.chunked(2) }
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.testTag("compatible_models_2col_image")
+                        ) {
+                            imageRows.forEach { rowItems ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    rowItems.forEach { item ->
+                                        val key = DisplayComboEngine.normalizeModelKey(item.name)
+                                        val spec = deviceSpecs[key]
+                                        val itemDims = spec?.extractBodyDimensionsMm()
+                                        val rel = item.crossBrandRelation.takeIf { it != CrossBrandRelation.SAME_BRAND || item.canonicalBrand.isNotBlank() }
+                                            ?: DisplayComboParser.resolveCrossBrandRelation(result.displayModel, item.name)
+                                        Surface(
+                                            onClick = { onCopySingle(item.name) },
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = colors.secondaryCard,
+                                            border = BorderStroke(0.5.dp, colors.border),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                DevicePhotoThumbnail(
+                                                    imageUrl = spec?.imageUrl,
+                                                    contentDescription = item.name,
+                                                    fallbackPart = result.sparePart,
+                                                    width = 96.dp,
+                                                    height = 118.dp
+                                                )
+                                                Text(
+                                                    text = item.name,
+                                                    style = partsTextStyle(12f, FontWeight.Bold, colors.textPrimary),
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    textAlign = TextAlign.Center
+                                                )
+                                                val specMeta = buildList {
+                                                    if ((spec?.displayInches ?: 0.0) > 4.0) {
+                                                        add(String.format(Locale.US, "%.2f\"", spec?.displayInches ?: 0.0))
+                                                    }
+                                                    itemDims?.let { add(it.formatCompactNoUnit() + " mm") }
+                                                }.joinToString(" • ")
+                                                if (specMeta.isNotBlank()) {
+                                                    Text(
+                                                        text = specMeta,
+                                                        style = partsTextStyle(10f, FontWeight.Medium, colors.textSecondary, tabular = true),
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                if (rel != CrossBrandRelation.SAME_BRAND) {
+                                                    val relTint = if (rel == CrossBrandRelation.CROSS_BRAND) Color(0xFFA855F7) else Color(0xFF38BDF8)
+                                                    Surface(shape = CircleShape, color = relTint.copy(alpha = 0.16f)) {
+                                                        Text(
+                                                            text = rel.label,
+                                                            style = partsTextStyle(9.5f, FontWeight.Bold, relTint),
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (rowItems.size == 1) Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+
+                    ResultsViewMode.COMPARE -> {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.testTag("compatible_models_compare_list")
+                        ) {
+                            filteredModels.forEach { item ->
+                                val key = DisplayComboEngine.normalizeModelKey(item.name)
+                                val spec = deviceSpecs[key]
                                 val itemDims = spec?.extractBodyDimensionsMm()
-                                val hasCoverDimMismatch = hasCoverDimensionMismatch(result.sparePart, masterDims, itemDims)
-                                val hasDisplayPanelMismatch = result.sparePart == SparePartType.DISPLAY &&
+                                val itemInches = spec?.displayInches ?: 0.0
+                                val itemTech = normalizeDisplayTech(spec?.displayPanel)
+                                val dimMismatch = hasCoverDimensionMismatch(result.sparePart, masterDims, itemDims)
+                                val panelMismatch = result.sparePart == SparePartType.DISPLAY &&
                                     masterTech != null && itemTech != null && masterTech != itemTech
-                                val hasDisplaySizeMismatch = result.sparePart == SparePartType.DISPLAY &&
+                                val sizeMismatch = result.sparePart == SparePartType.DISPLAY &&
                                     masterInches > 0.0 && itemInches > 0.0 &&
                                     kotlin.math.abs(itemInches - masterInches) >= 0.08
-                                val hasAnySpecMismatch = hasDisplayPanelMismatch || hasDisplaySizeMismatch || hasCoverDimMismatch
-                                val panelMismatchLabel = if (hasDisplayPanelMismatch) "$itemTech ≠ $masterTech" else null
-                                val dimMismatchLabel = if (hasCoverDimMismatch && itemDims != null && masterDims != null) {
-                                    "${itemDims.formatCompactNoUnit()} ≠ ${masterDims.formatCompactNoUnit()} mm"
-                                } else null
-                                val sizeLabel = remember(spec, hasDisplaySizeMismatch, masterInches, result.sparePart, itemDims, hasCoverDimMismatch) {
-                                    if (result.sparePart.isCover && itemDims != null && !hasCoverDimMismatch) {
-                                        itemDims.formatShort()
-                                    } else if (itemInches > 0.0 && !result.sparePart.isCover) {
-                                        if (hasDisplaySizeMismatch) String.format(Locale.US, "%.2f\" ≠ %.2f\"", itemInches, masterInches)
-                                        else String.format(Locale.US, "%.2f\"", itemInches)
-                                    } else null
-                                }
-                                val borderColor = when {
-                                    hasAnySpecMismatch -> amberWarningColor.copy(alpha = 0.65f)
-                                    isConfirmedSameCode -> Color(0xFF22C55E).copy(alpha = 0.45f)
-                                    else -> colors.border
-                                }
-
+                                val rel = item.crossBrandRelation.takeIf { it != CrossBrandRelation.SAME_BRAND || item.canonicalBrand.isNotBlank() }
+                                    ?: DisplayComboParser.resolveCrossBrandRelation(result.displayModel, item.name)
+                                val hasWarn = dimMismatch || panelMismatch || sizeMismatch
                                 Surface(
                                     onClick = { onCopySingle(item.name) },
                                     shape = RoundedCornerShape(14.dp),
                                     color = colors.secondaryCard,
-                                    border = BorderStroke(if (hasAnySpecMismatch || isConfirmedSameCode) 1.dp else 0.5.dp, borderColor),
-                                    modifier = Modifier.weight(1f)
+                                    border = BorderStroke(if (hasWarn) 1.dp else 0.5.dp, if (hasWarn) amberWarningColor.copy(alpha = 0.65f) else colors.border),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 6.dp, vertical = 8.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
                                         DevicePhotoThumbnail(
                                             imageUrl = spec?.imageUrl,
                                             contentDescription = item.name,
                                             fallbackPart = result.sparePart,
-                                            width = 52.dp,
-                                            height = 66.dp
+                                            width = 46.dp,
+                                            height = 58.dp
                                         )
-                                        Text(
-                                            text = item.name,
-                                            style = partsTextStyle(11f, FontWeight.SemiBold, colors.textPrimary),
-                                            maxLines = 2,
-                                            minLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                            textAlign = TextAlign.Center
-                                        )
-                                        if (dimMismatchLabel != null) {
-                                            Surface(
-                                                shape = CircleShape,
-                                                color = amberWarningColor.copy(alpha = 0.16f),
-                                                modifier = Modifier.testTag("dim_mismatch_badge_${DisplayComboEngine.normalizeModelKey(item.name)}")
-                                            ) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                 Text(
-                                                    text = dimMismatchLabel,
-                                                    style = partsTextStyle(8.5f, FontWeight.Bold, amberWarningColor, tabular = true),
+                                                    text = item.name,
+                                                    style = partsTextStyle(12.5f, FontWeight.Bold, colors.textPrimary),
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                                    modifier = Modifier.weight(1f, fill = false)
                                                 )
+                                                if (rel != CrossBrandRelation.SAME_BRAND) {
+                                                    val relTint = if (rel == CrossBrandRelation.CROSS_BRAND) Color(0xFFA855F7) else Color(0xFF38BDF8)
+                                                    Surface(shape = CircleShape, color = relTint.copy(alpha = 0.16f)) {
+                                                        Text(
+                                                            text = rel.label,
+                                                            style = partsTextStyle(9f, FontWeight.Bold, relTint),
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
+                                                        )
+                                                    }
+                                                }
                                             }
-                                        }
-                                        if (panelMismatchLabel != null) {
-                                            Surface(
-                                                shape = CircleShape,
-                                                color = amberWarningColor.copy(alpha = 0.16f),
-                                                modifier = Modifier.testTag("panel_mismatch_badge_${DisplayComboEngine.normalizeModelKey(item.name)}")
-                                            ) {
-                                                Text(
-                                                    text = panelMismatchLabel,
-                                                    style = partsTextStyle(9f, FontWeight.Bold, amberWarningColor),
-                                                    maxLines = 1,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                )
+                                            val dispDelta = when {
+                                                masterInches > 0.0 && itemInches > 0.0 ->
+                                                    String.format(Locale.US, "Screen: %.2f\" vs %.2f\"", itemInches, masterInches)
+                                                itemInches > 0.0 -> String.format(Locale.US, "Screen: %.2f\"", itemInches)
+                                                else -> "Screen: pending"
                                             }
-                                        }
-                                        if (sizeLabel != null) {
+                                            val bodyDelta = when {
+                                                masterDims != null && itemDims != null ->
+                                                    "Body: ${itemDims.formatCompactNoUnit()} vs ${masterDims.formatCompactNoUnit()} mm"
+                                                itemDims != null -> "Body: ${itemDims.formatShort()}"
+                                                else -> "Body: pending"
+                                            }
                                             Text(
-                                                text = sizeLabel,
-                                                style = partsTextStyle(
-                                                    if (hasDisplaySizeMismatch) 9.5f else 9.5f,
-                                                    if (hasDisplaySizeMismatch) FontWeight.Bold else FontWeight.Medium,
-                                                    if (hasDisplaySizeMismatch) amberWarningColor else colors.textSecondary,
-                                                    tabular = true
-                                                ),
+                                                text = dispDelta,
+                                                style = partsTextStyle(10.5f, if (sizeMismatch) FontWeight.Bold else FontWeight.Medium, if (sizeMismatch) amberWarningColor else colors.textSecondary, tabular = true),
+                                                maxLines = 1
+                                            )
+                                            Text(
+                                                text = bodyDelta,
+                                                style = partsTextStyle(10.5f, if (dimMismatch) FontWeight.Bold else FontWeight.Medium, if (dimMismatch) amberWarningColor else colors.textSecondary, tabular = true),
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
-                                        if (!item.marketTag.isNullOrBlank()) {
-                                            val marketTint = if (item.marketTag.equals("India", ignoreCase = true)) colors.accent else colors.textSecondary
-                                            Surface(shape = CircleShape, color = marketTint.copy(alpha = 0.14f)) {
-                                                Text(
-                                                    text = item.marketTag,
-                                                    style = partsTextStyle(9f, FontWeight.Bold, marketTint),
-                                                    maxLines = 1,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                )
-                                            }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    ResultsViewMode.GRID -> {
+                        val rows = remember(filteredModels) { filteredModels.chunked(3) }
+
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.testTag("compatible_models_3col_grid")
+                        ) {
+                            rows.forEach { rowItems ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    rowItems.forEach { item ->
+                                        val spec = deviceSpecs[DisplayComboEngine.normalizeModelKey(item.name)]
+                                        val isConfirmedSameCode = item.confidence == ComboConfidence.SAME_CODE
+                                        val itemInches = spec?.displayInches ?: 0.0
+                                        val itemTech = normalizeDisplayTech(spec?.displayPanel)
+                                        val itemDims = spec?.extractBodyDimensionsMm()
+                                        val rel = item.crossBrandRelation.takeIf { it != CrossBrandRelation.SAME_BRAND || item.canonicalBrand.isNotBlank() }
+                                            ?: DisplayComboParser.resolveCrossBrandRelation(result.displayModel, item.name)
+                                        val hasCoverDimMismatch = hasCoverDimensionMismatch(result.sparePart, masterDims, itemDims)
+                                        val hasDisplayPanelMismatch = result.sparePart == SparePartType.DISPLAY &&
+                                            masterTech != null && itemTech != null && masterTech != itemTech
+                                        val hasDisplaySizeMismatch = result.sparePart == SparePartType.DISPLAY &&
+                                            masterInches > 0.0 && itemInches > 0.0 &&
+                                            kotlin.math.abs(itemInches - masterInches) >= 0.08
+                                        val hasAnySpecMismatch = hasDisplayPanelMismatch || hasDisplaySizeMismatch || hasCoverDimMismatch
+                                        val panelMismatchLabel = if (hasDisplayPanelMismatch) "$itemTech ≠ $masterTech" else null
+                                        val dimMismatchLabel = if (hasCoverDimMismatch && itemDims != null && masterDims != null) {
+                                            "${itemDims.formatCompactNoUnit()} ≠ ${masterDims.formatCompactNoUnit()} mm"
+                                        } else null
+                                        val sizeLabel = remember(spec, hasDisplaySizeMismatch, masterInches, result.sparePart, itemDims, hasCoverDimMismatch) {
+                                            if (result.sparePart.isCover && itemDims != null && !hasCoverDimMismatch) {
+                                                itemDims.formatShort()
+                                            } else if (itemInches > 0.0 && !result.sparePart.isCover) {
+                                                if (hasDisplaySizeMismatch) String.format(Locale.US, "%.2f\" ≠ %.2f\"", itemInches, masterInches)
+                                                else String.format(Locale.US, "%.2f\"", itemInches)
+                                            } else null
                                         }
-                                        val tierLabel = item.tierTag?.trim()?.takeIf { it.isNotEmpty() }
-                                        val badgeLabel = tierLabel ?: if (isConfirmedSameCode) "Same Code" else if (result.sparePart.isCover) "Verify Cutout" else "Verify Flex"
-                                        val badgeColor = when (tierLabel?.lowercase(Locale.US)) {
-                                            "direct" -> Color(0xFF22C55E)
-                                            "universal" -> Color(0xFF3B82F6)
-                                            "verify ic", "verify cutout" -> Color(0xFFF59E0B)
-                                            else -> if (isConfirmedSameCode) Color(0xFF22C55E) else colors.textSecondary
+                                        val borderColor = when {
+                                            hasAnySpecMismatch -> amberWarningColor.copy(alpha = 0.65f)
+                                            isConfirmedSameCode -> Color(0xFF22C55E).copy(alpha = 0.45f)
+                                            rel == CrossBrandRelation.CROSS_BRAND -> Color(0xFFA855F7).copy(alpha = 0.45f)
+                                            else -> colors.border
                                         }
-                                        val showConsensus = item.hitCount >= 2 && result.promptsCompleted >= 2
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+
+                                        Surface(
+                                            onClick = { onCopySingle(item.name) },
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = colors.secondaryCard,
+                                            border = BorderStroke(if (hasAnySpecMismatch || isConfirmedSameCode || rel == CrossBrandRelation.CROSS_BRAND) 1.dp else 0.5.dp, borderColor),
+                                            modifier = Modifier.weight(1f)
                                         ) {
-                                            Surface(
-                                                shape = CircleShape,
-                                                color = badgeColor.copy(alpha = if (tierLabel != null || isConfirmedSameCode) 0.14f else 0.10f)
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
                                             ) {
-                                                Text(
-                                                    text = badgeLabel,
-                                                    style = partsTextStyle(9f, FontWeight.Bold, badgeColor),
-                                                    maxLines = 1,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.5.dp)
+                                                DevicePhotoThumbnail(
+                                                    imageUrl = spec?.imageUrl,
+                                                    contentDescription = item.name,
+                                                    fallbackPart = result.sparePart,
+                                                    width = 52.dp,
+                                                    height = 66.dp
                                                 )
-                                            }
-                                            if (showConsensus) {
-                                                Surface(shape = CircleShape, color = colors.accent.copy(alpha = 0.14f)) {
+                                                Text(
+                                                    text = item.name,
+                                                    style = partsTextStyle(11f, FontWeight.SemiBold, colors.textPrimary),
+                                                    maxLines = 2,
+                                                    minLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    textAlign = TextAlign.Center
+                                                )
+                                                if (rel != CrossBrandRelation.SAME_BRAND) {
+                                                    val relTint = if (rel == CrossBrandRelation.CROSS_BRAND) Color(0xFFA855F7) else Color(0xFF38BDF8)
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = relTint.copy(alpha = 0.16f),
+                                                        modifier = Modifier.testTag("cross_brand_badge_${DisplayComboEngine.normalizeModelKey(item.name)}")
+                                                    ) {
+                                                        Text(
+                                                            text = rel.label,
+                                                            style = partsTextStyle(8.5f, FontWeight.Bold, relTint),
+                                                            maxLines = 1,
+                                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
+                                                        )
+                                                    }
+                                                }
+                                                if (dimMismatchLabel != null) {
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = amberWarningColor.copy(alpha = 0.16f),
+                                                        modifier = Modifier.testTag("dim_mismatch_badge_${DisplayComboEngine.normalizeModelKey(item.name)}")
+                                                    ) {
+                                                        Text(
+                                                            text = dimMismatchLabel,
+                                                            style = partsTextStyle(8.5f, FontWeight.Bold, amberWarningColor, tabular = true),
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                                if (panelMismatchLabel != null) {
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = amberWarningColor.copy(alpha = 0.16f),
+                                                        modifier = Modifier.testTag("panel_mismatch_badge_${DisplayComboEngine.normalizeModelKey(item.name)}")
+                                                    ) {
+                                                        Text(
+                                                            text = panelMismatchLabel,
+                                                            style = partsTextStyle(9f, FontWeight.Bold, amberWarningColor),
+                                                            maxLines = 1,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                                if (sizeLabel != null) {
                                                     Text(
-                                                        text = "${item.hitCount}/${result.promptsCompleted}",
-                                                        style = partsTextStyle(9f, FontWeight.Bold, colors.accent, tabular = true),
+                                                        text = sizeLabel,
+                                                        style = partsTextStyle(
+                                                            9.5f,
+                                                            if (hasDisplaySizeMismatch) FontWeight.Bold else FontWeight.Medium,
+                                                            if (hasDisplaySizeMismatch) amberWarningColor else colors.textSecondary,
+                                                            tabular = true
+                                                        ),
                                                         maxLines = 1,
-                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.5.dp)
+                                                        overflow = TextOverflow.Ellipsis
                                                     )
                                                 }
-                                            }
-                                            if (!item.variantNote.isNullOrBlank()) {
-                                                Surface(
-                                                    onClick = { activeVariantNoteItem = item },
-                                                    shape = CircleShape,
-                                                    color = amberWarningColor.copy(alpha = 0.16f),
-                                                    modifier = Modifier
-                                                        .minimumInteractiveComponentSize()
-                                                        .testTag("variant_note_btn_${DisplayComboEngine.normalizeModelKey(item.name)}")
+                                                if (!item.marketTag.isNullOrBlank()) {
+                                                    val marketTint = if (item.marketTag.equals("India", ignoreCase = true)) colors.accent else colors.textSecondary
+                                                    Surface(shape = CircleShape, color = marketTint.copy(alpha = 0.14f)) {
+                                                        Text(
+                                                            text = item.marketTag,
+                                                            style = partsTextStyle(9f, FontWeight.Bold, marketTint),
+                                                            maxLines = 1,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                                val tierLabel = item.tierTag?.trim()?.takeIf { it.isNotEmpty() }
+                                                val badgeLabel = tierLabel ?: if (isConfirmedSameCode) "Same Code" else if (result.sparePart.isCover) "Verify Cutout" else "Verify Flex"
+                                                val badgeColor = when (tierLabel?.lowercase(Locale.US)) {
+                                                    "direct" -> Color(0xFF22C55E)
+                                                    "universal" -> Color(0xFF3B82F6)
+                                                    "verify ic", "verify cutout" -> Color(0xFFF59E0B)
+                                                    else -> if (isConfirmedSameCode) Color(0xFF22C55E) else colors.textSecondary
+                                                }
+                                                val showConsensus = item.hitCount >= 2 && result.promptsCompleted >= 2
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                                                 ) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Info,
-                                                        contentDescription = "Variant note: ${item.variantNote}",
-                                                        tint = amberWarningColor,
-                                                        modifier = Modifier.padding(3.dp).size(12.dp)
-                                                    )
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = badgeColor.copy(alpha = if (tierLabel != null || isConfirmedSameCode) 0.14f else 0.10f)
+                                                    ) {
+                                                        Text(
+                                                            text = badgeLabel,
+                                                            style = partsTextStyle(9f, FontWeight.Bold, badgeColor),
+                                                            maxLines = 1,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.5.dp)
+                                                        )
+                                                    }
+                                                    if (showConsensus) {
+                                                        Surface(shape = CircleShape, color = colors.accent.copy(alpha = 0.14f)) {
+                                                            Text(
+                                                                text = "${item.hitCount}/${result.promptsCompleted}",
+                                                                style = partsTextStyle(9f, FontWeight.Bold, colors.accent, tabular = true),
+                                                                maxLines = 1,
+                                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.5.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                    if (!item.variantNote.isNullOrBlank()) {
+                                                        Surface(
+                                                            onClick = { activeVariantNoteItem = item },
+                                                            shape = CircleShape,
+                                                            color = amberWarningColor.copy(alpha = 0.16f),
+                                                            modifier = Modifier
+                                                                .minimumInteractiveComponentSize()
+                                                                .testTag("variant_note_btn_${DisplayComboEngine.normalizeModelKey(item.name)}")
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.Info,
+                                                                contentDescription = "Variant note: ${item.variantNote}",
+                                                                tint = amberWarningColor,
+                                                                modifier = Modifier.padding(3.dp).size(12.dp)
+                                                            )
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
                                     }
+                                    repeat(3 - rowItems.size) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
                                 }
-                            }
-                            repeat(3 - rowItems.size) {
-                                Spacer(modifier = Modifier.weight(1f))
                             }
                         }
                     }

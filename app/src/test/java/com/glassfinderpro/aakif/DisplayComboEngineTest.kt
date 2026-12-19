@@ -569,4 +569,83 @@ class DisplayComboEngineTest {
         assertEquals("Direct", restored.compatibleModels[0].tierTag)
         assertEquals(2, restored.compatibleModels[0].hitCount)
     }
+
+    @Test
+    fun crossBrandParser_recognizesSiblingAndUnrelatedOemsWithPreservedSuffixes() {
+        val bullets = listOf(
+            "Direct OEM & Same Body: vivo Y20T, vivo Y20s, vivo Y20s [G], vivo Y20g, vivo Y30g",
+            "Sibling Brand: iQOO U1x, iQOO U3x Standard, vivo Y30 Standard",
+            "Unrelated Cross-Brand: Lenovo K13 Note, Moto E7 Plus, Moto G10 Power, Lenovo K12 (China), Moto G20",
+            "All brands including unrelated OEMs (including Lenovo, Moto, Motorola, ZTE, Nubia, HMD, TCL)"
+        )
+        val result = DisplayComboParser.extractComboResultForPart(
+            rawText = bullets.joinToString("\n"),
+            queryModel = "vivo Y11s",
+            sparePart = SparePartType.DISPLAY,
+            sourceUrl = "https://www.google.com/search?q=test&udm=50",
+            bullets = bullets
+        )
+        val byName = result.compatibleModels.associateBy { it.name }
+
+        val expectedNames = listOf(
+            "Vivo Y20T",
+            "Vivo Y20s",
+            "Vivo Y20s [G]",
+            "Vivo Y20g",
+            "Vivo Y30g",
+            "iQOO U1x",
+            "iQOO U3x Standard",
+            "Vivo Y30 Standard",
+            "Lenovo K13 Note",
+            "Moto E7 Plus",
+            "Moto G10 Power",
+            "Lenovo K12 (China)",
+            "Moto G20"
+        )
+        for (expected in expectedNames) {
+            assertTrue("Expected $expected in ${byName.keys}", byName.containsKey(expected))
+        }
+
+        // Verify canonicalBrand & crossBrandRelation relative to master = vivo Y11s
+        assertEquals(CrossBrandRelation.SAME_BRAND, byName["Vivo Y20T"]?.crossBrandRelation)
+        assertEquals(CrossBrandRelation.SAME_BRAND, byName["Vivo Y20s [G]"]?.crossBrandRelation)
+        assertEquals(CrossBrandRelation.SIBLING_BRAND, byName["iQOO U1x"]?.crossBrandRelation)
+        assertEquals(CrossBrandRelation.SIBLING_BRAND, byName["iQOO U3x Standard"]?.crossBrandRelation)
+        assertEquals(CrossBrandRelation.CROSS_BRAND, byName["Lenovo K13 Note"]?.crossBrandRelation)
+        assertEquals(CrossBrandRelation.CROSS_BRAND, byName["Moto E7 Plus"]?.crossBrandRelation)
+        assertEquals(CrossBrandRelation.CROSS_BRAND, byName["Moto G10 Power"]?.crossBrandRelation)
+        assertEquals(CrossBrandRelation.CROSS_BRAND, byName["Lenovo K12 (China)"]?.crossBrandRelation)
+        assertEquals(CrossBrandRelation.CROSS_BRAND, byName["Moto G20"]?.crossBrandRelation)
+
+        assertEquals("motorola", byName["Moto G10 Power"]?.canonicalBrand)
+        assertEquals("motorola", DisplayComboParser.canonicalBrandKey("Motorola Moto G10 Power"))
+        assertEquals("lenovo", byName["Lenovo K13 Note"]?.canonicalBrand)
+        assertEquals(CrossBrandRelation.SIBLING_BRAND, DisplayComboParser.resolveCrossBrandRelation("Lenovo K12", "Moto G20"))
+        assertEquals(CrossBrandRelation.SIBLING_BRAND, DisplayComboParser.resolveCrossBrandRelation("Nokia G21", "HMD Pulse"))
+        assertEquals(CrossBrandRelation.SIBLING_BRAND, DisplayComboParser.resolveCrossBrandRelation("ZTE Blade V40", "Nubia Neo"))
+
+        // Slug normalization checks for GSMArena/Smartprix lookup (display name stays untouched)
+        val motoCandidates = GsmArenaRepository.buildPhotoSearchCandidates("Moto G10 Power")
+        assertTrue("Expected Motorola-expanded slug in $motoCandidates", motoCandidates.contains("Motorola Moto G10 Power"))
+        val stdCandidates = GsmArenaRepository.buildPhotoSearchCandidates("iQOO U3x Standard [G]")
+        assertTrue("Expected Standard/[G] stripped in $stdCandidates", stdCandidates.contains("iQOO U3x"))
+
+        // Prompt upgrade check: all 10 spare parts + both covers explicitly ask for unrelated cross-brand OEMs
+        for (part in SparePartType.entries) {
+            val prompts = SparePartType.buildSearchPrompts("vivo Y11s", part)
+            assertEquals(5, prompts.size)
+            val joined = prompts.joinToString(" ")
+            assertTrue("Expected Lenovo/Moto/ZTE in prompts for ${part.name}", joined.contains("Lenovo") && joined.contains("Moto") && joined.contains("ZTE"))
+        }
+
+        // Room JSON round-trip preserves canonicalBrand and crossBrandRelation
+        val restored = DisplayComboEngine.entityToResult(
+            DisplayComboEngine.resultToPartEntity(result),
+            fromCache = true
+        )
+        val restoredByName = restored.compatibleModels.associateBy { it.name }
+        assertEquals(CrossBrandRelation.CROSS_BRAND, restoredByName["Moto G10 Power"]?.crossBrandRelation)
+        assertEquals("motorola", restoredByName["Moto G10 Power"]?.canonicalBrand)
+        assertEquals(CrossBrandRelation.SIBLING_BRAND, restoredByName["iQOO U1x"]?.crossBrandRelation)
+    }
 }
