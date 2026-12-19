@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -17,13 +18,13 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import org.json.JSONArray
 import org.json.JSONObject
@@ -228,25 +229,46 @@ object DisplayComboEngine {
         "pagead"
     )
 
-    const val PROBE_INTERVAL_MS = 350L
-    const val POLL_INTERVAL_MS = 350L
+    const val PROBE_INTERVAL_MS = 400L
+    const val POLL_INTERVAL_MS = 400L
     const val HARD_TIMEOUT_MS = 11_000L
     const val PER_PROMPT_TIMEOUT_MS = 11_000L
-    const val LANE_STAGGER_DELAY_MS = 350L
-    const val SAME_LANE_HANDOFF_DELAY_MS = 250L
-    const val SWEEP_PACING_DELAY_MS = 250L
+    const val LANE_STAGGER_DELAY_MS = 900L
+    const val SAME_LANE_HANDOFF_DELAY_MS = 850L
+    const val POST_CAPTCHA_HANDOFF_DELAY_MS = 1_300L
+    const val SWEEP_PACING_DELAY_MS = 850L
 
     fun normalizeModelKey(raw: String): String = DisplayComboParser.normalizeModelKey(raw)
 
     /**
      * Blocks heavy image, font, audio/video, and analytics requests while the WebView is hidden.
-     * Deliberately keeps CSS intact so `getComputedStyle` carousel checks remain accurate.
+     * Deliberately keeps CSS AND all reCAPTCHA/Google challenge assets intact so Google's
+     * risk check and `getComputedStyle` carousel checks remain accurate.
      */
     fun isBlockedAssetUrl(url: String?): Boolean {
         if (url.isNullOrBlank()) return false
         val lower = url.trim().lowercase(Locale.US)
+        if (lower.contains("recaptcha") || lower.contains("gstatic.com/recaptcha") || lower.contains("/sorry/")) {
+            return false
+        }
         if (BLOCKED_TRACKER_TOKENS.any { lower.contains(it) }) return true
         return BLOCKED_ASSET_EXT_REGEX.containsMatchIn(lower)
+    }
+
+    /**
+     * Adaptive early-exit rule so multi-website sweeps stop cleanly once a strong cross-brand
+     * set is already gathered, saving latency and dramatically cutting Google AI Mode requests.
+     */
+    fun shouldSkipRemainingSweep(
+        completedRounds: Int,
+        totalModels: Int,
+        consecutiveEmptyRounds: Int,
+        recentCaptchaCooldown: Boolean
+    ): Boolean {
+        if (recentCaptchaCooldown && completedRounds >= 2 && totalModels >= 10) return true
+        if (completedRounds >= 3 && totalModels >= 24) return true
+        if (completedRounds >= 3 && totalModels >= 10 && consecutiveEmptyRounds >= 2) return true
+        return false
     }
 
     /**
@@ -573,8 +595,11 @@ object DisplayComboEngine {
             host.endsWith(".google.com") ||
             host.endsWith(".google.co.in") ||
             host == "google.co.in" ||
+            host == "gstatic.com" ||
             host.endsWith(".gstatic.com") ||
-            host.endsWith(".googleapis.com")
+            host.endsWith(".googleapis.com") ||
+            host == "recaptcha.net" ||
+            host.endsWith(".recaptcha.net")
     }
 
     /**
@@ -1498,8 +1523,7 @@ object DisplayComboEngine {
  */
 object AiModeWebViewPool {
 
-    private const val SHARED_MOBILE_CHROME_UA =
-        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+    private const val CAPTCHA_COOLDOWN_MS = 30L * 60L * 1000L
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val lanes = arrayOfNulls<WebView>(2)
@@ -1515,7 +1539,10 @@ object AiModeWebViewPool {
     private var isDestroyed: Boolean = false
 
     @Volatile
-    private var maxActiveLanes: Int = 2
+    private var maxActiveLanes: Int = 1
+
+    @Volatile
+    private var lastCaptchaTriggeredAtMs: Long = 0L
 
     @Volatile
     private var activeOwnerTag: String? = null
@@ -1536,9 +1563,9 @@ object AiModeWebViewPool {
     }
 
     /**
-     * Binds the single permanent root hidden container (`1.dp`, `alpha = 0f`) owned by `MainActivity`.
-     * Pooled `WebView`s live inside this container whenever not temporarily shown in a CAPTCHA sheet,
-     * eliminating cross-tab `IllegalStateException: The specified child already has a parent`.
+     * Binds the single permanent full-viewport hidden container (`fillMaxSize`, `alpha = 0f`,
+     * touch pass-through enabled) owned by `MainActivity`. Keeping pooled `WebView`s at real
+     * phone viewport dimensions avoids zoomed/clipped reCAPTCHA layouts and bot-like `1×1` sizing.
      */
     fun bindRootHost(container: FrameLayout?) {
         rootHostContainer = container
@@ -1556,7 +1583,7 @@ object AiModeWebViewPool {
     }
 
     fun unbindRootHost(container: FrameLayout?) {
-        if (rootHostContainer === container) {
+        if (container != null && rootHostContainer === container) {
             rootHostContainer = null
         }
     }
@@ -1577,11 +1604,31 @@ object AiModeWebViewPool {
         }
     }
 
+    fun flushCookies() {
+        runCatching { CookieManager.getInstance().flush() }
+    }
+
+    fun markCaptchaTriggered() {
+        lastCaptchaTriggeredAtMs = System.currentTimeMillis()
+        maxActiveLanes = 1
+    }
+
+    fun markCaptchaSolved() {
+        flushCookies()
+        maxActiveLanes = 1
+    }
+
+    fun hasRecentCaptchaCooldown(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val last = lastCaptchaTriggeredAtMs
+        return last > 0L && (nowMs - last) in 0L..CAPTCHA_COOLDOWN_MS
+    }
+
     /**
      * Moves a lane back to the permanent hidden root host after a modal sheet closes.
      */
     fun returnLaneToRootHost(laneIndex: Int) {
         val idx = laneIndex.coerceIn(0, 1)
+        flushCookies()
         setLaneInteractive(idx, false)
         runOnMain {
             val wv = lanes[idx] ?: return@runOnMain
@@ -1590,7 +1637,7 @@ object AiModeWebViewPool {
     }
 
     /**
-     * Ensures only one tab (`SPARE_PARTS` or `COVERS`) drives the shared 2-`WebView` pool
+     * Ensures only one tab (`SPARE_PARTS` or `COVERS`) drives the shared `WebView` pool
      * at a time. If a sweep is running in the other tab, cancels it cleanly before reuse.
      */
     fun claimSweep(ownerTag: String, onCancelled: () -> Unit) {
@@ -1615,10 +1662,11 @@ object AiModeWebViewPool {
 
     fun isOwnedBy(ownerTag: String): Boolean = activeOwnerTag == ownerTag
 
-    fun currentMaxLanes(): Int = maxActiveLanes
+    // Gentle single-lane default dramatically cuts Google AI Mode CAPTCHA triggers.
+    fun currentMaxLanes(): Int = maxActiveLanes.coerceIn(1, 2)
 
     fun resetConcurrency() {
-        maxActiveLanes = 2
+        maxActiveLanes = 1
     }
 
     fun dropToSingleLane() {
@@ -1646,8 +1694,23 @@ object AiModeWebViewPool {
         runOnMain {
             val wv = lanes[laneIndex] ?: return@runOnMain
             runCatching {
-                wv.settings.loadsImagesAutomatically = interactive
-                wv.settings.blockNetworkImage = !interactive
+                CookieManager.getInstance().apply {
+                    setAcceptCookie(true)
+                    setAcceptThirdPartyCookies(wv, true)
+                }
+                wv.settings.apply {
+                    useWideViewPort = true
+                    loadWithOverviewMode = true
+                    textZoom = 100
+                    setSupportZoom(true)
+                    builtInZoomControls = true
+                    displayZoomControls = false
+                    loadsImagesAutomatically = interactive
+                    blockNetworkImage = !interactive
+                }
+                if (interactive) {
+                    wv.setInitialScale(0)
+                }
                 wv.importantForAccessibility = if (interactive) {
                     View.IMPORTANT_FOR_ACCESSIBILITY_YES
                 } else {
@@ -1660,8 +1723,8 @@ object AiModeWebViewPool {
     fun getLane(laneIndex: Int): WebView? = if (isDestroyed) null else lanes.getOrNull(laneIndex)
 
     /**
-     * Safely attaches a lane to an external container (e.g. the CAPTCHA verification bottom sheet),
-     * always detaching it from any previous parent first.
+     * Safely attaches a lane to an external container (e.g. the full-width CAPTCHA verification
+     * dialog), always detaching it from any previous parent first.
      */
     fun attachLaneSafely(context: Context, laneIndex: Int, targetParent: ViewGroup): WebView? {
         val wv = acquireOrCreate(context, laneIndex) ?: return null
@@ -1670,28 +1733,28 @@ object AiModeWebViewPool {
                 (wv.parent as? ViewGroup)?.removeView(wv)
                 targetParent.addView(
                     wv,
-                    ViewGroup.LayoutParams(
+                    FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
                 )
             }
+            wv.setInitialScale(0)
+            wv.requestLayout()
         }
         return wv
     }
 
     /**
-     * Silently pre-warms both pooled `WebView` instances + `CookieManager` (`about:blank`)
-     * on the first idle frame inside Spare Parts so search skips cold Chromium init (~400–800ms).
+     * Silently pre-warms the primary pooled `WebView` + `CookieManager` (`about:blank`)
+     * on the first idle frame inside Spare Parts/Covers so search skips cold Chromium init.
      */
     fun preWarm(context: Context) {
         val appCtx = context.applicationContext
         runOnMain {
             isDestroyed = false
             runCatching { CookieManager.getInstance().setAcceptCookie(true) }
-            for (i in 0..1) {
-                acquireOrCreate(appCtx, i)
-            }
+            acquireOrCreate(appCtx, 0)
         }
     }
 
@@ -1713,24 +1776,39 @@ object AiModeWebViewPool {
             TouchGatedAiModeWebView(context.applicationContext) {
                 isLaneInteractive(idx)
             }.apply {
-                layoutParams = ViewGroup.LayoutParams(
+                layoutParams = FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
-                runCatching { CookieManager.getInstance().setAcceptCookie(true) }
                 settings.apply {
                     javaScriptEnabled = true
                     domStorageEnabled = true
-                    userAgentString = SHARED_MOBILE_CHROME_UA
+                    @Suppress("DEPRECATION")
+                    databaseEnabled = true
+                    useWideViewPort = true
+                    loadWithOverviewMode = true
+                    textZoom = 100
+                    setSupportZoom(true)
+                    builtInZoomControls = true
+                    displayZoomControls = false
                     allowFileAccess = false
                     allowContentAccess = false
                     javaScriptCanOpenWindowsAutomatically = false
                     setSupportMultipleWindows(false)
-                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                     loadsImagesAutomatically = false
                     blockNetworkImage = true
                     mediaPlaybackRequiresUserGesture = true
                     cacheMode = WebSettings.LOAD_DEFAULT
+                    // Keep genuine default Android System WebView User-Agent (no spoofed UA strings).
+                }
+                setInitialScale(0)
+                val createdWebView = this
+                runCatching {
+                    CookieManager.getInstance().apply {
+                        setAcceptCookie(true)
+                        setAcceptThirdPartyCookies(createdWebView, true)
+                    }
                 }
                 webChromeClient = object : WebChromeClient() {
                     override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -1804,7 +1882,7 @@ object AiModeWebViewPool {
     }
 
     /**
-     * Immediately halts both lanes and clears active DOM content on Cancel or leaving Spare Parts.
+     * Immediately halts pooled lanes and clears active DOM content on Cancel or leaving Spare Parts.
      */
     fun stopAll() {
         for (i in 0..1) {
@@ -1862,25 +1940,43 @@ object AiModeWebViewPool {
 }
 
 /**
- * Single permanent hidden `1.dp` (`alpha = 0f`) host mounted once at the root `MainActivity`
- * shell (outside `AnimatedContent`). Keeps both pooled `WebView` instances safely parented
- * across `Glass Finder ↔ Spare Parts ↔ Covers` tab switches.
+ * Hidden `FrameLayout` that never intercepts or consumes touch events so the Compose UI
+ * layered above receives 100% of gestures cleanly while pooled `WebView`s lay out at full
+ * phone viewport size behind it.
+ */
+private class PassThroughHostFrameLayout(context: Context) : FrameLayout(context) {
+    override fun dispatchTouchEvent(ev: MotionEvent?): Boolean = false
+    override fun onInterceptTouchEvent(ev: MotionEvent?): Boolean = false
+    override fun onTouchEvent(event: MotionEvent?): Boolean = false
+}
+
+/**
+ * Single permanent full-viewport hidden host (`fillMaxSize`, `alpha = 0f`, zero touch
+ * interception) mounted once at the root `MainActivity` shell (outside `AnimatedContent`).
+ * Keeps pooled `WebView` instances laid out at real phone dimensions across tab switches.
  */
 @Composable
 fun AiModeWebViewHost() {
-    Box(modifier = Modifier.size(1.dp).alpha(0f)) {
+    val hostFrameRef = remember { arrayOfNulls<FrameLayout>(1) }
+    Box(modifier = Modifier.fillMaxSize().alpha(0f)) {
         AndroidView(
             factory = { ctx ->
-                FrameLayout(ctx).also { frame ->
+                PassThroughHostFrameLayout(ctx).apply {
+                    isClickable = false
+                    isFocusable = false
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                }.also { frame ->
+                    hostFrameRef[0] = frame
                     AiModeWebViewPool.bindRootHost(frame)
                 }
             },
-            modifier = Modifier.size(1.dp)
+            modifier = Modifier.fillMaxSize()
         )
     }
     DisposableEffect(Unit) {
         onDispose {
-            AiModeWebViewPool.unbindRootHost(null)
+            AiModeWebViewPool.unbindRootHost(hostFrameRef[0])
+            hostFrameRef[0] = null
         }
     }
 }

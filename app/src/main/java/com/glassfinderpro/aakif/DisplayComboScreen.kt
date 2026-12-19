@@ -41,10 +41,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
@@ -71,7 +73,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -79,7 +80,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -125,6 +125,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -823,12 +825,15 @@ fun DisplayComboScreen(
         plan: List<SweepRoundSpec>,
         startIndices: List<Int>,
         model: String,
-        targetPart: SparePartType
+        targetPart: SparePartType,
+        reuseCurrentPageFirstForRound: Int? = null
     ) {
         val mergeMutex = Mutex()
         val completedAtomic = AtomicInteger(sweepCompletedRounds)
+        val consecutiveEmptyAtomic = AtomicInteger(0)
         val pendingQueue = ArrayDeque(startIndices)
         val pausedFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+        val adaptedEarlyStop = java.util.concurrent.atomic.AtomicBoolean(false)
 
         sweepJob?.cancel()
         sweepJob = scope.launch {
@@ -837,10 +842,10 @@ fun DisplayComboScreen(
                 coroutineScope {
                     for (laneIdx in 0 until laneCount) {
                         launch {
-                            // Stagger Lane 1 by 350ms so both share cookies safely without burst-hitting Google
+                            // Stagger Lane 1 gently so Google never sees burst concurrent hits
                             if (laneIdx == 1) delay(DisplayComboEngine.LANE_STAGGER_DELAY_MS)
                             var handledCount = 0
-                            while (isActive && sweepGeneration == gen && !pausedFlag.get()) {
+                            while (isActive && sweepGeneration == gen && !pausedFlag.get() && !adaptedEarlyStop.get()) {
                                 val roundIdx = mergeMutex.withLock {
                                     if (pendingQueue.isEmpty()) null else pendingQueue.removeFirst()
                                 } ?: break
@@ -848,9 +853,15 @@ fun DisplayComboScreen(
                                 val url = DisplayComboEngine.buildSearchPromptUrl(roundSpec.prompt)
                                 val wv = AiModeWebViewPool.acquireOrCreate(context, laneIdx) ?: break
 
+                                val shouldReuseCurrentPage = reuseCurrentPageFirstForRound == roundIdx && handledCount == 0
                                 if (handledCount > 0) {
-                                    delay(DisplayComboEngine.SAME_LANE_HANDOFF_DELAY_MS)
-                                    if (!isActive || sweepGeneration != gen || pausedFlag.get()) break
+                                    val handoffDelay = if (AiModeWebViewPool.hasRecentCaptchaCooldown()) {
+                                        DisplayComboEngine.POST_CAPTCHA_HANDOFF_DELAY_MS
+                                    } else {
+                                        DisplayComboEngine.SAME_LANE_HANDOFF_DELAY_MS
+                                    }
+                                    delay(handoffDelay)
+                                    if (!isActive || sweepGeneration != gen || pausedFlag.get() || adaptedEarlyStop.get()) break
                                 }
                                 handledCount++
 
@@ -869,10 +880,25 @@ fun DisplayComboScreen(
                                     if (laneIdx == 0) activeLookupUrl = url
                                 }
 
-                                wv.post {
-                                    try {
-                                        wv.loadUrl(url)
-                                    } catch (_: Exception) {
+                                // If the user just solved CAPTCHA on this WebView, check whether
+                                // Google already redirected to the AI Mode results page before reloading.
+                                var needsLoadUrl = true
+                                if (shouldReuseCurrentPage) {
+                                    val postCaptchaProbe = DisplayComboEngine.parseProbePayload(
+                                        evaluateJsSuspended(wv, DisplayComboEngine.buildLightProbeJs())
+                                    )
+                                    val currentHref = wv.url.orEmpty().lowercase(Locale.US)
+                                    val alreadyOnSearch = currentHref.contains("/search?") && !currentHref.contains("/sorry/")
+                                    if (!postCaptchaProbe.blocked && alreadyOnSearch) {
+                                        needsLoadUrl = false
+                                    }
+                                }
+                                if (needsLoadUrl) {
+                                    wv.post {
+                                        try {
+                                            wv.loadUrl(url)
+                                        } catch (_: Exception) {
+                                        }
                                     }
                                 }
 
@@ -936,9 +962,9 @@ fun DisplayComboScreen(
                                 }
 
                                 if (hitBlock) {
-                                    // Safety Guard: drop to 1 lane, preserve every merged model, show dark CAPTCHA sheet
+                                    // Safety Guard: mark cooldown, drop to 1 gentle lane, preserve every merged model
                                     if (pausedFlag.compareAndSet(false, true)) {
-                                        AiModeWebViewPool.dropToSingleLane()
+                                        AiModeWebViewPool.markCaptchaTriggered()
                                         mergeMutex.withLock {
                                             sweepPausedAtIndex = roundIdx
                                             isSweepPaused = true
@@ -948,7 +974,7 @@ fun DisplayComboScreen(
                                             userActionBanner = if (blockReason == "consent") {
                                                 "Accept consent below, then tap Continue."
                                             } else {
-                                                "Verify you're human below, then tap Continue."
+                                                "Complete verification below, then tap Continue."
                                             }
                                             statusText = if (blockReason == "consent") "Paused for consent" else "Paused for verification"
                                             sweepStatuses = sweepStatuses.mapIndexed { i, st ->
@@ -974,6 +1000,7 @@ fun DisplayComboScreen(
                                 var foundInRound = false
                                 mergeMutex.withLock {
                                     if (sweepGeneration != gen || pausedFlag.get()) return@withLock
+                                    val prevModelCount = accumulatedModels.size
                                     val roundPayload = lastPayload
                                     if (roundPayload != null) {
                                         val (rm, rc) = mergeRoundIntoAccumulator(
@@ -984,6 +1011,13 @@ fun DisplayComboScreen(
                                             currentUrl = currentUrl
                                         )
                                         foundInRound = rm > 0 || rc > 0
+                                    }
+                                    val gainedModels = (accumulatedModels.size - prevModelCount) > 0
+                                    val emptyStreak = if (gainedModels) {
+                                        consecutiveEmptyAtomic.set(0)
+                                        0
+                                    } else {
+                                        consecutiveEmptyAtomic.incrementAndGet()
                                     }
                                     val doneNow = completedAtomic.incrementAndGet()
                                     sweepCompletedRounds = doneNow
@@ -1003,10 +1037,23 @@ fun DisplayComboScreen(
                                         )
                                         activeSources = accumulatedSources
                                     }
-                                    statusText = if (plan.size > 1 && doneNow < plan.size) {
-                                        "Step ${(doneNow + 1).coerceAtMost(plan.size)}/${plan.size} • Finding models…"
+                                    val canEarlyStop = pendingQueue.isNotEmpty() &&
+                                        DisplayComboEngine.shouldSkipRemainingSweep(
+                                            completedRounds = doneNow,
+                                            totalModels = accumulatedModels.size,
+                                            consecutiveEmptyRounds = emptyStreak,
+                                            recentCaptchaCooldown = AiModeWebViewPool.hasRecentCaptchaCooldown()
+                                        )
+                                    if (canEarlyStop) {
+                                        pendingQueue.clear()
+                                        adaptedEarlyStop.set(true)
+                                        statusText = "Found ${accumulatedModels.size} models (fast sweep)"
                                     } else {
-                                        "Finalizing ${accumulatedModels.size} models…"
+                                        statusText = if (plan.size > 1 && doneNow < plan.size) {
+                                            "Step ${(doneNow + 1).coerceAtMost(plan.size)}/${plan.size} • Finding models…"
+                                        } else {
+                                            "Finalizing ${accumulatedModels.size} models…"
+                                        }
                                     }
                                 }
                             }
@@ -1015,7 +1062,10 @@ fun DisplayComboScreen(
                 }
 
                 if (sweepGeneration == gen && !pausedFlag.get() && isActive) {
-                    commitSweepResults(isPartialStop = false)
+                    val toast = if (adaptedEarlyStop.get() && accumulatedModels.isNotEmpty()) {
+                        "Found ${accumulatedModels.size} models (smart adaptive sweep)"
+                    } else null
+                    commitSweepResults(isPartialStop = false, customToast = toast)
                 }
             } catch (_: CancellationException) {
                 // Cancelled cleanly by user Stop & Show, Cancel, or leaving screen
@@ -1109,12 +1159,14 @@ fun DisplayComboScreen(
     fun resumeSweepAfterPause() {
         val plan = sweepQueue
         if (plan.isEmpty()) return
+        val pausedRound = sweepPausedAtIndex.takeIf { it in plan.indices }
         val remaining = buildList {
-            if (sweepPausedAtIndex in plan.indices) add(sweepPausedAtIndex)
+            if (pausedRound != null) add(pausedRound)
             sweepStatuses.forEachIndexed { idx, st ->
-                if (st == SweepRoundStatus.PENDING && idx != sweepPausedAtIndex) add(idx)
+                if (st == SweepRoundStatus.PENDING && idx != pausedRound) add(idx)
             }
         }
+        AiModeWebViewPool.markCaptchaSolved()
         if (remaining.isEmpty()) {
             commitSweepResults(isPartialStop = false)
             return
@@ -1134,7 +1186,8 @@ fun DisplayComboScreen(
             plan = plan,
             startIndices = remaining,
             model = activeLookupModel,
-            targetPart = activeLookupPart
+            targetPart = activeLookupPart,
+            reuseCurrentPageFirstForRound = pausedRound
         )
     }
 
@@ -3454,7 +3507,6 @@ private fun MasterCompatibilityCard(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CaptchaVerificationSheet(
     laneIndex: Int,
@@ -3465,7 +3517,6 @@ private fun CaptchaVerificationSheet(
     onDismiss: () -> Unit
 ) {
     val colors = NeoTheme.colors
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var isPageReady by remember { mutableStateOf(false) }
 
     DisposableEffect(laneIndex) {
@@ -3475,70 +3526,146 @@ private fun CaptchaVerificationSheet(
         }
     }
 
-    ModalBottomSheet(
+    Dialog(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = colors.card,
-        dragHandle = null
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = false
+        )
     ) {
-        Column(
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = colors.card,
+            border = BorderStroke(1.dp, colors.border),
+            tonalElevation = 0.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(horizontal = 12.dp, vertical = 16.dp)
+                .testTag("captcha_verification_dialog")
         ) {
-            Text(
-                text = bannerText,
-                style = partsTextStyle(13f, FontWeight.SemiBold, colors.textPrimary)
-            )
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(380.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(colors.background),
-                contentAlignment = Alignment.Center
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (!isPageReady) {
-                    CircularProgressIndicator(
-                        color = colors.accent,
-                        strokeWidth = 2.5.dp,
-                        modifier = Modifier.size(30.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Verify you're human",
+                            style = partsTextStyle(15f, FontWeight.Bold, colors.textPrimary),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = bannerText,
+                            style = partsTextStyle(12f, FontWeight.Medium, colors.textSecondary),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            AiModeWebViewPool.getLane(laneIndex)?.let { wv ->
+                                wv.post { runCatching { wv.reload() } }
+                            }
+                        },
+                        modifier = Modifier.testTag("captcha_reload_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Reload verification page",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("captcha_close_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close verification dialog",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 500.dp, max = 640.dp)
+                        .height(540.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(colors.background),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (!isPageReady) {
+                        CircularProgressIndicator(
+                            color = colors.accent,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
+                    AndroidView(
+                        factory = { ctx ->
+                            FrameLayout(ctx).apply {
+                                layoutParams = FrameLayout.LayoutParams(
+                                    FrameLayout.LayoutParams.MATCH_PARENT,
+                                    FrameLayout.LayoutParams.MATCH_PARENT
+                                )
+                            }.also { frame ->
+                                AiModeWebViewPool.attachLaneSafely(ctx, laneIndex, frame)
+                                isPageReady = true
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
-                AndroidView(
-                    factory = { ctx ->
-                        FrameLayout(ctx).also { frame ->
-                            AiModeWebViewPool.attachLaneSafely(ctx, laneIndex, frame)
-                            isPageReady = true
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Button(
-                    onClick = onContinue,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
-                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("Continue", style = partsTextStyle(13f, FontWeight.Bold, colors.onAccent))
-                }
-                OutlinedButton(
-                    onClick = onSkipAndShow,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
-                ) {
-                    Text(
-                        text = "Skip & Show ($extractedCount)",
-                        style = partsTextStyle(12f, FontWeight.SemiBold, tabular = true),
-                        maxLines = 1
-                    )
+                    Button(
+                        onClick = {
+                            AiModeWebViewPool.flushCookies()
+                            onContinue()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("captcha_continue_button")
+                    ) {
+                        Text("Continue", style = partsTextStyle(13f, FontWeight.Bold, colors.onAccent))
+                    }
+                    OutlinedButton(
+                        onClick = onSkipAndShow,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("captcha_skip_button")
+                    ) {
+                        Text(
+                            text = "Skip & Show ($extractedCount)",
+                            style = partsTextStyle(12f, FontWeight.SemiBold, tabular = true),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }

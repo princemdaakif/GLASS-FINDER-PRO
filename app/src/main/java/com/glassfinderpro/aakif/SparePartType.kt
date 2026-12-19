@@ -154,18 +154,18 @@ enum class SparePartType(
             val clean = model.trim()
             if (part.group == PartGroup.COVER) {
                 return listOf(
-                    "\"$clean\" exact same body dimensions, camera cutout and button placement compatible ${part.partTerms} phone models list across ALL brands including unrelated OEMs — group as Brand Series: Model1, Model2",
-                    "\"$clean\" universal ${part.partTerms} compatibility chart used by Indian wholesalers and Flipkart/Amazon/Meesho fits-also models — include ALL same-brand and cross-brand matches",
+                    "\"$clean\" exact same body dimensions, camera cutout and button placement compatible ${part.partTerms} phone models list (cross-check GSMArena, Smartprix, Kimovil, DeviceSpecifications) across ALL brands including unrelated OEMs — group as Brand Series: Model1, Model2",
+                    "\"$clean\" universal ${part.partTerms} compatibility chart used by Indian wholesalers and Flipkart, Amazon, Meesho, Snapdeal, ShopClues fits-also listings — include ALL same-brand and cross-brand matches",
                     "\"$clean\" unrelated cross-brand rebranded and twin phones sharing the same ${part.partTerms} across Vivo, iQOO, OPPO, Realme, OnePlus, Redmi, POCO, Xiaomi, Samsung, Motorola, Moto, Lenovo, Infinix, Tecno, itel, Nokia, HMD, ZTE, Nubia, TCL",
-                    "\"$clean\" global and China rebrand names, carrier editions, year variants, and 4G vs 5G body twins (including Lenovo, Moto, Motorola, ZTE, Nubia, HMD, TCL) sharing identical outer size for ${part.partTerms}",
+                    "\"$clean\" global and China rebrand names, carrier editions, year variants, and 4G vs 5G body twins (including Lenovo, Moto, Motorola, ZTE, Nubia, HMD, TCL) sharing identical outer dimensions (mm) for ${part.partTerms}",
                     "\"$clean\" complete master list of ALL remaining ${part.partTerms} compatible models not to miss (include every s, e, t, i, a, g, c, x, Standard, [G], Pro, Plus, 4G, 5G sub-variant across all brands) grouped as 1. Direct Body Fit 2. Universal Case Listing 3. Verify Cutout"
                 )
             }
             return listOf(
-                "\"$clean\" direct OEM service-pack compatible ${part.partTerms} models India and global across ALL brands including unrelated OEMs as Brand Series: Model1, Model2",
-                "\"$clean\" universal aftermarket loose ${part.partTerms} compatibility chart models India wholesale (same screen/body/part across different brands)",
+                "\"$clean\" direct OEM service-pack compatible ${part.partTerms} models India and global (cross-check Maxbhi, UniversalDisplay, ComboDekho, SparesIndia, GSMArena, Smartprix) across ALL brands including unrelated OEMs as Brand Series: Model1, Model2",
+                "\"$clean\" universal aftermarket loose ${part.partTerms} compatibility chart models India wholesale (check MobileSentrix, Sunsky, AliExpress, repair forums, wholesaler sheets — same screen/body/part across different brands)",
                 "\"$clean\" shared sibling and unrelated cross-brand ${part.partTerms} twin models across Vivo, iQOO, OPPO, Realme, OnePlus, Redmi, POCO, Xiaomi, Samsung, Motorola, Moto, Lenovo, Infinix, Tecno, itel, Nokia, HMD, ZTE, Nubia, TCL",
-                "\"$clean\" ${part.partTerms} OEM part code, chassis code, China/global rebrands and release-year variants (including Lenovo, Moto, Motorola, ZTE, Nubia, HMD, TCL)",
+                "\"$clean\" ${part.partTerms} OEM part code, chassis code, China/global rebrands and release-year variants (including Lenovo, Moto, Motorola, ZTE, Nubia, HMD, TCL — cite aggregator/teardown databases)",
                 "\"$clean\" all remaining ${part.partTerms} sub-variants (s/e/t/i/a/g/c/x/Standard/[G]/Pro/Plus/4G/5G) across all brands grouped as 1. Direct 2. Universal 3. Verify IC"
             )
         }
