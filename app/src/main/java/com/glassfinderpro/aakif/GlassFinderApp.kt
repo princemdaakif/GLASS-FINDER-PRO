@@ -2,6 +2,7 @@ package com.glassfinderpro.aakif
 
 import android.app.Activity
 import android.app.Application
+import android.content.Context
 import android.graphics.Bitmap
 import android.os.Bundle
 import coil.ImageLoader
@@ -14,6 +15,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.io.File
+import java.io.PrintWriter
+import java.io.StringWriter
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
 class GlassFinderApp : Application(), ImageLoaderFactory {
@@ -23,6 +29,7 @@ class GlassFinderApp : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        installCrashLogger(applicationContext)
         NetworkMonitor.start(applicationContext)
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
@@ -96,15 +103,62 @@ class GlassFinderApp : Application(), ImageLoaderFactory {
             runCatching { imageLoader.memoryCache?.clear() }
         }
         if (level >= TRIM_MEMORY_BACKGROUND || level >= TRIM_MEMORY_RUNNING_LOW) {
-            OfflineModelManager.releaseIdleSessions()
-            OnDeviceAiModelManager.releaseIdleSessions()
+            runCatching { OfflineModelManager.releaseIdleSessions() }
+            runCatching { OnDeviceAiModelManager.releaseIdleSessions() }
+            runCatching {
+                AiModeWebViewPool.releaseOnTrimMemory(
+                    aggressive = level >= TRIM_MEMORY_BACKGROUND
+                )
+            }
         }
     }
 
     override fun onLowMemory() {
         super.onLowMemory()
         runCatching { imageLoader.memoryCache?.clear() }
-        OfflineModelManager.releaseIdleSessions()
-        OnDeviceAiModelManager.releaseIdleSessions()
+        runCatching { OfflineModelManager.releaseIdleSessions() }
+        runCatching { OnDeviceAiModelManager.releaseIdleSessions() }
+        runCatching { AiModeWebViewPool.releaseOnTrimMemory(aggressive = true) }
+    }
+
+    companion object {
+        private const val LAST_CRASH_FILE_NAME = "last_crash.txt"
+        private const val MAX_CRASH_LOG_CHARS = 16_000
+
+        private fun installCrashLogger(appContext: Context) {
+            val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+            Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+                runCatching {
+                    val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+                    val sw = StringWriter()
+                    PrintWriter(sw).use { pw ->
+                        pw.println("Glass Finder v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+                        pw.println("Time: $timestamp")
+                        pw.println("Thread: ${thread.name}")
+                        pw.println("Android SDK: ${android.os.Build.VERSION.SDK_INT} • ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
+                        pw.println()
+                        throwable.printStackTrace(pw)
+                    }
+                    val content = sw.toString().take(MAX_CRASH_LOG_CHARS)
+                    File(appContext.filesDir, LAST_CRASH_FILE_NAME).writeText(content)
+                }
+                previousHandler?.uncaughtException(thread, throwable)
+            }
+        }
+
+        fun readLastCrashLog(context: Context): String? {
+            return runCatching {
+                val file = File(context.applicationContext.filesDir, LAST_CRASH_FILE_NAME)
+                if (!file.exists()) return@runCatching null
+                file.readText().trim().takeIf { it.isNotEmpty() }
+            }.getOrNull()
+        }
+
+        fun clearLastCrashLog(context: Context) {
+            runCatching {
+                val file = File(context.applicationContext.filesDir, LAST_CRASH_FILE_NAME)
+                if (file.exists()) file.delete()
+            }
+        }
     }
 }

@@ -1,10 +1,8 @@
 package com.glassfinderpro.aakif
 
-import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,17 +17,13 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Smartphone
-import androidx.compose.material.icons.filled.ThumbDown
-import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -79,9 +73,7 @@ enum class TableSortColumn {
     RANK,
     MODEL,
     SIZE,
-    DIMS,
-    THUMBS_UP,
-    THUMBS_DOWN
+    DIMS
 }
 
 /**
@@ -113,9 +105,6 @@ data class PartsTableRow(
     val isSizeMismatch: Boolean = false,
     val isBodyMismatch: Boolean = false,
     val isPanelMismatch: Boolean = false,
-    val thumbsUp: Int = 0,
-    val thumbsDown: Int = 0,
-    val userVote: Int = 0,
     val spec: DeviceSpecEntity? = null
 ) {
     val hasValidDims: Boolean
@@ -184,7 +173,6 @@ private val CROSS_BRAND_DOT = Color(0xFFA855F7)
 private val SIBLING_BADGE = Color(0xFF38BDF8)
 private val AMBER_WARN = Color(0xFFF59E0B)
 private val EMERALD_FIT = Color(0xFF10B981)
-private val RED_REJECT = Color(0xFFEF4444)
 private val GOLD_CROWN = Color(0xFFFBBF24)
 
 private fun tableStyle(
@@ -202,7 +190,7 @@ private fun tableStyle(
 )
 
 /**
- * Spec-grouped, sortable, Room-backed compatibility Table view shared by both
+ * Clean, spacious, spec-grouped sortable compatibility Table view shared by both
  * **Spare Parts** and **Covers** in **Glass Finder** (*Developed by Mohammed Aakif*).
  *
  * Uses a flat keyed `Column` (no nested `LazyColumn`) so it sits smoothly inside the
@@ -213,16 +201,11 @@ fun PartsTableView(
     masterRow: PartsTableRow,
     candidateRows: List<PartsTableRow>,
     sparePart: SparePartType,
-    hiddenCount: Int,
-    onRestoreHidden: () -> Unit,
-    onThumbsUp: (PartsTableRow) -> Unit,
-    onThumbsDown: (PartsTableRow) -> Unit,
-    onHideRow: (PartsTableRow) -> Unit,
     onCopySingle: (String) -> Unit,
     onCopyList: () -> Unit,
     onShareWhatsApp: () -> Unit,
     onRecheckLive: () -> Unit,
-    onViewSource: () -> Unit,
+    onSearchModel: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = NeoTheme.colors
@@ -237,10 +220,7 @@ fun PartsTableView(
             sortAscending = !sortAscending
         } else {
             sortColumn = col
-            sortAscending = when (col) {
-                TableSortColumn.THUMBS_UP, TableSortColumn.THUMBS_DOWN -> false
-                else -> true
-            }
+            sortAscending = true
         }
     }
 
@@ -257,7 +237,6 @@ fun PartsTableView(
             val masterClusterKey = masterRow.specClusterKey
 
             val comparator = Comparator<PartsTableRow> { a, b ->
-                // Keep Master pinned at top of its cluster
                 if (a.isMaster != b.isMaster) return@Comparator if (a.isMaster) -1 else 1
                 val raw = when (sortColumn) {
                     TableSortColumn.RANK -> 0
@@ -273,8 +252,6 @@ fun PartsTableView(
                         val hCmp = a.heightMm.compareTo(b.heightMm)
                         if (hCmp != 0) hCmp else a.widthMm.compareTo(b.widthMm)
                     }
-                    TableSortColumn.THUMBS_UP -> a.thumbsUp.compareTo(b.thumbsUp)
-                    TableSortColumn.THUMBS_DOWN -> a.thumbsDown.compareTo(b.thumbsDown)
                 }
                 if (sortAscending) raw else -raw
             }
@@ -340,9 +317,9 @@ fun PartsTableView(
 
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Hidden restore pill + tiny legend for cross-brand dot & crown
+        // Tiny legend row (Master crown + Cross-Brand dot + optional Battery mAh toggle)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -350,7 +327,7 @@ fun PartsTableView(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -377,44 +354,24 @@ fun PartsTableView(
                     Text("Cross-Brand", style = tableStyle(10.5f, FontWeight.Medium, colors.textSecondary))
                 }
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                if (isBattery) {
-                    Surface(
-                        onClick = { showBatteryMah = !showBatteryMah },
-                        shape = CircleShape,
-                        color = colors.accent.copy(alpha = 0.14f),
-                        border = BorderStroke(0.5.dp, colors.accent.copy(alpha = 0.35f)),
-                        modifier = Modifier.testTag("table_battery_toggle")
-                    ) {
-                        Text(
-                            text = if (showBatteryMah) "Show \"" else "Show mAh",
-                            style = tableStyle(10f, FontWeight.SemiBold, colors.accent),
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
-                }
-                if (hiddenCount > 0) {
-                    Surface(
-                        onClick = onRestoreHidden,
-                        shape = CircleShape,
-                        color = RED_REJECT.copy(alpha = 0.14f),
-                        border = BorderStroke(0.5.dp, RED_REJECT.copy(alpha = 0.4f)),
-                        modifier = Modifier.testTag("table_restore_hidden_pill")
-                    ) {
-                        Text(
-                            text = "Hidden ($hiddenCount) • Restore",
-                            style = tableStyle(10f, FontWeight.SemiBold, RED_REJECT, tabular = true),
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
+            if (isBattery) {
+                Surface(
+                    onClick = { showBatteryMah = !showBatteryMah },
+                    shape = CircleShape,
+                    color = colors.accent.copy(alpha = 0.14f),
+                    border = BorderStroke(0.5.dp, colors.accent.copy(alpha = 0.35f)),
+                    modifier = Modifier.testTag("table_battery_toggle")
+                ) {
+                    Text(
+                        text = if (showBatteryMah) "Show \"" else "Show mAh",
+                        style = tableStyle(10f, FontWeight.SemiBold, colors.accent),
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                    )
                 }
             }
         }
 
-        // Main bordered Table Card
+        // Main bordered Table Card — spacious 4-column full-width layout (zero horizontal squeeze!)
         Surface(
             shape = RoundedCornerShape(14.dp),
             color = colors.background,
@@ -423,138 +380,120 @@ fun PartsTableView(
                 .fillMaxWidth()
                 .testTag("parts_spec_table")
         ) {
-            val hScroll = rememberScrollState()
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(hScroll)
-            ) {
-                val minTableWidth = 420.dp
-                Column(modifier = Modifier.defaultMinSize(minWidth = minTableWidth).fillMaxWidth()) {
-                    // Sortable 34.dp Header Row
-                    Row(
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // Sortable 34.dp Header Row: # | Model | Size | H × W mm
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(34.dp)
+                        .background(colors.secondaryCard)
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    HeaderCell(
+                        label = "#",
+                        width = 28.dp,
+                        active = sortColumn == TableSortColumn.RANK,
+                        ascending = sortAscending,
+                        align = TextAlign.Center
+                    ) { onSortTap(TableSortColumn.RANK) }
+
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .height(34.dp)
-                            .background(colors.secondaryCard)
+                            .weight(1.6f)
+                            .fillMaxHeight()
+                            .clickable { onSortTap(TableSortColumn.MODEL) }
                             .padding(horizontal = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        contentAlignment = Alignment.CenterStart
                     ) {
-                        HeaderCell("#", 28.dp, sortColumn == TableSortColumn.RANK, sortAscending, TextAlign.Center) {
-                            onSortTap(TableSortColumn.RANK)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .weight(1.35f)
-                                .defaultMinSize(minWidth = 112.dp)
-                                .fillMaxHeight()
-                                .clickable { onSortTap(TableSortColumn.MODEL) }
-                                .padding(horizontal = 4.dp),
-                            contentAlignment = Alignment.CenterStart
-                        ) {
-                            Text(
-                                text = headerLabel("Model", sortColumn == TableSortColumn.MODEL, sortAscending),
-                                style = tableStyle(
-                                    10.5f,
-                                    FontWeight.Bold,
-                                    if (sortColumn == TableSortColumn.MODEL) colors.accent else colors.textSecondary
-                                ),
-                                maxLines = 1
-                            )
-                        }
-                        HeaderCell(
-                            label = if (showBatteryMah) "mAh" else "Size",
-                            width = 50.dp,
-                            active = sortColumn == TableSortColumn.SIZE,
-                            ascending = sortAscending,
-                            align = TextAlign.Center
-                        ) { onSortTap(TableSortColumn.SIZE) }
-                        HeaderCell(
-                            label = "H × W mm",
-                            width = 84.dp,
-                            active = sortColumn == TableSortColumn.DIMS,
-                            ascending = sortAscending,
-                            align = TextAlign.Center
-                        ) { onSortTap(TableSortColumn.DIMS) }
-                        HeaderCell(
-                            label = "👍",
-                            width = 38.dp,
-                            active = sortColumn == TableSortColumn.THUMBS_UP,
-                            ascending = sortAscending,
-                            align = TextAlign.Center
-                        ) { onSortTap(TableSortColumn.THUMBS_UP) }
-                        HeaderCell(
-                            label = "👎",
-                            width = 38.dp,
-                            active = sortColumn == TableSortColumn.THUMBS_DOWN,
-                            ascending = sortAscending,
-                            align = TextAlign.Center
-                        ) { onSortTap(TableSortColumn.THUMBS_DOWN) }
-                        Box(modifier = Modifier.width(28.dp), contentAlignment = Alignment.Center) {
-                            Text("×", style = tableStyle(12f, FontWeight.Bold, colors.textSecondary))
-                        }
+                        Text(
+                            text = headerLabel("Model", sortColumn == TableSortColumn.MODEL, sortAscending),
+                            style = tableStyle(
+                                10.5f,
+                                FontWeight.Bold,
+                                if (sortColumn == TableSortColumn.MODEL) colors.accent else colors.textSecondary
+                            ),
+                            maxLines = 1
+                        )
                     }
 
-                    HorizontalDivider(thickness = 0.75.dp, color = colors.border)
+                    HeaderCell(
+                        label = if (showBatteryMah) "mAh" else "Size",
+                        width = 58.dp,
+                        active = sortColumn == TableSortColumn.SIZE,
+                        ascending = sortAscending,
+                        align = TextAlign.Center
+                    ) { onSortTap(TableSortColumn.SIZE) }
 
-                    var globalRowIndex = 0
-                    groupedClusters.forEach { cluster ->
-                        key(cluster.clusterKey) {
-                            // Spec-grouped section banner
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(if (cluster.isFetching) fetchingBg else bannerBg)
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "${cluster.headerText} (${cluster.rows.size})",
-                                    style = tableStyle(
-                                        11f,
-                                        FontWeight.Bold,
-                                        if (cluster.isFetching) colors.textSecondary else bannerText,
-                                        tabular = true
-                                    ),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (cluster.isMismatchVsMaster) {
-                                    Spacer(Modifier.width(6.dp))
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = AMBER_WARN.copy(alpha = 0.18f),
-                                        border = BorderStroke(0.5.dp, AMBER_WARN.copy(alpha = 0.5f))
-                                    ) {
-                                        Text(
-                                            text = "≠ Master size",
-                                            style = tableStyle(9f, FontWeight.Bold, AMBER_WARN),
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                        )
-                                    }
+                    HeaderCell(
+                        label = "H × W mm",
+                        width = 92.dp,
+                        active = sortColumn == TableSortColumn.DIMS,
+                        ascending = sortAscending,
+                        align = TextAlign.End
+                    ) { onSortTap(TableSortColumn.DIMS) }
+                }
+
+                HorizontalDivider(thickness = 0.75.dp, color = colors.border)
+
+                var globalRowIndex = 0
+                groupedClusters.forEach { cluster ->
+                    key(cluster.clusterKey) {
+                        // Emerald spec-grouped section banner
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(if (cluster.isFetching) fetchingBg else bannerBg)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = if (cluster.isFetching) {
+                                    "Fetching specs… — ${cluster.rows.size} models"
+                                } else {
+                                    "${cluster.headerText} — ${cluster.rows.size} models"
+                                },
+                                style = tableStyle(
+                                    11f,
+                                    FontWeight.Bold,
+                                    if (cluster.isFetching) colors.textSecondary else bannerText,
+                                    tabular = true
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (cluster.isMismatchVsMaster) {
+                                Spacer(Modifier.width(6.dp))
+                                Surface(
+                                    shape = CircleShape,
+                                    color = AMBER_WARN.copy(alpha = 0.18f),
+                                    border = BorderStroke(0.5.dp, AMBER_WARN.copy(alpha = 0.5f))
+                                ) {
+                                    Text(
+                                        text = "≠ Master size",
+                                        style = tableStyle(9f, FontWeight.Bold, AMBER_WARN),
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
                                 }
                             }
-                            HorizontalDivider(thickness = 0.5.dp, color = colors.border)
+                        }
+                        HorizontalDivider(thickness = 0.5.dp, color = colors.border)
 
-                            cluster.rows.forEachIndexed { localIdx, row ->
-                                globalRowIndex++
-                                val rankNumber = globalRowIndex
-                                key("${cluster.clusterKey}_${row.modelKey}_${row.isMaster}") {
-                                    val rowBg = if (localIdx % 2 == 1) altRowBg else Color.Transparent
-                                    PartsTableCompactRow(
-                                        rank = rankNumber,
-                                        row = row,
-                                        showBatteryMah = showBatteryMah,
-                                        rowBackground = rowBg,
-                                        onTapModel = { quickSheetRow = row },
-                                        onThumbsUp = { onThumbsUp(row) },
-                                        onThumbsDown = { onThumbsDown(row) },
-                                        onHide = { onHideRow(row) }
-                                    )
-                                    HorizontalDivider(thickness = 0.5.dp, color = colors.border.copy(alpha = 0.7f))
-                                }
+                        cluster.rows.forEachIndexed { localIdx, row ->
+                            globalRowIndex++
+                            val rankNumber = globalRowIndex
+                            key("${cluster.clusterKey}_${row.modelKey}_${row.isMaster}_$localIdx") {
+                                val rowBg = if (localIdx % 2 == 1) altRowBg else Color.Transparent
+                                PartsTableCompactRow(
+                                    rank = rankNumber,
+                                    row = row,
+                                    showBatteryMah = showBatteryMah,
+                                    rowBackground = rowBg,
+                                    onTapModel = { quickSheetRow = row }
+                                )
+                                HorizontalDivider(thickness = 0.5.dp, color = colors.border.copy(alpha = 0.65f))
                             }
                         }
                     }
@@ -562,13 +501,13 @@ fun PartsTableView(
             }
         }
 
-        // Local-only sticky-style bottom action bar (ZERO cloud buttons)
+        // Clean equal-width 3-button bottom action bar: Copy List | WhatsApp | Re-Check
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 2.dp)
                 .testTag("table_bottom_action_bar"),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             TableBottomActionChip(
                 icon = Icons.Default.ContentCopy,
@@ -591,13 +530,6 @@ fun PartsTableView(
                 onClick = onRecheckLive,
                 modifier = Modifier.weight(1f).testTag("table_action_recheck")
             )
-            TableBottomActionChip(
-                icon = Icons.Default.Smartphone,
-                label = "Source",
-                tint = colors.textSecondary,
-                onClick = onViewSource,
-                modifier = Modifier.weight(1f).testTag("table_action_source")
-            )
         }
     }
 
@@ -613,8 +545,10 @@ fun PartsTableView(
                 onCopySingle(currentRow.name)
                 quickSheetRow = null
             },
-            onThumbsUp = { onThumbsUp(currentRow) },
-            onThumbsDown = { onThumbsDown(currentRow) }
+            onSearchModel = {
+                quickSheetRow = null
+                onSearchModel(currentRow.name)
+            }
         )
     }
 }
@@ -632,16 +566,21 @@ private fun HeaderCell(
     onClick: () -> Unit
 ) {
     val colors = NeoTheme.colors
+    val contentAlign = when (align) {
+        TextAlign.End -> Alignment.CenterEnd
+        TextAlign.Start -> Alignment.CenterStart
+        else -> Alignment.Center
+    }
     Box(
         modifier = Modifier
             .width(width)
             .fillMaxHeight()
             .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
+        contentAlignment = contentAlign
     ) {
         Text(
-            text = if (label == "👍" || label == "👎" || label == "#") {
-                if (active) "$label${if (ascending) "↑" else "↓"}" else label
+            text = if (label == "#") {
+                if (active) "#${if (ascending) "↑" else "↓"}" else "#"
             } else {
                 headerLabel(label, active, ascending)
             },
@@ -664,19 +603,16 @@ private fun PartsTableCompactRow(
     row: PartsTableRow,
     showBatteryMah: Boolean,
     rowBackground: Color,
-    onTapModel: () -> Unit,
-    onThumbsUp: () -> Unit,
-    onThumbsDown: () -> Unit,
-    onHide: () -> Unit
+    onTapModel: () -> Unit
 ) {
     val colors = NeoTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 46.dp)
+            .defaultMinSize(minHeight = 44.dp)
             .background(rowBackground)
             .clickable(onClick = onTapModel)
-            .padding(horizontal = 6.dp, vertical = 4.dp)
+            .padding(horizontal = 8.dp, vertical = 6.dp)
             .testTag("table_row_${row.modelKey}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -691,11 +627,10 @@ private fun PartsTableCompactRow(
         // Model name + gold crown (Master) or violet cross-brand dot
         Row(
             modifier = Modifier
-                .weight(1.35f)
-                .defaultMinSize(minWidth = 112.dp)
-                .padding(horizontal = 4.dp),
+                .weight(1.6f)
+                .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             if (row.isMaster) {
                 Icon(
@@ -723,7 +658,7 @@ private fun PartsTableCompactRow(
                 Text(
                     text = row.name,
                     style = tableStyle(
-                        11.5f,
+                        12f,
                         if (row.isMaster) FontWeight.Bold else FontWeight.SemiBold,
                         colors.textPrimary
                     ),
@@ -733,7 +668,7 @@ private fun PartsTableCompactRow(
                 if (!row.tierTag.isNullOrBlank() && !row.isMaster) {
                     Text(
                         text = row.tierTag,
-                        style = tableStyle(9f, FontWeight.Medium, colors.textSecondary),
+                        style = tableStyle(9.5f, FontWeight.Medium, colors.textSecondary),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -750,93 +685,29 @@ private fun PartsTableCompactRow(
         Text(
             text = sizeText,
             style = tableStyle(
-                10.5f,
+                11f,
                 if (row.isSizeMismatch) FontWeight.Bold else FontWeight.Medium,
                 if (row.isSizeMismatch) AMBER_WARN else colors.textPrimary,
                 tabular = true
             ),
             textAlign = TextAlign.Center,
             maxLines = 1,
-            modifier = Modifier.width(50.dp)
+            modifier = Modifier.width(58.dp)
         )
 
         // H × W mm
         Text(
             text = row.formatCompactDims(),
             style = tableStyle(
-                10.5f,
+                11f,
                 if (row.isBodyMismatch) FontWeight.Bold else FontWeight.Medium,
                 if (row.isBodyMismatch) AMBER_WARN else colors.textSecondary,
                 tabular = true
             ),
-            textAlign = TextAlign.Center,
+            textAlign = TextAlign.End,
             maxLines = 1,
-            modifier = Modifier.width(84.dp)
+            modifier = Modifier.width(92.dp)
         )
-
-        // 👍 Pill
-        Box(
-            modifier = Modifier
-                .width(38.dp)
-                .defaultMinSize(minHeight = 36.dp)
-                .clickable(enabled = !row.isMaster, onClick = onThumbsUp),
-            contentAlignment = Alignment.Center
-        ) {
-            if (!row.isMaster) {
-                Surface(
-                    shape = CircleShape,
-                    color = if (row.userVote == 1) EMERALD_FIT.copy(alpha = 0.25f) else EMERALD_FIT.copy(alpha = 0.11f),
-                    border = BorderStroke(if (row.userVote == 1) 1.dp else 0.5.dp, EMERALD_FIT.copy(alpha = 0.45f))
-                ) {
-                    Text(
-                        text = if (row.thumbsUp > 0) "${row.thumbsUp}" else "👍",
-                        style = tableStyle(9.5f, FontWeight.Bold, EMERALD_FIT, tabular = true),
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                    )
-                }
-            }
-        }
-
-        // 👎 Pill
-        Box(
-            modifier = Modifier
-                .width(38.dp)
-                .defaultMinSize(minHeight = 36.dp)
-                .clickable(enabled = !row.isMaster, onClick = onThumbsDown),
-            contentAlignment = Alignment.Center
-        ) {
-            if (!row.isMaster) {
-                Surface(
-                    shape = CircleShape,
-                    color = if (row.userVote == -1) RED_REJECT.copy(alpha = 0.25f) else RED_REJECT.copy(alpha = 0.11f),
-                    border = BorderStroke(if (row.userVote == -1) 1.dp else 0.5.dp, RED_REJECT.copy(alpha = 0.45f))
-                ) {
-                    Text(
-                        text = if (row.thumbsDown > 0) "${row.thumbsDown}" else "👎",
-                        style = tableStyle(9.5f, FontWeight.Bold, RED_REJECT, tabular = true),
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                    )
-                }
-            }
-        }
-
-        // × Hide button
-        Box(
-            modifier = Modifier
-                .width(28.dp)
-                .defaultMinSize(minHeight = 36.dp)
-                .clickable(enabled = !row.isMaster, onClick = onHide),
-            contentAlignment = Alignment.Center
-        ) {
-            if (!row.isMaster) {
-                Icon(
-                    imageVector = Icons.Default.Close,
-                    contentDescription = "Hide ${row.name}",
-                    tint = RED_REJECT.copy(alpha = 0.72f),
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-        }
     }
 }
 
@@ -856,15 +727,15 @@ private fun TableBottomActionChip(
         border = BorderStroke(0.5.dp, colors.border),
         modifier = modifier.defaultMinSize(minHeight = 48.dp)
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(15.dp))
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
             Text(
                 text = label,
-                style = tableStyle(10f, FontWeight.SemiBold, tint),
+                style = tableStyle(12f, FontWeight.SemiBold, tint),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -879,8 +750,7 @@ private fun DeviceSpecQuickSheet(
     sparePart: SparePartType,
     onDismiss: () -> Unit,
     onCopyName: () -> Unit,
-    onThumbsUp: () -> Unit,
-    onThumbsDown: () -> Unit
+    onSearchModel: () -> Unit
 ) {
     val colors = NeoTheme.colors
     val context = LocalContext.current
@@ -1012,34 +882,7 @@ private fun DeviceSpecQuickSheet(
                 }
             }
 
-            if (!row.isMaster) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = onThumbsUp,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, EMERALD_FIT.copy(alpha = if (row.userVote == 1) 0.9f else 0.4f)),
-                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Icon(Icons.Default.ThumbUp, contentDescription = null, tint = EMERALD_FIT, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Fits (${row.thumbsUp})", style = tableStyle(12.5f, FontWeight.Bold, EMERALD_FIT, tabular = true))
-                    }
-                    OutlinedButton(
-                        onClick = onThumbsDown,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, RED_REJECT.copy(alpha = if (row.userVote == -1) 0.9f else 0.4f)),
-                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Icon(Icons.Default.ThumbDown, contentDescription = null, tint = RED_REJECT, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Mismatch (${row.thumbsDown})", style = tableStyle(12.5f, FontWeight.Bold, RED_REJECT, tabular = true))
-                    }
-                }
-            }
-
+            // Clean Action Row (zero votes!)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1064,6 +907,22 @@ private fun DeviceSpecQuickSheet(
                         Spacer(Modifier.width(6.dp))
                         Text("GSMArena", style = tableStyle(13f, FontWeight.SemiBold))
                     }
+                }
+            }
+            if (!row.isMaster) {
+                OutlinedButton(
+                    onClick = onSearchModel,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Search ${sparePart.label.lowercase(Locale.US)} for ${row.name}",
+                        style = tableStyle(12.5f, FontWeight.SemiBold, colors.accent),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
             Spacer(Modifier.height(6.dp))

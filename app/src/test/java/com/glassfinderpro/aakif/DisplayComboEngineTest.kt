@@ -648,4 +648,32 @@ class DisplayComboEngineTest {
         assertEquals("motorola", restoredByName["Moto G10 Power"]?.canonicalBrand)
         assertEquals(CrossBrandRelation.SIBLING_BRAND, restoredByName["iQOO U1x"]?.crossBrandRelation)
     }
+
+    @Test
+    fun parser_deduplicatesPartCodesAndRejectsTruncatedFitmentNotes() {
+        val bullets = listOf(
+            "Internal codes: CPH2725, cph2725, CPH2725, BLP923",
+            "Without-frame (loose) folder only with different bezel",
+            "Display flex connector and frame are",
+            "Note: check connector before pasting",
+            "Original AMOLED panel (unmatched paren",
+            "Check IC revision for"
+        )
+        val result = DisplayComboParser.extractComboResultForPart(
+            rawText = bullets.joinToString("\n"),
+            queryModel = "OPPO A5 Pro",
+            sparePart = SparePartType.DISPLAY,
+            sourceUrl = "https://www.google.com/search?q=test&udm=50",
+            bullets = bullets
+        )
+
+        assertEquals(listOf("CPH2725", "BLP923"), result.partCodes)
+        assertTrue(DisplayComboParser.isGenuineTechnicianNote("Without-frame (loose) folder only with different bezel"))
+        assertFalse(DisplayComboParser.isGenuineTechnicianNote("Display flex connector and frame are"))
+        assertFalse(DisplayComboParser.isGenuineTechnicianNote("Note: check connector before pasting"))
+        assertFalse(DisplayComboParser.isGenuineTechnicianNote("Original AMOLED panel (unmatched paren"))
+        assertFalse(DisplayComboParser.isGenuineTechnicianNote("Check IC revision for"))
+        assertTrue(result.notes.contains("Without-frame", ignoreCase = true))
+        assertFalse(result.notes.contains("are", ignoreCase = false) && result.notes.endsWith("are"))
+    }
 }

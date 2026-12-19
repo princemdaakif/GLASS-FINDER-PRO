@@ -100,8 +100,15 @@ class AiResponseViewModel(application: Application) : AndroidViewModel(applicati
             }
         }
 
+        val safeHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, throwable ->
+            Log.e(AI_VM_TAG, "Unhandled lookup error for '$q'", throwable)
+            _uiState.value = AiResponseUiState.Error(
+                query = q,
+                message = "Could not complete lookup. Please try again."
+            )
+        }
         activeJob?.cancel()
-        activeJob = viewModelScope.launch {
+        activeJob = viewModelScope.launch(safeHandler) {
             _uiState.value = AiResponseUiState.Loading(
                 query = q,
                 stageAiName = "Compatible Models",

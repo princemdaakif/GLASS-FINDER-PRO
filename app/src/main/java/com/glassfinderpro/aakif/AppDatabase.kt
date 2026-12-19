@@ -16,10 +16,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MeiboCategoryEntity::class,
         NeMinuteCatalogEntity::class,
         CatalogSyncMetaEntity::class,
-        DisplayComboEntity::class,
-        PartFeedbackEntity::class
+        DisplayComboEntity::class
     ],
-    version = 14,
+    version = 15,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -28,7 +27,6 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun gsmArenaModelCardDao(): GsmArenaModelCardDao
     abstract fun catalogDao(): CatalogDao
     abstract fun displayComboDao(): DisplayComboDao
-    abstract fun partFeedbackDao(): PartFeedbackDao
 
     companion object {
         @Volatile
@@ -332,6 +330,12 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP TABLE IF EXISTS `part_feedback`")
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -352,7 +356,8 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_10_11,
                         MIGRATION_11_12,
                         MIGRATION_12_13,
-                        MIGRATION_13_14
+                        MIGRATION_13_14,
+                        MIGRATION_14_15
                     )
                     // Note: in Room 2.7.0, fallbackToDestructiveMigration(dropAllTables = true)
                     // covers BOTH upgrades and downgrades; calling fallbackToDestructiveMigrationOnDowngrade

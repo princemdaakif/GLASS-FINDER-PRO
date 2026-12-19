@@ -765,14 +765,25 @@ object DisplayComboParser {
             cleanedLines.filter { it.length >= 6 && !containsJunk(it) }.take(50).joinToString("\n")
         }.take(8000)
 
+        val cleanPartCodes = extractedCodes
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.uppercase(Locale.US) }
+
+        val cleanNotes = noteLines
+            .filter { isGenuineTechnicianNote(it) }
+            .distinct()
+            .take(2)
+            .joinToString("\n")
+
         return DisplayComboResult(
             modelKey = modelKey,
             displayModel = displayModel,
             partType = partType,
             panelSummary = panelSummary,
             compatibleModels = resultsByKey.values.toList(),
-            partCodes = extractedCodes,
-            notes = noteLines.distinct().take(2).joinToString("\n"),
+            partCodes = cleanPartCodes,
+            notes = cleanNotes,
             rawExcerpt = excerptSource,
             sourceUrl = sourceUrl,
             updatedAtMs = timestampMs,
@@ -1433,12 +1444,30 @@ object DisplayComboParser {
         return JUNK_SUBSTRINGS.any { lower.contains(it) }
     }
 
-    private fun isGenuineTechnicianNote(line: String): Boolean {
-        if (line.length !in 16..120) return false
-        val lower = line.lowercase(Locale.US)
-        if (line.contains('?')) return false
+    fun isGenuineTechnicianNote(line: String): Boolean {
+        val trimmed = line.trim()
+        if (trimmed.length !in 16..140) return false
+        val lower = trimmed.lowercase(Locale.US)
+        if (trimmed.contains('?')) return false
         if (CONVERSATIONAL_NOTE_REJECTIONS.any { lower.contains(it) }) return false
-        if (containsJunk(line) || isPromptEcho(line) || isUiNoiseLine(line) || isReferenceDatabaseLine(line)) return false
+        if (containsJunk(trimmed) || isPromptEcho(trimmed) || isUiNoiseLine(trimmed) || isReferenceDatabaseLine(trimmed)) return false
+
+        // Reject lines with unmatched parentheses or quotes (truncated scraper fragments)
+        val openParens = trimmed.count { it == '(' }
+        val closeParens = trimmed.count { it == ')' }
+        if (openParens != closeParens) return false
+        if (trimmed.count { it == '"' } % 2 != 0) return false
+
+        // Reject conversational openings
+        val firstWord = lower.substringBefore(' ').trimEnd(',', ':', ';')
+        if (firstWord in NOTE_BANNED_OPENERS) return false
+
+        // Reject fragments ending on dangling prepositions/articles/auxiliaries/conjunctions
+        val cleanedEnd = lower.trimEnd('.', ',', ';', ':', '-', ' ', '—', '–')
+        val lastWord = cleanedEnd.substringAfterLast(' ')
+        if (lastWord in NOTE_DANGLING_ENDINGS) return false
+        if (trimmed.endsWith("...") || trimmed.endsWith("…") || trimmed.endsWith(":") || trimmed.endsWith(",")) return false
+
         return lower.contains("without-frame") ||
             lower.contains("without frame") ||
             lower.contains("with-frame") ||
@@ -1455,6 +1484,17 @@ object DisplayComboParser {
             lower.contains("pasting") ||
             lower.contains("paste")
     }
+
+    private val NOTE_DANGLING_ENDINGS = setOf(
+        "are", "is", "was", "were", "be", "been", "being",
+        "the", "a", "an", "for", "of", "to", "in", "on", "at", "by", "from",
+        "and", "or", "but", "with", "without", "into", "than", "that", "which", "may", "can", "will"
+    )
+
+    private val NOTE_BANNED_OPENERS = setOf(
+        "hi", "hello", "sure", "here", "below", "above", "note", "notes", "please", "sorry",
+        "unfortunately", "yes", "no", "well", "actually", "based", "according"
+    )
 
     private fun stripTrailingDomain(input: String): String {
         var cur = input.trim()

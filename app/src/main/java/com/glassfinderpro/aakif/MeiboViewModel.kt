@@ -49,7 +49,8 @@ class MeiboViewModel(application: Application) : AndroidViewModel(application) {
         // Cold start: hydrate disk caches off main thread and refresh categories in parallel.
         hydrateCacheThenRefreshInBackground()
 
-        viewModelScope.launch {
+        val collectorHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> }
+        viewModelScope.launch(collectorHandler) {
             _selectedCategoryId
                 .drop(1)
                 .collect { categoryId ->
@@ -126,8 +127,14 @@ class MeiboViewModel(application: Application) : AndroidViewModel(application) {
             _error.value = null
         }
 
+        val searchHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, throwable ->
+            _isLoading.value = false
+            if (cached == null) {
+                _error.value = "Failed to load: ${throwable.localizedMessage ?: "Connection error"}"
+            }
+        }
         currentSearchJob?.cancel()
-        currentSearchJob = viewModelScope.launch(Dispatchers.IO) {
+        currentSearchJob = viewModelScope.launch(Dispatchers.IO + searchHandler) {
             if (cached == null) {
                 _isLoading.value = true
                 if (q.isEmpty()) {
@@ -172,7 +179,12 @@ class MeiboViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun loadCategories() {
-        viewModelScope.launch(Dispatchers.IO) {
+        val safeHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, throwable ->
+            if (_categories.value.isEmpty()) {
+                _error.value = "Failed to load categories: ${throwable.localizedMessage}"
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
             try {
                 val cats = repository.fetchCategories(forceRefresh = true, context = appContext)
                 if (cats.isNotEmpty()) {

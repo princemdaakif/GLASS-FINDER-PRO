@@ -71,7 +71,19 @@ class MainActivity : ComponentActivity() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (photoToolsVisited && level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
-            OfflineModelManager.releaseIdleSessions()
+            runCatching { OfflineModelManager.releaseIdleSessions() }
+        }
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            runCatching { AiModeWebViewPool.releaseOnTrimMemory(aggressive = true) }
+        } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            runCatching { AiModeWebViewPool.releaseOnTrimMemory(aggressive = false) }
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (isFinishing && !isChangingConfigurations) {
+            runCatching { AiModeWebViewPool.destroyAll() }
         }
     }
 
@@ -893,6 +905,9 @@ class MainActivity : ComponentActivity() {
                                             }
                                         )
                                 ) {
+                                // Single permanent hidden root host for pooled AI Mode WebViews
+                                // (outside AnimatedContent so tab switching never re-parents an attached child).
+                                AiModeWebViewHost()
                                 val currentTool = activeTool
                                 if (currentTool != null) {
                                     val closeToolOrReturnToHub: () -> Unit = {

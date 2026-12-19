@@ -740,11 +740,15 @@ fun UnifiedPhotoEditorScreen(
                 val out = withContext(Dispatchers.Default) {
                     val w = src.width
                     val h = src.height
-                    val result = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                    val px = IntArray(w * h)
+                    val result = try {
+                        Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                    } catch (_: OutOfMemoryError) {
+                        return@withContext null
+                    }
+                    val px = try { IntArray(w * h) } catch (_: OutOfMemoryError) { result.recycle(); return@withContext null }
                     src.getPixels(px, 0, w, 0, 0, w, h)
                     val alpha = mask.baseAlpha
-                    val outPx = IntArray(w * h)
+                    val outPx = try { IntArray(w * h) } catch (_: OutOfMemoryError) { result.recycle(); return@withContext null }
 
                     val blurredBg: IntArray? = if (replaceBg && bgConfig.mode == BackgroundMode.BLUR) {
                         px.copyOf().also {
@@ -780,6 +784,10 @@ fun UnifiedPhotoEditorScreen(
                     }
                     result.setPixels(outPx, 0, w, 0, 0, w, h)
                     result
+                }
+                if (out == null) {
+                    if (!flag.get()) showSnackbar("Low memory while processing image. Try a smaller photo.")
+                    return@startCancelableTask
                 }
                 if (flag.get()) return@startCancelableTask
                 val label = when (subjectMode) {
@@ -1229,7 +1237,7 @@ fun UnifiedPhotoEditorScreen(
                                         onClick = {
                                             scope.launch {
                                                 val bmp = withContext(Dispatchers.IO) {
-                                                    BitmapFactory.decodeFile(item.filePath)
+                                                    runCatching { BitmapFactory.decodeFile(item.filePath) }.getOrNull()
                                                 }
                                                 if (bmp != null) loadNewWorkspaceBitmap(bmp, true, "Recent")
                                             }

@@ -1,10 +1,8 @@
 package com.glassfinderpro.aakif
 
-import android.content.ComponentCallbacks2
 import android.content.Intent
-import android.content.res.Configuration
-import android.view.View
 import android.webkit.WebView
+import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -42,6 +40,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -49,6 +48,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -58,21 +58,20 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.TableChart
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -80,6 +79,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -410,7 +410,6 @@ fun DisplayComboScreen(
 
     val db = remember { AppDatabase.getDatabase(context) }
     val repository = remember { DisplayComboRepository(db.displayComboDao()) }
-    val feedbackDao = remember { db.partFeedbackDao() }
     val gsmRepo = remember { GsmArenaRepository.getInstance(context) }
     val allHistoryEntities by repository.observeRecent(500).collectAsStateWithLifecycle(initialValue = emptyList())
     val savedHistoryEntities = remember(allHistoryEntities, partGroup) {
@@ -490,26 +489,22 @@ fun DisplayComboScreen(
     var statusText by remember { mutableStateOf("Step 1/5 • Finding models…") }
     var needsUserAction by remember { mutableStateOf(false) }
     var userActionBanner by remember { mutableStateOf("") }
-    var showLiveWebView by remember { mutableStateOf(false) }
-    var activeLiveLane by remember { mutableIntStateOf(0) }
-    var showRawExcerpt by remember { mutableStateOf(false) }
+    var showCaptchaSheet by remember { mutableStateOf(false) }
+    var captchaLaneIndex by remember { mutableIntStateOf(0) }
     var lane0Progress by remember { mutableIntStateOf(0) }
     var lane1Progress by remember { mutableIntStateOf(0) }
     var lookupStartedAtMs by remember { mutableLongStateOf(0L) }
     var lookupElapsedSec by remember { mutableIntStateOf(0) }
     var errorBanner by remember { mutableStateOf<String?>(null) }
 
-    var preWarmReady by remember { mutableStateOf(AiModeWebViewPool.getLane(0) != null) }
-
-    // Idle WebView pre-warm (when entering Spare Parts, NEVER on app cold start)
+    // Idle WebView pre-warm into the root MainActivity hidden host (never on app cold start)
     LaunchedEffect(Unit) {
         delay(180L)
         AiModeWebViewPool.preWarm(context)
-        preWarmReady = true
     }
 
-    // Wire lane callbacks & trim memory safely
-    DisposableEffect(context) {
+    // Wire lane callbacks safely; pooled WebViews stay permanently owned by root AiModeWebViewHost
+    DisposableEffect(ownerTag) {
         for (lane in 0..1) {
             AiModeWebViewPool.updateLaneCallbacks(
                 laneIndex = lane,
@@ -520,41 +515,24 @@ fun DisplayComboScreen(
                 onPageFinished = { _ -> }
             )
         }
-        val trimCallback = object : ComponentCallbacks2 {
-            override fun onTrimMemory(level: Int) {
-                if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
-                    AiModeWebViewPool.releaseOnTrimMemory(aggressive = !isSearching && !showLiveWebView)
-                } else if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
-                    AiModeWebViewPool.releaseOnTrimMemory(aggressive = false)
-                }
-            }
-
-            override fun onConfigurationChanged(newConfig: Configuration) {}
-
-            @Deprecated("Deprecated in Java")
-            override fun onLowMemory() {
-                AiModeWebViewPool.releaseOnTrimMemory(aggressive = !isSearching && !showLiveWebView)
+        AiModeWebViewPool.setRenderCrashListener { crashedLane ->
+            if (isSearching && AiModeWebViewPool.isOwnedBy(ownerTag)) {
+                showSnackbar("Browser lane ${crashedLane + 1} restarted safely.")
             }
         }
-        val appContext = context.applicationContext
-        appContext.registerComponentCallbacks(trimCallback)
         onDispose {
-            appContext.unregisterComponentCallbacks(trimCallback)
             sweepJob?.cancel()
             sweepJob = null
+            if (showCaptchaSheet) {
+                AiModeWebViewPool.returnLaneToRootHost(captchaLaneIndex)
+                showCaptchaSheet = false
+            }
             if (AiModeWebViewPool.isOwnedBy(ownerTag)) {
                 AiModeWebViewPool.releaseSweep(ownerTag)
                 AiModeWebViewPool.stopAll()
             }
-            AiModeWebViewPool.detachFromParent(AiModeWebViewPool.getLane(0))
-            AiModeWebViewPool.detachFromParent(AiModeWebViewPool.getLane(1))
+            AiModeWebViewPool.setRenderCrashListener(null)
         }
-    }
-
-    // Keep live interactive flag synced with Eye icon toggle
-    LaunchedEffect(showLiveWebView, activeLiveLane) {
-        AiModeWebViewPool.setLaneInteractive(0, showLiveWebView && activeLiveLane == 0)
-        AiModeWebViewPool.setLaneInteractive(1, showLiveWebView && activeLiveLane == 1)
     }
 
     // Smooth 1s elapsed timer while sweep runs
@@ -630,6 +608,10 @@ fun DisplayComboScreen(
         sweepStatuses = emptyList()
         sweepCompletedRounds = 0
         sweepPausedAtIndex = -1
+        if (showCaptchaSheet) {
+            AiModeWebViewPool.returnLaneToRootHost(captchaLaneIndex)
+            showCaptchaSheet = false
+        }
         if (AiModeWebViewPool.isOwnedBy(ownerTag)) {
             AiModeWebViewPool.releaseSweep(ownerTag)
             AiModeWebViewPool.stopAll()
@@ -637,17 +619,19 @@ fun DisplayComboScreen(
         if (message != null) showSnackbar(message)
     }
 
-    val hasInternalBackStack = showLiveWebView || activeTab == DisplayComboTab.HISTORY || activeResult != null
+    val hasInternalBackStack = showCaptchaSheet || activeTab == DisplayComboTab.HISTORY || activeResult != null
     BackHandler(enabled = !embeddedInShell || hasInternalBackStack) {
         when {
-            showLiveWebView -> showLiveWebView = false
+            showCaptchaSheet -> {
+                AiModeWebViewPool.returnLaneToRootHost(captchaLaneIndex)
+                showCaptchaSheet = false
+            }
             activeTab == DisplayComboTab.HISTORY -> activeTab = DisplayComboTab.SEARCH
             embeddedInShell && activeResult != null -> {
                 stopActiveLookup()
                 activeResult = null
                 activeSources = emptyList()
                 errorBanner = null
-                showRawExcerpt = false
             }
             else -> onBackClick()
         }
@@ -703,14 +687,23 @@ fun DisplayComboScreen(
             )
         }
         if (parsed.partCodes.isNotEmpty()) {
-            accumulatedCodes = (accumulatedCodes + parsed.partCodes).distinct().take(16)
+            accumulatedCodes = (accumulatedCodes + parsed.partCodes)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinctBy { it.uppercase(Locale.US) }
+                .take(16)
         }
         if (payload.sources.isNotEmpty()) {
             accumulatedSources = (accumulatedSources + payload.sources).distinct().take(30)
         }
         if (parsed.notes.isNotBlank()) {
-            val newNotes = parsed.notes.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
-            accumulatedNotes = (accumulatedNotes + newNotes).distinct().take(2)
+            val newNotes = parsed.notes.lineSequence()
+                .map { it.trim() }
+                .filter { DisplayComboParser.isGenuineTechnicianNote(it) }
+                .toList()
+            if (newNotes.isNotEmpty()) {
+                accumulatedNotes = (accumulatedNotes + newNotes).distinct().take(2)
+            }
         }
         if (accumulatedPanelSummary.isBlank() && parsed.panelSummary.isNotBlank()) {
             accumulatedPanelSummary = parsed.panelSummary
@@ -745,22 +738,24 @@ fun DisplayComboScreen(
             targetPart = targetPart,
             completed = completed,
             total = total,
-            sourceUrl = AiModeWebViewPool.getLane(activeLiveLane)?.url ?: activeLookupUrl.orEmpty()
+            sourceUrl = AiModeWebViewPool.getLane(captchaLaneIndex)?.url ?: activeLookupUrl.orEmpty()
         )
 
         sweepGeneration++
         sweepJob?.cancel()
         sweepJob = null
+        if (showCaptchaSheet) {
+            AiModeWebViewPool.returnLaneToRootHost(captchaLaneIndex)
+            showCaptchaSheet = false
+        }
         AiModeWebViewPool.releaseSweep(ownerTag)
         AiModeWebViewPool.stopAll()
         isSearching = false
         isSweepPaused = false
         needsUserAction = false
         userActionBanner = ""
-        showLiveWebView = false
         activeTab = DisplayComboTab.SEARCH
         errorBanner = null
-        showRawExcerpt = false
         activeResult = finalResult
         activeSources = accumulatedSources
         focusManager.clearFocus()
@@ -831,7 +826,7 @@ fun DisplayComboScreen(
                                 } ?: break
                                 val roundSpec = plan[roundIdx]
                                 val url = DisplayComboEngine.buildSearchPromptUrl(roundSpec.prompt)
-                                val wv = AiModeWebViewPool.acquireOrCreate(context, laneIdx)
+                                val wv = AiModeWebViewPool.acquireOrCreate(context, laneIdx) ?: break
 
                                 if (handledCount > 0) {
                                     delay(DisplayComboEngine.SAME_LANE_HANDOFF_DELAY_MS)
@@ -921,19 +916,19 @@ fun DisplayComboScreen(
                                 }
 
                                 if (hitBlock) {
-                                    // Safety Guard: drop to 1 lane, preserve every merged model, open Live Page on blocked lane
+                                    // Safety Guard: drop to 1 lane, preserve every merged model, show dark CAPTCHA sheet
                                     if (pausedFlag.compareAndSet(false, true)) {
                                         AiModeWebViewPool.dropToSingleLane()
                                         mergeMutex.withLock {
                                             sweepPausedAtIndex = roundIdx
                                             isSweepPaused = true
                                             needsUserAction = true
-                                            activeLiveLane = laneIdx
-                                            showLiveWebView = true
+                                            captchaLaneIndex = laneIdx
+                                            showCaptchaSheet = true
                                             userActionBanner = if (blockReason == "consent") {
                                                 "Accept consent below, then tap Continue."
                                             } else {
-                                                "Complete verification below, then tap Continue."
+                                                "Verify you're human below, then tap Continue."
                                             }
                                             statusText = if (blockReason == "consent") "Paused for consent" else "Paused for verification"
                                             sweepStatuses = sweepStatuses.mapIndexed { i, st ->
@@ -1044,9 +1039,11 @@ fun DisplayComboScreen(
         activeTab = DisplayComboTab.SEARCH
         activeResult = null
         activeSources = emptyList()
-        showRawExcerpt = false
-        showLiveWebView = false
-        activeLiveLane = 0
+        if (showCaptchaSheet) {
+            AiModeWebViewPool.returnLaneToRootHost(captchaLaneIndex)
+            showCaptchaSheet = false
+        }
+        captchaLaneIndex = 0
         focusManager.clearFocus()
         keyboard?.hide()
 
@@ -1079,7 +1076,6 @@ fun DisplayComboScreen(
         lookupElapsedSec = 0
         lane0Progress = 10
         lane1Progress = 0
-        preWarmReady = true
 
         launchSweepFromQueue(
             gen = myGen,
@@ -1106,7 +1102,10 @@ fun DisplayComboScreen(
         isSweepPaused = false
         needsUserAction = false
         userActionBanner = ""
-        showLiveWebView = false
+        if (showCaptchaSheet) {
+            AiModeWebViewPool.returnLaneToRootHost(captchaLaneIndex)
+            showCaptchaSheet = false
+        }
         sweepGeneration++
         val myGen = sweepGeneration
         statusText = "Step ${(sweepCompletedRounds + 1).coerceAtMost(plan.size)}/${plan.size} • Resuming…"
@@ -1156,8 +1155,6 @@ fun DisplayComboScreen(
                     activeLookupUrl = cached.sourceUrl.ifBlank {
                         DisplayComboEngine.buildPartAiModeUrl(normalized, partOverride)
                     }
-                    showRawExcerpt = false
-                    showLiveWebView = false
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     return@launch
                 }
@@ -1179,7 +1176,7 @@ fun DisplayComboScreen(
     }
 
     fun extractManuallyNow() {
-        val wv = AiModeWebViewPool.getLane(activeLiveLane) ?: AiModeWebViewPool.getLane(0) ?: return
+        val wv = AiModeWebViewPool.getLane(captchaLaneIndex) ?: AiModeWebViewPool.getLane(0) ?: return
         val model = activeLookupModel.ifBlank { DisplayComboEngine.normalizeModelKey(queryText) }
         if (model.isBlank()) return
         val targetPart = activeLookupPart
@@ -1275,7 +1272,10 @@ fun DisplayComboScreen(
                 IconButton(
                     onClick = {
                         when {
-                            showLiveWebView -> showLiveWebView = false
+                            showCaptchaSheet -> {
+                                AiModeWebViewPool.returnLaneToRootHost(captchaLaneIndex)
+                                showCaptchaSheet = false
+                            }
                             activeTab == DisplayComboTab.HISTORY -> activeTab = DisplayComboTab.SEARCH
                             else -> onBackClick()
                         }
@@ -1301,210 +1301,40 @@ fun DisplayComboScreen(
             NeoDivider()
         }
 
-        // 2. Clean Tab + Eye Control Row (NO Deep 5x toggle!)
-        Row(
+        // 2. Full-Width Search | History ({count}) Segmented Pill (NO Eye button!)
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 16.dp, vertical = 10.dp)
         ) {
             DisplayComboSegmentedTabs(
                 activeTab = activeTab,
                 savedCount = savedHistoryEntities.size,
                 borderColor = cardBorderColor,
                 onSelectTab = { tab ->
-                    showLiveWebView = false
                     if (tab == DisplayComboTab.HISTORY) {
                         focusManager.clearFocus()
                         keyboard?.hide()
                     }
                     activeTab = tab
                 },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.fillMaxWidth()
             )
-            IconButton(
-                onClick = { showLiveWebView = !showLiveWebView },
-                modifier = Modifier.testTag("display_combo_toggle_webview")
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = if (showLiveWebView) colors.accent.copy(alpha = 0.16f) else colors.secondaryCard,
-                    border = BorderStroke(
-                        width = 1.dp,
-                        color = if (showLiveWebView) colors.accent.copy(alpha = 0.6f) else cardBorderColor
-                    ),
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (showLiveWebView) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                            contentDescription = if (showLiveWebView) "Hide live AI page" else "Show live AI page",
-                            tint = if (showLiveWebView) colors.accent else colors.textSecondary,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                }
-            }
         }
 
-        // Main Area: 2 Persistent Full-Size WebViews behind opaque Compose tabs
+        // Main Area: Pure Compose UI (pooled WebViews live permanently in root MainActivity AiModeWebViewHost)
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .background(colors.background)
         ) {
-            // Dual-lane WebView Layer
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .zIndex(if (showLiveWebView) 2f else 0f)
-                    .alpha(if (showLiveWebView) 1f else 0f)
-                    .background(colors.background)
-            ) {
-                if (showLiveWebView) {
-                    Surface(
-                        color = colors.card,
-                        border = BorderStroke(0.5.dp, cardBorderColor),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(Icons.Default.Language, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                    Text(
-                                        text = if (needsUserAction && userActionBanner.isNotBlank()) userActionBanner
-                                        else "Google AI Mode • ${activeLookupPart.label}",
-                                        style = partsTextStyle(12f, FontWeight.SemiBold, colors.textPrimary),
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    if (!needsUserAction) {
-                                        Text(
-                                            text = "Lane ${activeLiveLane + 1} • Tap Extract Now to pull visible models.",
-                                            style = partsTextStyle(10.5f, color = colors.textSecondary, tabular = true),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                                if (!isSweepPaused) {
-                                    Surface(
-                                        onClick = ::extractManuallyNow,
-                                        shape = CircleShape,
-                                        color = colors.accent,
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .testTag("display_combo_extract_now")
-                                    ) {
-                                        Text(
-                                            text = "Extract Now",
-                                            style = partsTextStyle(11.5f, FontWeight.Bold, colors.onAccent),
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                                        )
-                                    }
-                                }
-                            }
-                            if (isSweepPaused) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Button(
-                                        onClick = ::resumeSweepAfterPause,
-                                        shape = RoundedCornerShape(12.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = colors.accent,
-                                            contentColor = colors.onAccent
-                                        ),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .defaultMinSize(minHeight = 48.dp)
-                                            .testTag("sweep_continue_remaining_btn")
-                                    ) {
-                                        Text("Continue", style = partsTextStyle(12.5f, FontWeight.Bold, colors.onAccent), maxLines = 1)
-                                    }
-                                    OutlinedButton(
-                                        onClick = { commitSweepResults(isPartialStop = true) },
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .defaultMinSize(minHeight = 48.dp)
-                                            .testTag("sweep_finish_show_btn")
-                                    ) {
-                                        Text(
-                                            "Finish & Show (${accumulatedModels.size})",
-                                            style = partsTextStyle(12f, FontWeight.SemiBold, tabular = true),
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (preWarmReady || isSearching || showLiveWebView) {
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        AndroidView(
-                            factory = { ctx ->
-                                AiModeWebViewPool.acquireOrCreate(ctx, 0)
-                            },
-                            update = { view ->
-                                view.importantForAccessibility = if (showLiveWebView && activeLiveLane == 0) {
-                                    View.IMPORTANT_FOR_ACCESSIBILITY_YES
-                                } else {
-                                    View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                                }
-                            },
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .zIndex(if (activeLiveLane == 0) 2f else 0f)
-                                .alpha(if (activeLiveLane == 0) 1f else 0f)
-                        )
-                        AndroidView(
-                            factory = { ctx ->
-                                AiModeWebViewPool.acquireOrCreate(ctx, 1)
-                            },
-                            update = { view ->
-                                view.importantForAccessibility = if (showLiveWebView && activeLiveLane == 1) {
-                                    View.IMPORTANT_FOR_ACCESSIBILITY_YES
-                                } else {
-                                    View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                                }
-                            },
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .zIndex(if (activeLiveLane == 1) 2f else 0f)
-                                .alpha(if (activeLiveLane == 1) 1f else 0f)
-                        )
-                    }
-                }
-            }
-
-            // Foreground Compose UI Layer
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .zIndex(if (showLiveWebView) 0f else 2f)
-                    .alpha(if (showLiveWebView) 0f else 1f)
-                    .background(colors.background)
-            ) {
-                AnimatedContent(
-                    targetState = activeTab,
-                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
-                    label = "display_combo_tab_content"
-                ) { tab ->
-                    when (tab) {
+            AnimatedContent(
+                targetState = activeTab,
+                transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
+                label = "display_combo_tab_content"
+            ) { tab ->
+                when (tab) {
                         DisplayComboTab.SEARCH -> {
                             LazyColumn(
                                 modifier = Modifier.fillMaxSize(),
@@ -1546,7 +1376,6 @@ fun DisplayComboScreen(
                                                     if (activeResult != null && nextNorm != activeResult?.modelKey) {
                                                         activeResult = null
                                                         activeSources = emptyList()
-                                                        showRawExcerpt = false
                                                     }
                                                     errorBanner = null
                                                 },
@@ -1574,7 +1403,6 @@ fun DisplayComboScreen(
                                                                 activeResult = null
                                                                 activeSources = emptyList()
                                                                 errorBanner = null
-                                                                showRawExcerpt = false
                                                             }
                                                         ) {
                                                             Icon(
@@ -1615,7 +1443,6 @@ fun DisplayComboScreen(
                                                             activeResult = null
                                                             activeSources = emptyList()
                                                             errorBanner = null
-                                                            showRawExcerpt = false
                                                         }
                                                     }
                                                     .testTag("display_combo_input")
@@ -1919,7 +1746,7 @@ fun DisplayComboScreen(
 
                                                 Row(
                                                     modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                     verticalAlignment = Alignment.CenterVertically
                                                 ) {
                                                     Button(
@@ -1929,7 +1756,7 @@ fun DisplayComboScreen(
                                                             containerColor = colors.accent,
                                                             contentColor = colors.onAccent
                                                         ),
-                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                                         modifier = Modifier
                                                             .weight(1.3f)
                                                             .defaultMinSize(minHeight = 48.dp)
@@ -1941,22 +1768,24 @@ fun DisplayComboScreen(
                                                             maxLines = 1
                                                         )
                                                     }
-                                                    OutlinedButton(
-                                                        onClick = { showLiveWebView = true },
-                                                        shape = RoundedCornerShape(10.dp),
-                                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                                                        modifier = Modifier
-                                                            .weight(1f)
-                                                            .defaultMinSize(minHeight = 48.dp)
-                                                    ) {
-                                                        Text("Live Page", style = partsTextStyle(11.5f, FontWeight.SemiBold), maxLines = 1)
+                                                    if (needsUserAction && isSweepPaused) {
+                                                        OutlinedButton(
+                                                            onClick = { showCaptchaSheet = true },
+                                                            shape = RoundedCornerShape(10.dp),
+                                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                                            modifier = Modifier
+                                                                .weight(1f)
+                                                                .defaultMinSize(minHeight = 48.dp)
+                                                        ) {
+                                                            Text("Verify", style = partsTextStyle(12f, FontWeight.SemiBold), maxLines = 1)
+                                                        }
                                                     }
                                                     TextButton(
                                                         onClick = { stopActiveLookup("Lookup cancelled") },
-                                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                                         modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                                                     ) {
-                                                        Text("Cancel", style = partsTextStyle(11.5f, FontWeight.SemiBold, colors.error), maxLines = 1)
+                                                        Text("Cancel", style = partsTextStyle(12f, FontWeight.SemiBold, colors.error), maxLines = 1)
                                                     }
                                                 }
                                             }
@@ -1964,10 +1793,10 @@ fun DisplayComboScreen(
                                     }
                                 }
 
-                                // 5. Clean Amber "Before fitting" Notice Card (collapses cleanly while searching)
+                                // 5. Clean Amber "Before fitting" / "Before ordering" Notice Card (idle screen only!)
                                 item(key = "before_fitting_notice") {
                                     androidx.compose.animation.AnimatedVisibility(
-                                        visible = !isSearching,
+                                        visible = !isSearching && activeResult == null,
                                         enter = fadeIn(tween(180)) + expandVertically(tween(200)),
                                         exit = fadeOut(tween(130)) + shrinkVertically(tween(160))
                                     ) {
@@ -2033,12 +1862,6 @@ fun DisplayComboScreen(
                                                 Text(errorBanner!!, style = partsTextStyle(12.5f, FontWeight.Medium, colors.textPrimary))
                                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                     OutlinedButton(
-                                                        onClick = { showLiveWebView = true },
-                                                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                                                    ) {
-                                                        Text("Open Live Page", style = partsTextStyle(12f, FontWeight.SemiBold))
-                                                    }
-                                                    OutlinedButton(
                                                         onClick = { submitSearch(queryText, selectedPart, forceLive = true) },
                                                         modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                                                     ) {
@@ -2058,87 +1881,6 @@ fun DisplayComboScreen(
                                         exit = fadeOut(tween(140))
                                     ) {
                                         activeResult?.let { res ->
-                                            val feedbackFlow = remember(res.modelKey, res.sparePart) {
-                                                feedbackDao.observeForLookup(res.modelKey, res.sparePart.name)
-                                            }
-                                            val feedbackList by feedbackFlow.collectAsStateWithLifecycle(initialValue = emptyList())
-                                            val feedbackMap = remember(feedbackList) {
-                                                feedbackList.associateBy { it.candidateKey }
-                                            }
-                                            var lastHiddenInfo by remember(res.modelKey, res.sparePart) {
-                                                mutableStateOf<Pair<String, String>?>(null)
-                                            }
-
-                                            val toggleVote: (String, Int) -> Unit = { candidateKey, voteDir ->
-                                                scope.launch(Dispatchers.IO) {
-                                                    val existing = feedbackDao.getOne(res.modelKey, res.sparePart.name, candidateKey)
-                                                        ?: PartFeedbackEntity(
-                                                            masterKey = res.modelKey,
-                                                            partType = res.sparePart.name,
-                                                            candidateKey = candidateKey
-                                                        )
-                                                    val newVote = if (existing.userVote == voteDir) 0 else voteDir
-                                                    var up = existing.thumbsUp
-                                                    var down = existing.thumbsDown
-                                                    if (existing.userVote == 1 && newVote != 1) up = (up - 1).coerceAtLeast(0)
-                                                    if (existing.userVote == -1 && newVote != -1) down = (down - 1).coerceAtLeast(0)
-                                                    if (existing.userVote != 1 && newVote == 1) up += 1
-                                                    if (existing.userVote != -1 && newVote == -1) down += 1
-                                                    feedbackDao.upsert(
-                                                        existing.copy(
-                                                            thumbsUp = up,
-                                                            thumbsDown = down,
-                                                            userVote = newVote,
-                                                            updatedAtMs = System.currentTimeMillis()
-                                                        )
-                                                    )
-                                                }
-                                            }
-
-                                            val hideCandidate: (String, String) -> Unit = { candidateKey, displayName ->
-                                                lastHiddenInfo = candidateKey to displayName
-                                                scope.launch(Dispatchers.IO) {
-                                                    val existing = feedbackDao.getOne(res.modelKey, res.sparePart.name, candidateKey)
-                                                        ?: PartFeedbackEntity(
-                                                            masterKey = res.modelKey,
-                                                            partType = res.sparePart.name,
-                                                            candidateKey = candidateKey
-                                                        )
-                                                    feedbackDao.upsert(
-                                                        existing.copy(
-                                                            isHidden = true,
-                                                            updatedAtMs = System.currentTimeMillis()
-                                                        )
-                                                    )
-                                                }
-                                            }
-
-                                            val undoLastHide: () -> Unit = {
-                                                val info = lastHiddenInfo
-                                                lastHiddenInfo = null
-                                                if (info != null) {
-                                                    scope.launch(Dispatchers.IO) {
-                                                        val existing = feedbackDao.getOne(res.modelKey, res.sparePart.name, info.first)
-                                                        if (existing != null) {
-                                                            feedbackDao.upsert(
-                                                                existing.copy(
-                                                                    isHidden = false,
-                                                                    updatedAtMs = System.currentTimeMillis()
-                                                                )
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
-
-                                            val restoreAllHidden: () -> Unit = {
-                                                lastHiddenInfo = null
-                                                scope.launch(Dispatchers.IO) {
-                                                    feedbackDao.restoreHiddenForLookup(res.modelKey, res.sparePart.name)
-                                                }
-                                                showSnackbar("Restored hidden models")
-                                            }
-
                                             val shareWhatsApp: () -> Unit = {
                                                 val text = buildShareText(res)
                                                 val waIntent = Intent(Intent.ACTION_SEND).apply {
@@ -2157,6 +1899,8 @@ fun DisplayComboScreen(
                                                         context.startActivity(
                                                             Intent.createChooser(fallbackIntent, "Share ${res.displayModel} ${res.sparePart.label}")
                                                         )
+                                                    }.onFailure {
+                                                        showSnackbar("App not available")
                                                     }
                                                 }
                                             }
@@ -2166,11 +1910,7 @@ fun DisplayComboScreen(
                                                 sources = activeSources,
                                                 masterSpec = masterSpec,
                                                 deviceSpecs = deviceSpecs,
-                                                feedbackMap = feedbackMap,
-                                                lastHiddenName = lastHiddenInfo?.second,
                                                 isStreaming = isSearching,
-                                                showRawExcerpt = showRawExcerpt,
-                                                onToggleExcerpt = { showRawExcerpt = !showRawExcerpt },
                                                 onCopyAll = {
                                                     clipboard.setText(AnnotatedString(buildShareText(res)))
                                                     showSnackbar("Copied matching list")
@@ -2188,17 +1928,14 @@ fun DisplayComboScreen(
                                                         context.startActivity(
                                                             Intent.createChooser(intent, "Share ${res.displayModel} ${res.sparePart.label}")
                                                         )
+                                                    }.onFailure {
+                                                        showSnackbar("App not available")
                                                     }
                                                 },
                                                 onShareWhatsApp = shareWhatsApp,
                                                 onRecheckLive = { triggerLiveLookup(res.displayModel, res.sparePart) },
-                                                onViewSource = { showLiveWebView = true },
                                                 onSearchCode = { code -> submitCodeLookup(code, res.sparePart) },
-                                                onThumbsUp = { key -> toggleVote(key, 1) },
-                                                onThumbsDown = { key -> toggleVote(key, -1) },
-                                                onHideModel = hideCandidate,
-                                                onUndoHide = undoLastHide,
-                                                onRestoreHidden = restoreAllHidden
+                                                onSearchModel = { modelName -> submitSearch(modelName, res.sparePart) }
                                             )
                                         }
                                     }
@@ -2239,8 +1976,6 @@ fun DisplayComboScreen(
                                         DisplayComboEngine.buildPartAiModeUrl(parsed.displayModel, parsed.sparePart)
                                     }
                                     errorBanner = null
-                                    showRawExcerpt = false
-                                    showLiveWebView = false
                                     focusManager.clearFocus()
                                     isInputFocused = false
                                     activeTab = DisplayComboTab.SEARCH
@@ -2258,6 +1993,20 @@ fun DisplayComboScreen(
                 }
             }
         }
+
+    // Dark CAPTCHA / consent verification bottom sheet (ONLY opens when Google blocks background lane)
+    if (showCaptchaSheet) {
+        CaptchaVerificationSheet(
+            laneIndex = captchaLaneIndex,
+            bannerText = userActionBanner.ifBlank { "Complete verification below, then tap Continue." },
+            extractedCount = accumulatedModels.size,
+            onContinue = { resumeSweepAfterPause() },
+            onSkipAndShow = { commitSweepResults(isPartialStop = true) },
+            onDismiss = {
+                AiModeWebViewPool.returnLaneToRootHost(captchaLaneIndex)
+                showCaptchaSheet = false
+            }
+        )
     }
 
     if (showClearAllDialog) {
@@ -2738,23 +2487,14 @@ private fun MasterCompatibilityCard(
     sources: List<String>,
     masterSpec: DeviceSpecEntity?,
     deviceSpecs: Map<String, DeviceSpecEntity?>,
-    feedbackMap: Map<String, PartFeedbackEntity>,
-    lastHiddenName: String?,
     isStreaming: Boolean,
-    showRawExcerpt: Boolean,
-    onToggleExcerpt: () -> Unit,
     onCopyAll: () -> Unit,
     onCopySingle: (String) -> Unit,
     onShare: () -> Unit,
     onShareWhatsApp: () -> Unit,
     onRecheckLive: () -> Unit,
-    onViewSource: () -> Unit,
     onSearchCode: (String) -> Unit,
-    onThumbsUp: (String) -> Unit,
-    onThumbsDown: (String) -> Unit,
-    onHideModel: (String, String) -> Unit,
-    onUndoHide: () -> Unit,
-    onRestoreHidden: () -> Unit
+    onSearchModel: (String) -> Unit
 ) {
     val colors = NeoTheme.colors
     val hasLiveModels = !result.fromCache && result.compatibleModels.isNotEmpty()
@@ -2817,14 +2557,14 @@ private fun MasterCompatibilityCard(
                     imageUrl = masterSpec?.imageUrl,
                     contentDescription = result.displayModel,
                     fallbackPart = result.sparePart,
-                    width = 64.dp,
-                    height = 80.dp
+                    width = 70.dp,
+                    height = 90.dp
                 )
 
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = result.displayModel,
-                        style = partsTextStyle(18.5f, FontWeight.Bold, colors.textPrimary),
+                        style = partsTextStyle(19f, FontWeight.Bold, colors.textPrimary),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -2852,13 +2592,18 @@ private fun MasterCompatibilityCard(
                         )
                     }
                 }
+
+                SparePartArtwork(
+                    partType = result.sparePart,
+                    size = 42.dp
+                )
             }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                ComboActionPill(Icons.Default.ContentCopy, "Copy", colors.textPrimary, onCopyAll, Modifier.weight(1f))
+                ComboActionPill(Icons.Default.ContentCopy, "Copy List", colors.textPrimary, onCopyAll, Modifier.weight(1f))
                 ComboActionPill(
                     Icons.Default.Refresh,
                     "Re-Check",
@@ -2867,38 +2612,48 @@ private fun MasterCompatibilityCard(
                     Modifier.weight(1f).testTag("display_combo_recheck_live")
                 )
                 ComboActionPill(Icons.Default.Share, "Share", colors.textPrimary, onShare, Modifier.weight(1f))
-                ComboActionPill(Icons.Default.Language, "Source", colors.textSecondary, onViewSource, Modifier.weight(1f))
             }
 
             NeoDivider()
 
-            // Tappable OEM Part Code Chips (2-step manual reverse lookup)
-            if (result.partCodes.isNotEmpty()) {
+            // Compact single-line OEM Part Code Chips (deduplicated case-insensitively)
+            val uniqueCodes = remember(result.partCodes) {
+                result.partCodes
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinctBy { it.uppercase(Locale.US) }
+            }
+            if (uniqueCodes.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Part Codes (${result.partCodes.size})",
+                        text = "Part Codes (${uniqueCodes.size})",
                         style = partsTextStyle(12.5f, FontWeight.Bold, colors.textPrimary, tabular = true)
                     )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(result.partCodes, key = { it }, contentType = { "part_code_chip" }) { code ->
+                        itemsIndexed(
+                            items = uniqueCodes,
+                            key = { index, code -> "${index}_${code.uppercase(Locale.US)}" },
+                            contentType = { _, _ -> "part_code_chip" }
+                        ) { _, code ->
                             Surface(
                                 onClick = { onSearchCode(code) },
                                 shape = CircleShape,
                                 color = colors.accent.copy(alpha = 0.14f),
                                 border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.45f)),
                                 modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
+                                    .minimumInteractiveComponentSize()
                                     .testTag("part_code_chip_$code")
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Icon(Icons.Default.Search, contentDescription = null, tint = colors.accent, modifier = Modifier.size(15.dp))
+                                    Icon(Icons.Default.Code, contentDescription = null, tint = colors.accent, modifier = Modifier.size(14.dp))
                                     Text(
-                                        text = "Code: $code • Find Matches",
-                                        style = partsTextStyle(12f, FontWeight.Bold, colors.accent, tabular = true)
+                                        text = code,
+                                        style = partsTextStyle(12f, FontWeight.Bold, colors.accent, tabular = true),
+                                        maxLines = 1
                                     )
                                 }
                             }
@@ -2914,14 +2669,7 @@ private fun MasterCompatibilityCard(
                     normalizeDisplayTech(masterSpec?.displayPanel)
                 }
                 val amberWarningColor = Color(0xFFF59E0B)
-
-                val visibleModels = remember(result.compatibleModels, feedbackMap) {
-                    result.compatibleModels.filter { item ->
-                        val key = DisplayComboEngine.normalizeModelKey(item.name)
-                        feedbackMap[key]?.isHidden != true
-                    }
-                }
-                val hiddenCount = (result.compatibleModels.size - visibleModels.size).coerceAtLeast(0)
+                val visibleModels = result.compatibleModels
 
                 val filterCounts by remember(visibleModels, result.sparePart, deviceSpecs, masterTech, masterInches, masterDims, result.displayModel) {
                     derivedStateOf {
@@ -3110,33 +2858,6 @@ private fun MasterCompatibilityCard(
                     }
                 }
 
-                // Inline Undo banner after hiding a row
-                if (!lastHiddenName.isNullOrBlank() && hiddenCount > 0) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = colors.secondaryCard,
-                        border = BorderStroke(0.5.dp, colors.accent.copy(alpha = 0.45f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "Hidden: $lastHiddenName",
-                                style = partsTextStyle(11.5f, FontWeight.Medium, colors.textSecondary),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            TextButton(onClick = onUndoHide) {
-                                Text("Undo", style = partsTextStyle(12f, FontWeight.Bold, colors.accent))
-                            }
-                        }
-                    }
-                }
-
                 if (filterCounts.size > 1) {
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -3174,93 +2895,89 @@ private fun MasterCompatibilityCard(
                     }
                 }
 
-                when (activeViewMode) {
-                    ResultsViewMode.TABLE -> {
-                        val masterDimsObj = masterSpec?.extractBodyDimensionsMm()
-                        val masterRow = remember(result.displayModel, result.modelKey, masterSpec) {
-                            PartsTableRow(
-                                modelKey = result.modelKey,
-                                name = result.displayModel,
-                                isMaster = true,
-                                canonicalBrand = DisplayComboParser.canonicalBrandKey(result.displayModel),
-                                crossBrandRelation = CrossBrandRelation.SAME_BRAND,
-                                displayInches = masterSpec?.displayInches ?: 0.0,
-                                heightMm = masterDimsObj?.heightMm ?: 0.0,
-                                widthMm = masterDimsObj?.widthMm ?: 0.0,
-                                thicknessMm = masterSpec?.thicknessMm,
-                                screenToBodyPct = masterSpec?.screenToBodyPct
-                                    ?: masterSpec?.bodyToScreenPct?.takeIf { it > 0.0 }?.let { String.format(Locale.US, "%.1f%%", it) },
-                                screenAreaCm2 = masterSpec?.screenAreaCm2 ?: 0.0,
-                                batteryMah = masterSpec?.batteryMah,
-                                displayPanel = masterSpec?.displayPanel,
-                                imageUrl = masterSpec?.imageUrl,
-                                gsmArenaUrl = masterSpec?.gsmArenaUrl,
-                                specFetched = masterSpec != null,
-                                spec = masterSpec
-                            )
-                        }
-                        val candidateRows = remember(filteredModels, deviceSpecs, feedbackMap, masterTech, masterInches, masterDimsObj, result.sparePart, result.displayModel) {
-                            filteredModels.map { item ->
-                                val key = DisplayComboEngine.normalizeModelKey(item.name)
-                                val spec = deviceSpecs[key]
-                                val dims = spec?.extractBodyDimensionsMm()
-                                val itemInches = spec?.displayInches ?: 0.0
-                                val itemTech = normalizeDisplayTech(spec?.displayPanel)
-                                val fb = feedbackMap[key]
-                                val rel = item.crossBrandRelation.takeIf { it != CrossBrandRelation.SAME_BRAND || item.canonicalBrand.isNotBlank() }
-                                    ?: DisplayComboParser.resolveCrossBrandRelation(result.displayModel, item.name)
+                AnimatedContent(
+                    targetState = activeViewMode,
+                    transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
+                    label = "results_view_mode_transition"
+                ) { viewMode ->
+                    when (viewMode) {
+                        ResultsViewMode.TABLE -> {
+                            val masterDimsObj = masterSpec?.extractBodyDimensionsMm()
+                            val masterRow = remember(result.displayModel, result.modelKey, masterSpec) {
                                 PartsTableRow(
-                                    modelKey = key,
-                                    name = item.name,
-                                    isMaster = false,
-                                    canonicalBrand = item.canonicalBrand.ifBlank { DisplayComboParser.canonicalBrandKey(item.name) },
-                                    crossBrandRelation = rel,
-                                    tierTag = item.tierTag,
-                                    marketTag = item.marketTag,
-                                    variantNote = item.variantNote,
-                                    hitCount = item.hitCount,
-                                    displayInches = itemInches,
-                                    heightMm = dims?.heightMm ?: 0.0,
-                                    widthMm = dims?.widthMm ?: 0.0,
-                                    thicknessMm = spec?.thicknessMm,
-                                    screenToBodyPct = spec?.screenToBodyPct
-                                        ?: spec?.bodyToScreenPct?.takeIf { it > 0.0 }?.let { String.format(Locale.US, "%.1f%%", it) },
-                                    screenAreaCm2 = spec?.screenAreaCm2 ?: 0.0,
-                                    batteryMah = spec?.batteryMah,
-                                    displayPanel = spec?.displayPanel,
-                                    imageUrl = spec?.imageUrl,
-                                    gsmArenaUrl = spec?.gsmArenaUrl,
-                                    specFetched = spec != null,
-                                    isSizeMismatch = result.sparePart == SparePartType.DISPLAY &&
-                                        masterInches > 0.0 && itemInches > 0.0 &&
-                                        kotlin.math.abs(itemInches - masterInches) >= 0.08,
-                                    isBodyMismatch = hasCoverDimensionMismatch(result.sparePart, masterDimsObj, dims),
-                                    isPanelMismatch = result.sparePart == SparePartType.DISPLAY &&
-                                        masterTech != null && itemTech != null && masterTech != itemTech,
-                                    thumbsUp = fb?.thumbsUp ?: 0,
-                                    thumbsDown = fb?.thumbsDown ?: 0,
-                                    userVote = fb?.userVote ?: 0,
-                                    spec = spec
+                                    modelKey = result.modelKey,
+                                    name = result.displayModel,
+                                    isMaster = true,
+                                    canonicalBrand = DisplayComboParser.canonicalBrandKey(result.displayModel),
+                                    crossBrandRelation = CrossBrandRelation.SAME_BRAND,
+                                    displayInches = masterSpec?.displayInches ?: 0.0,
+                                    heightMm = masterDimsObj?.heightMm ?: 0.0,
+                                    widthMm = masterDimsObj?.widthMm ?: 0.0,
+                                    thicknessMm = masterSpec?.thicknessMm,
+                                    screenToBodyPct = masterSpec?.screenToBodyPct
+                                        ?: masterSpec?.bodyToScreenPct?.takeIf { it > 0.0 }?.let { String.format(Locale.US, "%.1f%%", it) },
+                                    screenAreaCm2 = masterSpec?.screenAreaCm2 ?: 0.0,
+                                    batteryMah = masterSpec?.batteryMah,
+                                    displayPanel = masterSpec?.displayPanel,
+                                    imageUrl = masterSpec?.imageUrl,
+                                    gsmArenaUrl = masterSpec?.gsmArenaUrl,
+                                    specFetched = masterSpec != null,
+                                    spec = masterSpec
                                 )
                             }
-                        }
+                            val candidateRows = remember(filteredModels, deviceSpecs, masterTech, masterInches, masterDimsObj, result.sparePart, result.displayModel) {
+                                filteredModels.map { item ->
+                                    val key = DisplayComboEngine.normalizeModelKey(item.name)
+                                    val spec = deviceSpecs[key]
+                                    val dims = spec?.extractBodyDimensionsMm()
+                                    val itemInches = spec?.displayInches ?: 0.0
+                                    val itemTech = normalizeDisplayTech(spec?.displayPanel)
+                                    val rel = item.crossBrandRelation.takeIf { it != CrossBrandRelation.SAME_BRAND || item.canonicalBrand.isNotBlank() }
+                                        ?: DisplayComboParser.resolveCrossBrandRelation(result.displayModel, item.name)
+                                    PartsTableRow(
+                                        modelKey = key,
+                                        name = item.name,
+                                        isMaster = false,
+                                        canonicalBrand = item.canonicalBrand.ifBlank { DisplayComboParser.canonicalBrandKey(item.name) },
+                                        crossBrandRelation = rel,
+                                        tierTag = item.tierTag,
+                                        marketTag = item.marketTag,
+                                        variantNote = item.variantNote,
+                                        hitCount = item.hitCount,
+                                        displayInches = itemInches,
+                                        heightMm = dims?.heightMm ?: 0.0,
+                                        widthMm = dims?.widthMm ?: 0.0,
+                                        thicknessMm = spec?.thicknessMm,
+                                        screenToBodyPct = spec?.screenToBodyPct
+                                            ?: spec?.bodyToScreenPct?.takeIf { it > 0.0 }?.let { String.format(Locale.US, "%.1f%%", it) },
+                                        screenAreaCm2 = spec?.screenAreaCm2 ?: 0.0,
+                                        batteryMah = spec?.batteryMah,
+                                        displayPanel = spec?.displayPanel,
+                                        imageUrl = spec?.imageUrl,
+                                        gsmArenaUrl = spec?.gsmArenaUrl,
+                                        specFetched = spec != null,
+                                        isSizeMismatch = result.sparePart == SparePartType.DISPLAY &&
+                                            masterInches > 0.0 && itemInches > 0.0 &&
+                                            kotlin.math.abs(itemInches - masterInches) >= 0.08,
+                                        isBodyMismatch = hasCoverDimensionMismatch(result.sparePart, masterDimsObj, dims),
+                                        isPanelMismatch = result.sparePart == SparePartType.DISPLAY &&
+                                            masterTech != null && itemTech != null && masterTech != itemTech,
+                                        spec = spec
+                                    )
+                                }
+                            }
 
-                        PartsTableView(
-                            masterRow = masterRow,
-                            candidateRows = candidateRows,
-                            sparePart = result.sparePart,
-                            hiddenCount = hiddenCount,
-                            onRestoreHidden = onRestoreHidden,
-                            onThumbsUp = { onThumbsUp(it.modelKey) },
-                            onThumbsDown = { onThumbsDown(it.modelKey) },
-                            onHideRow = { onHideModel(it.modelKey, it.name) },
-                            onCopySingle = onCopySingle,
-                            onCopyList = onCopyAll,
-                            onShareWhatsApp = onShareWhatsApp,
-                            onRecheckLive = onRecheckLive,
-                            onViewSource = onViewSource
-                        )
-                    }
+                            PartsTableView(
+                                masterRow = masterRow,
+                                candidateRows = candidateRows,
+                                sparePart = result.sparePart,
+                                onCopySingle = onCopySingle,
+                                onCopyList = onCopyAll,
+                                onShareWhatsApp = onShareWhatsApp,
+                                onRecheckLive = onRecheckLive,
+                                onSearchModel = onSearchModel
+                            )
+                        }
 
                     ResultsViewMode.IMAGE -> {
                         val imageRows = remember(filteredModels) { filteredModels.chunked(2) }
@@ -3633,6 +3350,7 @@ private fun MasterCompatibilityCard(
                         }
                     }
                 }
+                }
 
                 activeVariantNoteItem?.let { noteItem ->
                     AlertDialog(
@@ -3669,36 +3387,27 @@ private fun MasterCompatibilityCard(
                             OutlinedButton(
                                 onClick = onRecheckLive,
                                 shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
                             ) {
                                 Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Re-Check", style = partsTextStyle(12f, FontWeight.SemiBold))
-                            }
-                            OutlinedButton(
-                                onClick = onViewSource,
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
-                            ) {
-                                Icon(Icons.Default.Language, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Live Page", style = partsTextStyle(12f, FontWeight.SemiBold))
+                                Text("Re-Check Live", style = partsTextStyle(12.5f, FontWeight.SemiBold))
                             }
                         }
                     }
                 }
             }
 
-            if (sources.isNotEmpty()) {
-                Text(
-                    text = "Sources: ${sources.take(4).joinToString(" • ")}",
-                    style = partsTextStyle(11f, color = colors.textSecondary),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            // Hide Fitment Notes completely if blank or fails fragment validation
+            val validNotes = remember(result.notes) {
+                result.notes.lineSequence()
+                    .map { it.trim() }
+                    .filter { DisplayComboParser.isGenuineTechnicianNote(it) }
+                    .distinct()
+                    .take(2)
+                    .joinToString("\n")
             }
-
-            if (result.notes.isNotBlank()) {
+            if (validNotes.isNotBlank()) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = colors.accent.copy(alpha = 0.08f),
@@ -3707,46 +3416,109 @@ private fun MasterCompatibilityCard(
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("Fitment Notes", style = partsTextStyle(12f, FontWeight.Bold, colors.accent))
-                        Text(result.notes, style = partsTextStyle(12f, color = colors.textPrimary))
+                        Text(validNotes, style = partsTextStyle(12f, color = colors.textPrimary))
                     }
                 }
             }
 
-            if (result.rawExcerpt.isNotBlank()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(onClick = onToggleExcerpt)
-                        .padding(horizontal = 4.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = if (showRawExcerpt) "Hide AI Mode Excerpt" else "Show AI Mode Excerpt",
-                        style = partsTextStyle(12f, FontWeight.SemiBold, colors.textSecondary)
-                    )
-                    Icon(
-                        imageVector = if (showRawExcerpt) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        contentDescription = null,
-                        tint = colors.textSecondary,
-                        modifier = Modifier.size(18.dp)
+            // Clean single-line Source domain caption at bottom
+            if (sources.isNotEmpty()) {
+                Text(
+                    text = "Source: ${sources.take(4).joinToString(" • ")}",
+                    style = partsTextStyle(11f, color = colors.textSecondary),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CaptchaVerificationSheet(
+    laneIndex: Int,
+    bannerText: String,
+    extractedCount: Int,
+    onContinue: () -> Unit,
+    onSkipAndShow: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = NeoTheme.colors
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var isPageReady by remember { mutableStateOf(false) }
+
+    DisposableEffect(laneIndex) {
+        AiModeWebViewPool.setLaneInteractive(laneIndex, true)
+        onDispose {
+            AiModeWebViewPool.returnLaneToRootHost(laneIndex)
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.card,
+        dragHandle = null
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = bannerText,
+                style = partsTextStyle(13f, FontWeight.SemiBold, colors.textPrimary)
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(380.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(colors.background),
+                contentAlignment = Alignment.Center
+            ) {
+                if (!isPageReady) {
+                    CircularProgressIndicator(
+                        color = colors.accent,
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(30.dp)
                     )
                 }
-                if (showRawExcerpt) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = colors.background,
-                        border = BorderStroke(0.5.dp, colors.border),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = result.rawExcerpt,
-                            style = partsTextStyle(12f, color = colors.textSecondary),
-                            modifier = Modifier.padding(12.dp)
-                        )
-                    }
+                AndroidView(
+                    factory = { ctx ->
+                        FrameLayout(ctx).also { frame ->
+                            AiModeWebViewPool.attachLaneSafely(ctx, laneIndex, frame)
+                            isPageReady = true
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Button(
+                    onClick = onContinue,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text("Continue", style = partsTextStyle(13f, FontWeight.Bold, colors.onAccent))
+                }
+                OutlinedButton(
+                    onClick = onSkipAndShow,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text(
+                        text = "Skip & Show ($extractedCount)",
+                        style = partsTextStyle(12f, FontWeight.SemiBold, tabular = true),
+                        maxLines = 1
+                    )
                 }
             }
         }

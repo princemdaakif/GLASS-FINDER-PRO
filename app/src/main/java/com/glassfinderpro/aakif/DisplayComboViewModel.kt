@@ -58,7 +58,7 @@ class DisplayComboViewModel : ViewModel() {
     )
     val coversSessionState: StateFlow<DisplayComboSessionSnapshot> = _coversSessionState.asStateFlow()
 
-    val cachedDeviceSpecs = mutableMapOf<String, DeviceSpecEntity?>()
+    val cachedDeviceSpecs = java.util.concurrent.ConcurrentHashMap<String, DeviceSpecEntity?>()
 
     private var pooledWebView: WebView? = null
     private var interactiveChecker: () -> Boolean = { false }
@@ -93,71 +93,82 @@ class DisplayComboViewModel : ViewModel() {
      * (never on tab open or cache hits), detaching it cleanly from any prior parent before reuse.
      */
     @SuppressLint("SetJavaScriptEnabled")
-    fun acquireOrCreateWebView(context: Context): WebView {
+    fun acquireOrCreateWebView(context: Context): WebView? {
         pooledWebView?.let { existing ->
-            (existing.parent as? ViewGroup)?.removeView(existing)
+            runCatching { (existing.parent as? ViewGroup)?.removeView(existing) }
             return existing
         }
-        val created = TouchGatedAiModeWebView(context.applicationContext) { interactiveChecker() }.apply {
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-            CookieManager.getInstance().setAcceptCookie(true)
-            settings.apply {
-                javaScriptEnabled = true
-                domStorageEnabled = true
-                userAgentString = SHARED_MOBILE_CHROME_UA
-                allowFileAccess = false
-                allowContentAccess = false
-                javaScriptCanOpenWindowsAutomatically = false
-                setSupportMultipleWindows(false)
-                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                loadsImagesAutomatically = true
-                cacheMode = WebSettings.LOAD_DEFAULT
-            }
-            webChromeClient = object : WebChromeClient() {
-                override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                    progressCallback(newProgress)
+        val created = runCatching {
+            TouchGatedAiModeWebView(context.applicationContext) { interactiveChecker() }.apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                runCatching { CookieManager.getInstance().setAcceptCookie(true) }
+                settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    userAgentString = SHARED_MOBILE_CHROME_UA
+                    allowFileAccess = false
+                    allowContentAccess = false
+                    javaScriptCanOpenWindowsAutomatically = false
+                    setSupportMultipleWindows(false)
+                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    loadsImagesAutomatically = true
+                    cacheMode = WebSettings.LOAD_DEFAULT
                 }
-            }
-            webViewClient = object : WebViewClient() {
-                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                    return !DisplayComboEngine.isAllowedAutoNavigationUrl(request?.url?.toString())
+                webChromeClient = object : WebChromeClient() {
+                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                        progressCallback(newProgress)
+                    }
                 }
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                        return !DisplayComboEngine.isAllowedAutoNavigationUrl(request?.url?.toString())
+                    }
 
-                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                    if (url != null) pageStartedCallback(url)
-                }
+                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                        if (url != null) pageStartedCallback(url)
+                    }
 
-                override fun onPageFinished(view: WebView?, url: String?) {
-                    if (url != null) pageFinishedCallback(url)
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        if (url != null) pageFinishedCallback(url)
+                    }
+
+                    override fun onRenderProcessGone(
+                        view: WebView?,
+                        detail: android.webkit.RenderProcessGoneDetail?
+                    ): Boolean {
+                        runCatching { (view?.parent as? ViewGroup)?.removeView(view) }
+                        pooledWebView = null
+                        return true
+                    }
                 }
             }
-        }
+        }.getOrNull()
         pooledWebView = created
         return created
     }
 
     fun detachWebViewFromHost(view: WebView?) {
         val target = view ?: return
-        (target.parent as? ViewGroup)?.removeView(target)
+        runCatching { (target.parent as? ViewGroup)?.removeView(target) }
     }
 
     override fun onCleared() {
         super.onCleared()
-        try {
-            pooledWebView?.apply {
-                stopLoading()
-                (parent as? ViewGroup)?.removeView(this)
-                loadUrl("about:blank")
-                clearHistory()
-                removeAllViews()
-                destroy()
-            }
-        } catch (_: Exception) {
-        }
+        val wv = pooledWebView
         pooledWebView = null
+        if (wv != null) {
+            runCatching {
+                wv.stopLoading()
+                (wv.parent as? ViewGroup)?.removeView(wv)
+                wv.loadUrl("about:blank")
+                wv.clearHistory()
+                wv.removeAllViews()
+                wv.destroy()
+            }
+        }
         cachedDeviceSpecs.clear()
     }
 }

@@ -20,17 +20,26 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.glassfinderpro.aakif.ui.*
 import com.glassfinderpro.aakif.ui.theme.*
@@ -151,7 +160,8 @@ fun SettingsScreen(
                         onOpenPage = { target ->
                             performConfiguredHaptic(view, uiConfig.hapticStrength)
                             currentPage = target
-                        }
+                        },
+                        showSnackbar = showSnackbar
                     )
                 }
 
@@ -241,9 +251,14 @@ private fun SettingsHomePage(
     appLockEnabled: Boolean,
     onBackClick: (() -> Unit)?,
     onOpenPhotoTools: (() -> Unit)?,
-    onOpenPage: (SettingsPage) -> Unit
+    onOpenPage: (SettingsPage) -> Unit,
+    showSnackbar: (String) -> Unit
 ) {
     val colors = NeoTheme.colors
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var showCrashLogDialog by remember { mutableStateOf(false) }
+    var crashLogText by remember { mutableStateOf<String?>(null) }
     val themeLabel = AppThemeMode.fromKey(currentThemeMode).label
     val accentLabel = NeoAccent.fromKey(currentAccentColor).displayName
     val shareLabel = if (shareMethod == "whatsapp") "WhatsApp" else "System Sheet"
@@ -361,6 +376,121 @@ private fun SettingsHomePage(
             iconTintColor = contrastOnAccent(AccentCoral),
             testTag = "settings_card_about",
             onClick = { onOpenPage(SettingsPage.ABOUT) }
+        )
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "DIAGNOSTICS",
+                style = androidx.compose.ui.text.TextStyle(
+                    fontFamily = FontFamily.SansSerif,
+                    fontSize = 11.sp,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                    letterSpacing = 0.8.sp,
+                    color = colors.textSecondary
+                ),
+                modifier = Modifier.padding(start = 4.dp)
+            )
+            SettingsHomeCard(
+                title = "View Last Crash Log",
+                subtitle = "Local error trace stored on this device",
+                icon = Icons.Rounded.BugReport,
+                iconBgColor = colors.secondaryCard,
+                iconTintColor = colors.textPrimary,
+                testTag = "settings_card_crash_log",
+                onClick = {
+                    crashLogText = GlassFinderApp.readLastCrashLog(context)
+                    showCrashLogDialog = true
+                }
+            )
+        }
+    }
+
+    if (showCrashLogDialog) {
+        val logScroll = rememberScrollState()
+        AlertDialog(
+            onDismissRequest = { showCrashLogDialog = false },
+            containerColor = colors.card,
+            title = {
+                Text(
+                    text = "Last Crash Log",
+                    style = androidx.compose.ui.text.TextStyle(
+                        fontFamily = FontFamily.SansSerif,
+                        fontSize = 16.sp,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                        letterSpacing = 0.sp,
+                        color = colors.textPrimary
+                    )
+                )
+            },
+            text = {
+                val trace = crashLogText
+                if (trace.isNullOrBlank()) {
+                    Text(
+                        text = "No crashes recorded on this device.",
+                        style = androidx.compose.ui.text.TextStyle(
+                            fontFamily = FontFamily.SansSerif,
+                            fontSize = 13.sp,
+                            letterSpacing = 0.sp,
+                            color = colors.textSecondary
+                        )
+                    )
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.background,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp)
+                    ) {
+                        Text(
+                            text = trace,
+                            style = androidx.compose.ui.text.TextStyle(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.5.sp,
+                                lineHeight = 14.sp,
+                                color = colors.textPrimary
+                            ),
+                            modifier = Modifier
+                                .verticalScroll(logScroll)
+                                .padding(10.dp)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (!crashLogText.isNullOrBlank()) {
+                        TextButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(crashLogText.orEmpty()))
+                                showSnackbar("Crash log copied")
+                            },
+                            modifier = Modifier.testTag("crash_log_copy_btn")
+                        ) {
+                            Text("Copy", color = colors.accent)
+                        }
+                        TextButton(
+                            onClick = {
+                                GlassFinderApp.clearLastCrashLog(context)
+                                crashLogText = null
+                                showSnackbar("Crash log cleared")
+                            },
+                            modifier = Modifier.testTag("crash_log_clear_btn")
+                        ) {
+                            Text("Clear", color = colors.error)
+                        }
+                    }
+                    TextButton(
+                        onClick = { showCrashLogDialog = false },
+                        modifier = Modifier.testTag("crash_log_close_btn")
+                    ) {
+                        Text("Close", color = colors.textPrimary)
+                    }
+                }
+            }
         )
     }
 }

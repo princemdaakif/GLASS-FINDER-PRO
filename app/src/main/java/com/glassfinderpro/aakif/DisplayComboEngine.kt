@@ -3,15 +3,28 @@ package com.glassfinderpro.aakif
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -1488,11 +1501,18 @@ object AiModeWebViewPool {
     private const val SHARED_MOBILE_CHROME_UA =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val lanes = arrayOfNulls<WebView>(2)
     private val interactiveFlags = booleanArrayOf(false, false)
     private val progressCallbacks = arrayOf<(Int) -> Unit>({}, {})
     private val pageStartedCallbacks = arrayOf<(String) -> Unit>({}, {})
     private val pageFinishedCallbacks = arrayOf<(String) -> Unit>({}, {})
+
+    @Volatile
+    private var rootHostContainer: FrameLayout? = null
+
+    @Volatile
+    private var isDestroyed: Boolean = false
 
     @Volatile
     private var maxActiveLanes: Int = 2
@@ -1501,6 +1521,73 @@ object AiModeWebViewPool {
     private var activeOwnerTag: String? = null
 
     private var activeOwnerCancelCallback: (() -> Unit)? = null
+    private var renderCrashCallback: ((Int) -> Unit)? = null
+
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runCatching(block)
+        } else {
+            mainHandler.post { runCatching(block) }
+        }
+    }
+
+    fun setRenderCrashListener(listener: ((Int) -> Unit)?) {
+        renderCrashCallback = listener
+    }
+
+    /**
+     * Binds the single permanent root hidden container (`1.dp`, `alpha = 0f`) owned by `MainActivity`.
+     * Pooled `WebView`s live inside this container whenever not temporarily shown in a CAPTCHA sheet,
+     * eliminating cross-tab `IllegalStateException: The specified child already has a parent`.
+     */
+    fun bindRootHost(container: FrameLayout?) {
+        rootHostContainer = container
+        if (container != null) {
+            isDestroyed = false
+            runOnMain {
+                for (i in 0..1) {
+                    val wv = lanes[i] ?: continue
+                    if (!interactiveFlags[i]) {
+                        attachToRootHostLocked(wv)
+                    }
+                }
+            }
+        }
+    }
+
+    fun unbindRootHost(container: FrameLayout?) {
+        if (rootHostContainer === container) {
+            rootHostContainer = null
+        }
+    }
+
+    private fun attachToRootHostLocked(view: WebView) {
+        val host = rootHostContainer ?: return
+        runCatching {
+            if (view.parent === host) return
+            (view.parent as? ViewGroup)?.removeView(view)
+            view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            host.addView(
+                view,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
+    }
+
+    /**
+     * Moves a lane back to the permanent hidden root host after a modal sheet closes.
+     */
+    fun returnLaneToRootHost(laneIndex: Int) {
+        val idx = laneIndex.coerceIn(0, 1)
+        setLaneInteractive(idx, false)
+        runOnMain {
+            val wv = lanes[idx] ?: return@runOnMain
+            attachToRootHostLocked(wv)
+        }
+    }
 
     /**
      * Ensures only one tab (`SPARE_PARTS` or `COVERS`) drives the shared 2-`WebView` pool
@@ -1513,7 +1600,7 @@ object AiModeWebViewPool {
             activeOwnerTag = null
             activeOwnerCancelCallback = null
             stopAll()
-            previousCancel?.invoke()
+            runCatching { previousCancel?.invoke() }
         }
         activeOwnerTag = ownerTag
         activeOwnerCancelCallback = onCancelled
@@ -1556,15 +1643,42 @@ object AiModeWebViewPool {
     fun setLaneInteractive(laneIndex: Int, interactive: Boolean) {
         if (laneIndex !in 0..1) return
         interactiveFlags[laneIndex] = interactive
-        val wv = lanes[laneIndex] ?: return
-        try {
-            wv.settings.loadsImagesAutomatically = interactive
-            wv.settings.blockNetworkImage = !interactive
-        } catch (_: Exception) {
+        runOnMain {
+            val wv = lanes[laneIndex] ?: return@runOnMain
+            runCatching {
+                wv.settings.loadsImagesAutomatically = interactive
+                wv.settings.blockNetworkImage = !interactive
+                wv.importantForAccessibility = if (interactive) {
+                    View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                } else {
+                    View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                }
+            }
         }
     }
 
-    fun getLane(laneIndex: Int): WebView? = lanes.getOrNull(laneIndex)
+    fun getLane(laneIndex: Int): WebView? = if (isDestroyed) null else lanes.getOrNull(laneIndex)
+
+    /**
+     * Safely attaches a lane to an external container (e.g. the CAPTCHA verification bottom sheet),
+     * always detaching it from any previous parent first.
+     */
+    fun attachLaneSafely(context: Context, laneIndex: Int, targetParent: ViewGroup): WebView? {
+        val wv = acquireOrCreate(context, laneIndex) ?: return null
+        runCatching {
+            if (wv.parent !== targetParent) {
+                (wv.parent as? ViewGroup)?.removeView(wv)
+                targetParent.addView(
+                    wv,
+                    ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                )
+            }
+        }
+        return wv
+    }
 
     /**
      * Silently pre-warms both pooled `WebView` instances + `CookieManager` (`about:blank`)
@@ -1572,89 +1686,120 @@ object AiModeWebViewPool {
      */
     fun preWarm(context: Context) {
         val appCtx = context.applicationContext
-        try {
-            CookieManager.getInstance().setAcceptCookie(true)
-        } catch (_: Exception) {
-        }
-        for (i in 0..1) {
-            acquireOrCreate(appCtx, i)
+        runOnMain {
+            isDestroyed = false
+            runCatching { CookieManager.getInstance().setAcceptCookie(true) }
+            for (i in 0..1) {
+                acquireOrCreate(appCtx, i)
+            }
         }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    fun acquireOrCreate(context: Context, laneIndex: Int): WebView {
-        val idx = laneIndex.coerceIn(0, 1)
-        lanes[idx]?.let { return it }
-
-        val created = TouchGatedAiModeWebView(context.applicationContext) {
-            isLaneInteractive(idx)
-        }.apply {
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-            try {
-                CookieManager.getInstance().setAcceptCookie(true)
-            } catch (_: Exception) {
-            }
-            settings.apply {
-                javaScriptEnabled = true
-                domStorageEnabled = true
-                userAgentString = SHARED_MOBILE_CHROME_UA
-                allowFileAccess = false
-                allowContentAccess = false
-                javaScriptCanOpenWindowsAutomatically = false
-                setSupportMultipleWindows(false)
-                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                loadsImagesAutomatically = false
-                blockNetworkImage = true
-                mediaPlaybackRequiresUserGesture = true
-                cacheMode = WebSettings.LOAD_DEFAULT
-            }
-            webChromeClient = object : WebChromeClient() {
-                override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                    progressCallbacks[idx](newProgress)
-                }
-            }
-            webViewClient = object : WebViewClient() {
-                override fun shouldOverrideUrlLoading(
-                    view: WebView?,
-                    request: WebResourceRequest?
-                ): Boolean {
-                    return !DisplayComboEngine.isAllowedAutoNavigationUrl(request?.url?.toString())
-                }
-
-                override fun shouldInterceptRequest(
-                    view: WebView?,
-                    request: WebResourceRequest?
-                ): WebResourceResponse? {
-                    if (!isLaneInteractive(idx) && DisplayComboEngine.isBlockedAssetUrl(request?.url?.toString())) {
-                        return WebResourceResponse(
-                            "text/plain",
-                            "utf-8",
-                            ByteArrayInputStream(ByteArray(0))
-                        )
-                    }
-                    return super.shouldInterceptRequest(view, request)
-                }
-
-                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                    if (url != null) pageStartedCallbacks[idx](url)
-                }
-
-                override fun onPageFinished(view: WebView?, url: String?) {
-                    if (url != null) pageFinishedCallbacks[idx](url)
-                }
-            }
+    fun acquireOrCreate(context: Context, laneIndex: Int): WebView? {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            return lanes.getOrNull(laneIndex.coerceIn(0, 1))
         }
+        if (isDestroyed) isDestroyed = false
+        val idx = laneIndex.coerceIn(0, 1)
+        lanes[idx]?.let { existing ->
+            if (!interactiveFlags[idx]) {
+                attachToRootHostLocked(existing)
+            }
+            return existing
+        }
+
+        val created = runCatching {
+            TouchGatedAiModeWebView(context.applicationContext) {
+                isLaneInteractive(idx)
+            }.apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                runCatching { CookieManager.getInstance().setAcceptCookie(true) }
+                settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    userAgentString = SHARED_MOBILE_CHROME_UA
+                    allowFileAccess = false
+                    allowContentAccess = false
+                    javaScriptCanOpenWindowsAutomatically = false
+                    setSupportMultipleWindows(false)
+                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    loadsImagesAutomatically = false
+                    blockNetworkImage = true
+                    mediaPlaybackRequiresUserGesture = true
+                    cacheMode = WebSettings.LOAD_DEFAULT
+                }
+                webChromeClient = object : WebChromeClient() {
+                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                        runCatching { progressCallbacks[idx](newProgress) }
+                    }
+                }
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView?,
+                        request: WebResourceRequest?
+                    ): Boolean {
+                        return !DisplayComboEngine.isAllowedAutoNavigationUrl(request?.url?.toString())
+                    }
+
+                    override fun shouldInterceptRequest(
+                        view: WebView?,
+                        request: WebResourceRequest?
+                    ): WebResourceResponse? {
+                        if (!isLaneInteractive(idx) && DisplayComboEngine.isBlockedAssetUrl(request?.url?.toString())) {
+                            return WebResourceResponse(
+                                "text/plain",
+                                "utf-8",
+                                ByteArrayInputStream(ByteArray(0))
+                            )
+                        }
+                        return super.shouldInterceptRequest(view, request)
+                    }
+
+                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                        if (url != null) runCatching { pageStartedCallbacks[idx](url) }
+                    }
+
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        if (url != null) runCatching { pageFinishedCallbacks[idx](url) }
+                    }
+
+                    override fun onRenderProcessGone(
+                        view: WebView?,
+                        detail: RenderProcessGoneDetail?
+                    ): Boolean {
+                        // Recover gracefully without crashing the host app process
+                        runCatching {
+                            (view?.parent as? ViewGroup)?.removeView(view)
+                        }
+                        if (lanes[idx] === view) {
+                            lanes[idx] = null
+                            interactiveFlags[idx] = false
+                        }
+                        runCatching { view?.destroy() }
+                        runCatching { renderCrashCallback?.invoke(idx) }
+                        return true
+                    }
+                }
+            }
+        }.getOrNull() ?: return null
+
         lanes[idx] = created
+        if (!interactiveFlags[idx]) {
+            attachToRootHostLocked(created)
+        }
         return created
     }
 
     fun detachFromParent(view: WebView?) {
-        try {
-            (view?.parent as? ViewGroup)?.removeView(view)
-        } catch (_: Exception) {
+        if (view == null) return
+        runOnMain {
+            runCatching {
+                (view.parent as? ViewGroup)?.removeView(view)
+            }
         }
     }
 
@@ -1664,14 +1809,17 @@ object AiModeWebViewPool {
     fun stopAll() {
         for (i in 0..1) {
             interactiveFlags[i] = false
-            try {
-                lanes[i]?.apply {
-                    stopLoading()
-                    settings.loadsImagesAutomatically = false
-                    settings.blockNetworkImage = true
-                    loadUrl("about:blank")
+        }
+        runOnMain {
+            for (i in 0..1) {
+                val wv = lanes[i] ?: continue
+                runCatching {
+                    wv.stopLoading()
+                    wv.settings.loadsImagesAutomatically = false
+                    wv.settings.blockNetworkImage = true
+                    wv.loadUrl("about:blank")
+                    attachToRootHostLocked(wv)
                 }
-            } catch (_: Exception) {
             }
         }
     }
@@ -1680,33 +1828,59 @@ object AiModeWebViewPool {
      * Releases pooled WebView memory when the app enters background under memory pressure.
      */
     fun releaseOnTrimMemory(aggressive: Boolean = false) {
-        val startIdx = if (aggressive) 0 else 1
-        for (i in startIdx..1) {
-            if (interactiveFlags[i]) continue
-            destroyLane(i)
+        runOnMain {
+            val startIdx = if (aggressive) 0 else 1
+            for (i in startIdx..1) {
+                if (interactiveFlags[i]) continue
+                destroyLaneLocked(i)
+            }
         }
     }
 
     fun destroyAll() {
-        for (i in 0..1) {
-            destroyLane(i)
+        isDestroyed = true
+        runOnMain {
+            for (i in 0..1) {
+                destroyLaneLocked(i)
+            }
         }
     }
 
-    private fun destroyLane(index: Int) {
+    private fun destroyLaneLocked(index: Int) {
         val wv = lanes[index] ?: return
         lanes[index] = null
         interactiveFlags[index] = false
-        try {
-            wv.apply {
-                stopLoading()
-                (parent as? ViewGroup)?.removeView(this)
-                loadUrl("about:blank")
-                clearHistory()
-                removeAllViews()
-                destroy()
-            }
-        } catch (_: Exception) {
+        runCatching {
+            wv.stopLoading()
+            (wv.parent as? ViewGroup)?.removeView(wv)
+            wv.loadUrl("about:blank")
+            wv.clearHistory()
+            wv.removeAllViews()
+            wv.destroy()
+        }
+    }
+}
+
+/**
+ * Single permanent hidden `1.dp` (`alpha = 0f`) host mounted once at the root `MainActivity`
+ * shell (outside `AnimatedContent`). Keeps both pooled `WebView` instances safely parented
+ * across `Glass Finder ↔ Spare Parts ↔ Covers` tab switches.
+ */
+@Composable
+fun AiModeWebViewHost() {
+    Box(modifier = Modifier.size(1.dp).alpha(0f)) {
+        AndroidView(
+            factory = { ctx ->
+                FrameLayout(ctx).also { frame ->
+                    AiModeWebViewPool.bindRootHost(frame)
+                }
+            },
+            modifier = Modifier.size(1.dp)
+        )
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            AiModeWebViewPool.unbindRootHost(null)
         }
     }
 }

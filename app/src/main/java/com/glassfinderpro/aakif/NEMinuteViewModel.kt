@@ -61,8 +61,14 @@ class NEMinuteViewModel(application: Application) : AndroidViewModel(application
             _error.value = null
         }
 
+        val searchHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, throwable ->
+            _isLoading.value = false
+            if (cached == null) {
+                _error.value = "Failed to load: ${throwable.localizedMessage ?: "Connection error"}"
+            }
+        }
         currentSearchJob?.cancel()
-        currentSearchJob = viewModelScope.launch(Dispatchers.IO) {
+        currentSearchJob = viewModelScope.launch(Dispatchers.IO + searchHandler) {
             if (cached == null) {
                 _isLoading.value = true
             }
