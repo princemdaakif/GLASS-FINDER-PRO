@@ -186,6 +186,14 @@ object DisplayComboParser {
         "back panel rear glass door",
         "camera lens glass frame compatible",
         "power volume button flex strip",
+        "back cover tpu silicone matte hard case pouch",
+        "flip cover wallet book magnetic flap case",
+        "exact same body dimensions, camera cutout and button placement",
+        "used by indian wholesalers and online listings",
+        "fits-also models",
+        "shared cross-brand rebranded phones using the same",
+        "global and china rebrand names, year variants",
+        "grouped as 1. direct body fit 2. universal case listing 3. verify cutout",
         "include oem, aftermarket",
         "include oem and aftermarket",
         "india and global shared models",
@@ -259,8 +267,10 @@ object DisplayComboParser {
         "mah", "thickness", "resolution", "data unavailable",
         "cross-matching", "verified", "order stock", "workshop",
         "photo of", "if you share", "model code",
-        "amazon", "flipkart", "gsmarena", "touchlcdbaba", "combodekho",
+        "amazon", "flipkart", "meesho", "gsmarena", "touchlcdbaba", "combodekho",
         "universaldisplay", "indiamart", "in stock", "out of stock",
+        "shockproof", "military grade", "free delivery", "leather finish",
+        "kickstand", "card holder", "magsafe",
         "couldn't find", "cannot find", "no confirmed", "no compatible"
     )
 
@@ -396,7 +406,8 @@ object DisplayComboParser {
         bullets = bullets,
         bulletItems = bulletItems,
         timestampMs = timestampMs,
-        defaultTierTag = defaultTierTag
+        defaultTierTag = defaultTierTag,
+        isCoverPart = sparePart.isCover
     ).copy(sparePart = sparePart)
 
     /**
@@ -410,7 +421,8 @@ object DisplayComboParser {
         bullets: List<String> = emptyList(),
         bulletItems: List<ExtractedBulletItem> = emptyList(),
         timestampMs: Long = System.currentTimeMillis(),
-        defaultTierTag: String? = null
+        defaultTierTag: String? = null,
+        isCoverPart: Boolean = false
     ): DisplayComboResult {
         val modelKey = normalizeModelKey(queryModel)
         val displayModel = modelKey.ifBlank { queryModel.trim().uppercase(Locale.US) }
@@ -525,7 +537,7 @@ object DisplayComboParser {
             val note = extractShortNote(contextLine, rawChunk, cand)
             val marketTag = inferMarketTag(sectionHeading, contextLine, cand)
             val fitTag = inferFitTag(sectionHeading, contextLine)
-            val tierTag = inferTierTag(sectionHeading, contextLine) ?: defaultTierTag
+            val tierTag = inferTierTag(sectionHeading, contextLine, isCoverPart) ?: defaultTierTag
             val incoming = CompatibleComboModel(
                 name = cand,
                 confidence = confidence,
@@ -1060,7 +1072,7 @@ object DisplayComboParser {
     fun tierPriority(tierTag: String?): Int = when (tierTag?.trim()?.lowercase(Locale.US)) {
         "direct" -> 3
         "universal" -> 2
-        "verify ic" -> 1
+        "verify ic", "verify cutout" -> 1
         else -> 0
     }
 
@@ -1189,26 +1201,39 @@ object DisplayComboParser {
             lower.contains("imported models") ||
             lower.contains("international models") ||
             lower.contains("direct drop-in") ||
+            lower.contains("direct body fit") ||
             lower.contains("direct oem") ||
+            lower.contains("exact same body") ||
             lower.contains("universal aftermarket") ||
+            lower.contains("universal case") ||
             lower.contains("extended verify ic") ||
             lower.contains("verify ic") ||
+            lower.contains("verify cutout") ||
+            lower.contains("check camera") ||
             lower.contains("why it might not match") ||
             lower.contains("important fitment") ||
             lower.contains("tier breakdown")
     }
 
-    private fun inferTierTag(sectionHeading: String, contextLine: String): String? {
+    private fun inferTierTag(
+        sectionHeading: String,
+        contextLine: String,
+        isCoverPart: Boolean = false
+    ): String? {
+        val verifyLabel = if (isCoverPart) "Verify Cutout" else "Verify IC"
         val h = sectionHeading.lowercase(Locale.US)
         val headingTier = when {
             h.contains("direct") || h.contains("drop-in") || h.contains("drop in") ||
-                h.contains("exact") || h.contains("oem") || h.contains("service-pack") ||
+                h.contains("exact") || h.contains("same body") || h.contains("body fit") ||
+                h.contains("oem") || h.contains("service-pack") ||
                 h.contains("service pack") -> "Direct"
             h.contains("universal") || h.contains("aftermarket") || h.contains("loose") ||
                 h.contains("without-frame") || h.contains("without frame") ||
-                h.contains("catalog group") -> "Universal"
-            h.contains("extended") || h.contains("verify ic") || h.contains("resolution") ||
-                h.contains("multi-model") || h.contains("multi model") -> "Verify IC"
+                h.contains("case listing") || h.contains("catalog group") -> "Universal"
+            h.contains("extended") || h.contains("verify ic") || h.contains("verify cutout") ||
+                h.contains("check camera") || h.contains("camera cutout") ||
+                h.contains("thickness") || h.contains("resolution") ||
+                h.contains("multi-model") || h.contains("multi model") -> verifyLabel
             else -> null
         }
         if (headingTier != null) return headingTier
@@ -1216,10 +1241,13 @@ object DisplayComboParser {
         val c = contextLine.lowercase(Locale.US)
         if (c.length > 180) return null
         return when {
-            c.contains("direct drop-in") || c.contains("service-pack") ||
+            c.contains("direct drop-in") || c.contains("direct body fit") ||
+                c.contains("same body") || c.contains("service-pack") ||
                 (OEM_WORD_REGEX.containsMatchIn(c) && !c.contains("aftermarket") && !c.contains("100% original")) -> "Direct"
-            c.contains("universal") || c.contains("aftermarket") || c.contains("without-frame") || c.contains("loose") -> "Universal"
-            c.contains("verify ic") || c.contains("extended match") -> "Verify IC"
+            c.contains("universal") || c.contains("aftermarket") || c.contains("without-frame") ||
+                c.contains("loose") || c.contains("case listing") -> "Universal"
+            c.contains("verify ic") || c.contains("verify cutout") || c.contains("check camera") ||
+                c.contains("camera cutout") || c.contains("extended match") -> verifyLabel
             else -> null
         }
     }

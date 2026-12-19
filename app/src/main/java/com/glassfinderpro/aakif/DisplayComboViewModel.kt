@@ -50,6 +50,14 @@ class DisplayComboViewModel : ViewModel() {
     private val _sessionState = MutableStateFlow(DisplayComboSessionSnapshot())
     val sessionState: StateFlow<DisplayComboSessionSnapshot> = _sessionState.asStateFlow()
 
+    private val _coversSessionState = MutableStateFlow(
+        DisplayComboSessionSnapshot(
+            selectedPart = SparePartType.BACK_COVER,
+            activeLookupPart = SparePartType.BACK_COVER
+        )
+    )
+    val coversSessionState: StateFlow<DisplayComboSessionSnapshot> = _coversSessionState.asStateFlow()
+
     val cachedDeviceSpecs = mutableMapOf<String, DeviceSpecEntity?>()
 
     private var pooledWebView: WebView? = null
@@ -60,6 +68,10 @@ class DisplayComboViewModel : ViewModel() {
 
     fun updateSession(transform: (DisplayComboSessionSnapshot) -> DisplayComboSessionSnapshot) {
         _sessionState.update(transform)
+    }
+
+    fun updateCoversSession(transform: (DisplayComboSessionSnapshot) -> DisplayComboSessionSnapshot) {
+        _coversSessionState.update(transform)
     }
 
     fun getExistingWebView(): WebView? = pooledWebView

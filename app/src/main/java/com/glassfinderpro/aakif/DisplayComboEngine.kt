@@ -385,13 +385,23 @@ object DisplayComboEngine {
             )
         }
         val prompts = SparePartType.buildSearchPrompts(clean, partType)
-        val meta = listOf(
-            "Direct OEM" to "Direct",
-            "Universal Charts" to "Universal",
-            "Cross-Brand Twins" to "Universal",
-            "Codes & Rebrands" to "Verify IC",
-            "Master Sweep" to null
-        )
+        val meta = if (partType.isCover) {
+            listOf(
+                "Exact Body" to "Direct",
+                "Case Charts" to "Universal",
+                "Body Twins" to "Universal",
+                "Rebrands" to "Verify Cutout",
+                "Master Sweep" to null
+            )
+        } else {
+            listOf(
+                "Direct OEM" to "Direct",
+                "Universal Charts" to "Universal",
+                "Cross-Brand Twins" to "Universal",
+                "Codes & Rebrands" to "Verify IC",
+                "Master Sweep" to null
+            )
+        }
         return prompts.mapIndexed { idx, prompt ->
             val (label, tier) = meta.getOrElse(idx) { "Sweep ${idx + 1}" to null }
             SweepRoundSpec(
@@ -612,6 +622,14 @@ object DisplayComboEngine {
                     'back panel rear glass door',
                     'camera lens glass frame compatible',
                     'power volume button flex strip',
+                    'back cover tpu silicone matte hard case pouch',
+                    'flip cover wallet book magnetic flap case',
+                    'exact same body dimensions, camera cutout and button placement',
+                    'used by indian wholesalers and online listings',
+                    'fits-also models',
+                    'shared cross-brand rebranded phones using the same',
+                    'global and china rebrand names, year variants',
+                    'grouped as 1. direct body fit 2. universal case listing 3. verify cutout',
                     'include oem, aftermarket',
                     'include oem and aftermarket',
                     'india and global shared models',
@@ -829,7 +847,7 @@ object DisplayComboEngine {
                         return false;
                     }
                     if (txt.charAt(txt.length - 1) === ':') return true;
-                    return /\b(sold in india|global models|imported models|international models|direct|drop[- ]in|service[- ]pack|catalog group|extended|verify ic|multi[- ]model|important fitment|tier breakdown|why it might not match)\b/i.test(txt);
+                    return /\b(sold in india|global models|imported models|international models|direct|drop[- ]in|body fit|same body|case listing|service[- ]pack|catalog group|extended|verify ic|verify cutout|camera cutout|multi[- ]model|important fitment|tier breakdown|why it might not match)\b/i.test(txt);
                 }
 
                 function isDomainOrCountBadge(text) {
@@ -878,7 +896,7 @@ object DisplayComboEngine {
                         if (isStrictSectionHeading(txt)) {
                             if (tag === 'strong' || tag === 'b' || tag === 'p' || tag === 'div') {
                                 var endsColon = txt.charAt(txt.length - 1) === ':';
-                                var hasRegionWord = /\b(india|indian|global|imported|international|aftermarket|universal|oem|direct|drop[- ]in|service[- ]pack|catalog group|extended|verify ic|multi[- ]model|without[- ]frame|loose|important fitment|tier breakdown|why it might|follow[- ]up)\b/i.test(txt);
+                                var hasRegionWord = /\b(india|indian|global|imported|international|aftermarket|universal|oem|direct|drop[- ]in|body fit|same body|case listing|service[- ]pack|catalog group|extended|verify ic|verify cutout|camera cutout|thickness|multi[- ]model|without[- ]frame|loose|important fitment|tier breakdown|why it might|follow[- ]up)\b/i.test(txt);
                                 var isBold = false;
                                 try {
                                     var cs = window.getComputedStyle(node);
@@ -1447,6 +1465,37 @@ object AiModeWebViewPool {
 
     @Volatile
     private var maxActiveLanes: Int = 2
+
+    @Volatile
+    private var activeOwnerTag: String? = null
+
+    private var activeOwnerCancelCallback: (() -> Unit)? = null
+
+    /**
+     * Ensures only one tab (`SPARE_PARTS` or `COVERS`) drives the shared 2-`WebView` pool
+     * at a time. If a sweep is running in the other tab, cancels it cleanly before reuse.
+     */
+    fun claimSweep(ownerTag: String, onCancelled: () -> Unit) {
+        val previousTag = activeOwnerTag
+        val previousCancel = activeOwnerCancelCallback
+        if (previousTag != null && previousTag != ownerTag) {
+            activeOwnerTag = null
+            activeOwnerCancelCallback = null
+            stopAll()
+            previousCancel?.invoke()
+        }
+        activeOwnerTag = ownerTag
+        activeOwnerCancelCallback = onCancelled
+    }
+
+    fun releaseSweep(ownerTag: String) {
+        if (activeOwnerTag == ownerTag) {
+            activeOwnerTag = null
+            activeOwnerCancelCallback = null
+        }
+    }
+
+    fun isOwnedBy(ownerTag: String): Boolean = activeOwnerTag == ownerTag
 
     fun currentMaxLanes(): Int = maxActiveLanes
 

@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,22 +24,28 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,29 +66,33 @@ import com.glassfinderpro.aakif.ui.NeoDivider
 import com.glassfinderpro.aakif.ui.theme.NeoTheme
 
 /**
- * Top-level 3-Section Super-App Shell destinations for **Glass Finder by AAKIF**.
+ * Top-level 3-Section Shell destinations for **Glass Finder** (*Developed by Mohammed Aakif*).
  * Adapts cleanly across all 7 existing app themes and 10 accent colors via `NeoTheme.colors`.
  */
 @Immutable
 enum class AppSection(
     val label: String,
+    val headerSubtitle: String,
     val icon: ImageVector,
     val testTag: String
 ) {
     GLASS_FINDER(
         label = "Glass Finder",
+        headerSubtitle = "",
         icon = Icons.Default.Search,
         testTag = "mode_tile_glass_finder"
     ),
     SPARE_PARTS(
         label = "Spare Parts",
+        headerSubtitle = "SPARE PARTS",
         icon = Icons.Default.Build,
         testTag = "mode_tile_spare_parts"
     ),
-    PHOTO_TOOLS(
-        label = "Photo Tools",
-        icon = Icons.Default.AutoFixHigh,
-        testTag = "mode_tile_photo_tools"
+    COVERS(
+        label = "Covers",
+        headerSubtitle = "BACK & FLIP COVER",
+        icon = Icons.Rounded.Smartphone,
+        testTag = "mode_tile_covers"
     )
 }
 
@@ -91,38 +100,39 @@ private fun shellTextStyle(
     sizeSp: Float,
     weight: FontWeight = FontWeight.Normal,
     color: Color = Color.Unspecified,
-    tabular: Boolean = false
+    tabular: Boolean = false,
+    letterSpacingSp: Float = 0f
 ) = TextStyle(
     fontFamily = FontFamily.SansSerif,
     fontSize = sizeSp.sp,
     fontWeight = weight,
-    letterSpacing = 0.sp,
+    letterSpacing = letterSpacingSp.sp,
     color = color,
     fontFeatureSettings = if (tabular) "tnum" else null
 )
 
 /**
- * Pinned compact header housing the slim `44.dp` brand identity bar + contextual action pill
- * (`Scan` or `AI • {readyCount}`) + `Settings` gear icon + equal-width 3-tile mode switcher row.
+ * Pinned compact header housing the quiet brand identity bar (`Glass Finder` + active section
+ * micro-subtitle) + circular `⋮` (3-dot) menu (`Settings` + `AI Photo Shop Tools`) + equal-width
+ * 3-tile mode switcher row (`Glass Finder`, `Spare Parts`, `Covers`).
  *
- * Collapses smoothly with [AnimatedVisibility] whenever a photo is loaded inside `Photo Tools`
- * or when a full-screen overlay (Settings / Deal Details / Feed View All) is open.
+ * Collapses smoothly with [AnimatedVisibility] whenever a full-screen overlay
+ * (`AI Photo Shop Tools` / `Settings` / `Deal Details` / `Feed View All`) is active.
  */
 @Composable
 fun AppModeHeader(
     activeSection: AppSection,
     visible: Boolean,
     applyStatusBarPadding: Boolean,
-    photoReadyModelCount: Int,
     onSelectSection: (AppSection) -> Unit,
     onTitleClick: () -> Unit,
-    onScanClick: () -> Unit,
-    onOpenModelsFolder: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenPhotoTools: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = NeoTheme.colors
     val haptic = LocalHapticFeedback.current
+    var menuExpanded by remember { mutableStateOf(false) }
 
     AnimatedVisibility(
         visible = visible,
@@ -142,15 +152,14 @@ fun AppModeHeader(
                     .fillMaxWidth()
                     .then(if (applyStatusBarPadding) Modifier.statusBarsPadding() else Modifier)
             ) {
-                // Slim 44.dp Top Identity Bar
+                // Clean, quiet top identity bar (NO PRO badge, NO Scan pill)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
-                        .padding(start = 12.dp, end = 4.dp),
+                        .height(52.dp)
+                        .padding(start = 12.dp, end = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Left: Logo + Glass Finder + muted section dot (only when not default)
                     Row(
                         modifier = Modifier
                             .weight(1f)
@@ -159,19 +168,18 @@ fun AppModeHeader(
                             .padding(vertical = 4.dp, horizontal = 2.dp)
                             .testTag("app_mode_brand_title"),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(9.dp)
                     ) {
                         Image(
                             painter = painterResource(id = R.drawable.app_logo),
                             contentDescription = "Glass Finder logo",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
-                                .size(28.dp)
-                                .clip(RoundedCornerShape(8.dp))
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(9.dp))
                         )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
                             modifier = Modifier.weight(1f, fill = false)
                         ) {
                             Text(
@@ -180,10 +188,15 @@ fun AppModeHeader(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (activeSection != AppSection.GLASS_FINDER) {
+                            if (activeSection.headerSubtitle.isNotEmpty()) {
                                 Text(
-                                    text = "• ${activeSection.label}",
-                                    style = shellTextStyle(12.5f, FontWeight.Medium, colors.textSecondary),
+                                    text = activeSection.headerSubtitle,
+                                    style = shellTextStyle(
+                                        sizeSp = 9.5f,
+                                        weight = FontWeight.SemiBold,
+                                        color = colors.accent,
+                                        letterSpacingSp = 0.7f
+                                    ),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -191,102 +204,123 @@ fun AppModeHeader(
                         }
                     }
 
-                    // Right: Contextual Pill (Scan OR AI • {readyCount})
-                    if (activeSection == AppSection.PHOTO_TOOLS) {
-                        val readyDotColor = if (photoReadyModelCount > 0) Color(0xFF22C55E) else colors.textSecondary
-                        Surface(
+                    // Top-right circular tonal ⋮ (3-dot) menu button (48.dp touch target)
+                    Box {
+                        IconButton(
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onOpenModelsFolder()
+                                menuExpanded = true
                             },
-                            shape = CircleShape,
-                            color = colors.secondaryCard,
-                            border = BorderStroke(0.8.dp, colors.border),
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("app_mode_ai_models_pill")
+                            modifier = Modifier.testTag("app_mode_overflow_menu_button")
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 36.dp)
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            Surface(
+                                shape = CircleShape,
+                                color = colors.secondaryCard,
+                                border = BorderStroke(1.dp, colors.border.copy(alpha = 0.85f)),
+                                modifier = Modifier.size(38.dp)
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(readyDotColor)
-                                )
-                                Text(
-                                    text = "AI • $photoReadyModelCount",
-                                    style = shellTextStyle(12f, FontWeight.SemiBold, colors.textPrimary, tabular = true),
-                                    maxLines = 1
-                                )
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MoreVert,
+                                        contentDescription = "More options",
+                                        tint = colors.textPrimary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                         }
-                    } else {
-                        Surface(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onScanClick()
-                            },
-                            shape = CircleShape,
-                            color = colors.secondaryCard,
-                            border = BorderStroke(0.8.dp, colors.border),
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("app_mode_scan_pill")
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 36.dp)
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.QrCodeScanner,
-                                    contentDescription = "Scan IMEI or phone model",
-                                    tint = colors.accent,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = "Scan",
-                                    style = shellTextStyle(12f, FontWeight.SemiBold, colors.textPrimary),
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                    }
 
-                    // Circular tonal Settings gear icon (unsized IconButton = 48.dp touch target)
-                    IconButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onOpenSettings()
-                        },
-                        modifier = Modifier.testTag("app_mode_settings_button")
-                    ) {
-                        Box(
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false },
+                            shape = RoundedCornerShape(16.dp),
+                            containerColor = colors.card,
+                            tonalElevation = 0.dp,
+                            border = BorderStroke(1.dp, colors.border),
                             modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(colors.secondaryCard),
-                            contentAlignment = Alignment.Center
+                                .widthIn(min = 236.dp)
+                                .testTag("app_mode_overflow_dropdown")
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Settings,
-                                contentDescription = "Settings",
-                                tint = colors.textPrimary,
-                                modifier = Modifier.size(19.dp)
+                            DropdownMenuItem(
+                                text = {
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = "Settings",
+                                            style = shellTextStyle(14f, FontWeight.SemiBold, colors.textPrimary)
+                                        )
+                                        Text(
+                                            text = "Theme, accent & updates",
+                                            style = shellTextStyle(11.5f, color = colors.textSecondary)
+                                        )
+                                    }
+                                },
+                                leadingIcon = {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = colors.secondaryCard,
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Settings,
+                                                contentDescription = null,
+                                                tint = colors.textPrimary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onOpenSettings()
+                                },
+                                modifier = Modifier.testTag("overflow_menu_settings")
+                            )
+
+                            NeoDivider(modifier = Modifier.padding(horizontal = 12.dp))
+
+                            DropdownMenuItem(
+                                text = {
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = "AI Photo Shop Tools",
+                                            style = shellTextStyle(14f, FontWeight.SemiBold, colors.textPrimary)
+                                        )
+                                        Text(
+                                            text = "Passport, AI Extend & Print",
+                                            style = shellTextStyle(11.5f, color = colors.textSecondary)
+                                        )
+                                    }
+                                },
+                                leadingIcon = {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = colors.accent.copy(alpha = 0.16f),
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.AutoFixHigh,
+                                                contentDescription = null,
+                                                tint = colors.accent,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onOpenPhotoTools()
+                                },
+                                modifier = Modifier.testTag("overflow_menu_photo_tools")
                             )
                         }
                     }
                 }
 
-                // 3-Tile Equal-Width Mode Switcher Row
+                // 3-Tile Equal-Width Mode Switcher Row: Glass Finder | Spare Parts | Covers
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

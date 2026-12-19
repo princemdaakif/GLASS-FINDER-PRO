@@ -3,7 +3,17 @@ package com.glassfinderpro.aakif
 import androidx.compose.runtime.Immutable
 
 /**
- * Spare-part categories supported by **Parts & Display Combo** in Glass Finder by AAKIF.
+ * Logical grouping separating workshop **Spare Parts** from protective **Covers**
+ * so both share the exact same 5× pooled AI Mode engine with isolated caches and History tabs.
+ */
+@Immutable
+enum class PartGroup {
+    SPARE_PART,
+    COVER
+}
+
+/**
+ * Spare-part & protective-cover categories supported by **Glass Finder** (*Developed by Mohammed Aakif*).
  * Provides high-recall Google Search AI Mode prompts that surface OEM, aftermarket, and
  * universal cross-compatible models across India and Global markets, plus 2-step code lookups.
  */
@@ -14,7 +24,8 @@ enum class SparePartType(
     val groupTitle: String,
     val partTerms: String,
     val promptPhrase: String,
-    val exampleHint: String
+    val exampleHint: String,
+    val group: PartGroup = PartGroup.SPARE_PART
 ) {
     DISPLAY(
         label = "Display",
@@ -95,7 +106,28 @@ enum class SparePartType(
         partTerms = "power volume button flex strip",
         promptPhrase = "power volume button flex strip compatible phone models list — include OEM and aftermarket matching models (India and global)",
         exampleHint = "Realme Narzo 60"
+    ),
+    BACK_COVER(
+        label = "Back Cover",
+        shortLabel = "back cover",
+        groupTitle = "Back Cover Group",
+        partTerms = "back cover TPU silicone matte hard case pouch",
+        promptPhrase = "universal compatible back cover TPU silicone matte hard case pouch phone models list — include exact body fits and online wholesaler cross-matches",
+        exampleHint = "Vivo T2 Pro",
+        group = PartGroup.COVER
+    ),
+    FLIP_COVER(
+        label = "Flip Cover",
+        shortLabel = "flip cover",
+        groupTitle = "Flip Cover Group",
+        partTerms = "flip cover wallet book magnetic flap case",
+        promptPhrase = "universal compatible flip cover wallet book magnetic flap case phone models list — include exact body fits and online wholesaler cross-matches",
+        exampleHint = "Vivo T2 Pro",
+        group = PartGroup.COVER
     );
+
+    val isCover: Boolean
+        get() = group == PartGroup.COVER
 
     fun placeholderText(): String = "Search $label for $exampleHint"
 
@@ -112,8 +144,23 @@ enum class SparePartType(
     fun buildSearchPrompts(model: String): List<String> = buildSearchPrompts(model, this)
 
     companion object {
+        val sparePartEntries: List<SparePartType>
+            get() = entries.filter { it.group == PartGroup.SPARE_PART }
+
+        val coverEntries: List<SparePartType>
+            get() = entries.filter { it.group == PartGroup.COVER }
+
         fun buildSearchPrompts(model: String, part: SparePartType): List<String> {
             val clean = model.trim()
+            if (part.group == PartGroup.COVER) {
+                return listOf(
+                    "\"$clean\" exact same body dimensions, camera cutout and button placement compatible ${part.partTerms} phone models list — group as Brand Series: Model1, Model2",
+                    "\"$clean\" universal ${part.partTerms} compatibility list used by Indian wholesalers and online listings (Flipkart, Amazon, Meesho fits-also models) — list ALL matching phone models",
+                    "\"$clean\" shared cross-brand rebranded phones using the same ${part.partTerms} across Vivo, iQOO, OPPO, Realme, OnePlus, Redmi, POCO, Xiaomi, Samsung, Motorola, Infinix, Tecno, itel",
+                    "\"$clean\" global and China rebrand names, year variants, and 4G vs 5G body twins sharing identical outer size for ${part.partTerms}",
+                    "\"$clean\" complete master list of ALL remaining ${part.partTerms} compatible models not to miss (include every s, e, t, i, a, g, c, x, Pro, Plus, 4G, 5G sub-variant) grouped as 1. Direct Body Fit 2. Universal Case Listing 3. Verify Cutout"
+                )
+            }
             return listOf(
                 "\"$clean\" direct OEM service-pack compatible ${part.partTerms} models India and global as Brand Series: Model1, Model2",
                 "\"$clean\" universal aftermarket loose ${part.partTerms} compatibility chart models India wholesale",
@@ -129,6 +176,8 @@ enum class SparePartType(
             return when (clean) {
                 "DISPLAY_COMBO", "TOUCH_GLASS" -> DISPLAY
                 "CHARGING_BOARD" -> CC_BOARD
+                "CASE", "PHONE_CASE", "TPU_COVER" -> BACK_COVER
+                "WALLET_COVER", "BOOK_COVER" -> FLIP_COVER
                 else -> DISPLAY
             }
         }

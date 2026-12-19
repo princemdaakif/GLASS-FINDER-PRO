@@ -57,6 +57,8 @@ fun SparePartArtwork(
                 SparePartType.BACK_PANEL -> drawBackPanelArt()
                 SparePartType.CAMERA_GLASS -> drawCamGlassArt()
                 SparePartType.POWER_FLEX -> drawPowerFlexArt()
+                SparePartType.BACK_COVER -> drawBackCoverArt()
+                SparePartType.FLIP_COVER -> drawFlipCoverArt()
             }
         }
     }
@@ -422,4 +424,126 @@ private fun DrawScope.drawPowerFlexArt() {
         val x = w * (0.59f + i * 0.048f)
         drawLine(Color(0xFFFEF08A), Offset(x, h * 0.76f), Offset(x, h * 0.86f), strokeWidth = w * 0.022f)
     }
+}
+
+private fun DrawScope.drawBackCoverArt() {
+    val w = size.width
+    val h = size.height
+    // Side tactile power & volume button bumps
+    drawRoundRect(
+        color = Color(0xFF1E3A8A),
+        topLeft = Offset(w * 0.76f, h * 0.27f),
+        size = Size(w * 0.075f, h * 0.14f),
+        cornerRadius = CornerRadius(w * 0.03f, w * 0.03f)
+    )
+    drawRoundRect(
+        color = Color(0xFF1E3A8A),
+        topLeft = Offset(w * 0.76f, h * 0.45f),
+        size = Size(w * 0.075f, h * 0.09f),
+        cornerRadius = CornerRadius(w * 0.03f, w * 0.03f)
+    )
+    // Molded dark/cobalt TPU protective outer bumper shell
+    drawRoundRect(
+        brush = Brush.linearGradient(
+            colors = listOf(Color(0xFF1E293B), Color(0xFF0F172A), Color(0xFF1E3A8A)),
+            start = Offset(w * 0.18f, h * 0.06f),
+            end = Offset(w * 0.78f, h * 0.94f)
+        ),
+        topLeft = Offset(w * 0.20f, h * 0.06f),
+        size = Size(w * 0.59f, h * 0.88f),
+        cornerRadius = CornerRadius(w * 0.13f, w * 0.13f)
+    )
+    // Inner matte rim highlight
+    drawRoundRect(
+        color = Color(0xFF60A5FA).copy(alpha = 0.55f),
+        topLeft = Offset(w * 0.22f, h * 0.08f),
+        size = Size(w * 0.55f, h * 0.84f),
+        cornerRadius = CornerRadius(w * 0.115f, w * 0.115f),
+        style = Stroke(width = w * 0.025f)
+    )
+    // Subtle matte micro-grip texture dots in lower body
+    for (r in 0..3) {
+        for (c in 0..3) {
+            drawCircle(
+                color = Color(0xFF94A3B8).copy(alpha = 0.18f),
+                radius = w * 0.015f,
+                center = Offset(w * (0.34f + c * 0.10f), h * (0.56f + r * 0.08f))
+            )
+        }
+    }
+    // Raised rectangular camera-island cutout with corner chamfer
+    drawRoundRect(
+        brush = Brush.linearGradient(listOf(Color(0xFF3B82F6), Color(0xFF1D4ED8))),
+        topLeft = Offset(w * 0.27f, h * 0.13f),
+        size = Size(w * 0.26f, h * 0.34f),
+        cornerRadius = CornerRadius(w * 0.07f, w * 0.07f)
+    )
+    drawRoundRect(
+        color = Color(0xFFE2E8F0),
+        topLeft = Offset(w * 0.30f, h * 0.16f),
+        size = Size(w * 0.20f, h * 0.28f),
+        cornerRadius = CornerRadius(w * 0.05f, w * 0.05f)
+    )
+    // Inner camera lens hint silhouettes inside cutout
+    drawCircle(Color(0xFF334155), radius = w * 0.048f, center = Offset(w * 0.40f, h * 0.24f), style = Stroke(w * 0.02f))
+    drawCircle(Color(0xFF334155), radius = w * 0.048f, center = Offset(w * 0.40f, h * 0.365f), style = Stroke(w * 0.02f))
+}
+
+private fun DrawScope.drawFlipCoverArt() {
+    val w = size.width
+    val h = size.height
+    // Rear shell slightly visible behind open folio flap
+    drawRoundRect(
+        color = Color(0xFF1E293B),
+        topLeft = Offset(w * 0.42f, h * 0.10f),
+        size = Size(w * 0.44f, h * 0.80f),
+        cornerRadius = CornerRadius(w * 0.09f, w * 0.09f)
+    )
+    // Rear camera cutout peeking on right back panel
+    drawRoundRect(
+        color = Color(0xFFE2E8F0),
+        topLeft = Offset(w * 0.62f, h * 0.17f),
+        size = Size(w * 0.15f, h * 0.24f),
+        cornerRadius = CornerRadius(w * 0.045f, w * 0.045f)
+    )
+    drawCircle(Color(0xFF475569), radius = w * 0.032f, center = Offset(w * 0.695f, h * 0.24f), style = Stroke(w * 0.018f))
+    drawCircle(Color(0xFF475569), radius = w * 0.032f, center = Offset(w * 0.695f, h * 0.34f), style = Stroke(w * 0.018f))
+    // Faint inner card-slot lines on inner folio lining
+    drawRoundRect(
+        color = Color(0xFF334155),
+        topLeft = Offset(w * 0.46f, h * 0.50f),
+        size = Size(w * 0.34f, h * 0.32f),
+        cornerRadius = CornerRadius(w * 0.04f, w * 0.04f)
+    )
+    drawLine(Color(0xFF94A3B8).copy(alpha = 0.55f), Offset(w * 0.48f, h * 0.60f), Offset(w * 0.78f, h * 0.60f), strokeWidth = w * 0.02f)
+    drawLine(Color(0xFF94A3B8).copy(alpha = 0.55f), Offset(w * 0.48f, h * 0.71f), Offset(w * 0.78f, h * 0.71f), strokeWidth = w * 0.02f)
+
+    // Front stitched leather-look folio flap (slightly angled book cover)
+    val flap = Path().apply {
+        moveTo(w * 0.14f, h * 0.10f)
+        lineTo(w * 0.52f, h * 0.16f)
+        lineTo(w * 0.52f, h * 0.90f)
+        lineTo(w * 0.14f, h * 0.84f)
+        close()
+    }
+    drawPath(
+        path = flap,
+        brush = Brush.linearGradient(
+            colors = listOf(Color(0xFF2563EB), Color(0xFF1E3A8A), Color(0xFF0F172A)),
+            start = Offset(w * 0.14f, h * 0.10f),
+            end = Offset(w * 0.52f, h * 0.90f)
+        )
+    )
+    // Stitched leather border line
+    drawLine(Color(0xFF93C5FD).copy(alpha = 0.65f), Offset(w * 0.18f, h * 0.15f), Offset(w * 0.48f, h * 0.20f), strokeWidth = w * 0.016f, cap = StrokeCap.Round)
+    drawLine(Color(0xFF93C5FD).copy(alpha = 0.65f), Offset(w * 0.48f, h * 0.20f), Offset(w * 0.48f, h * 0.84f), strokeWidth = w * 0.016f, cap = StrokeCap.Round)
+    drawLine(Color(0xFF93C5FD).copy(alpha = 0.65f), Offset(w * 0.18f, h * 0.79f), Offset(w * 0.48f, h * 0.84f), strokeWidth = w * 0.016f, cap = StrokeCap.Round)
+    // Subtle magnetic clasp tab
+    drawRoundRect(
+        brush = Brush.horizontalGradient(listOf(Color(0xFF3B82F6), Color(0xFF1D4ED8))),
+        topLeft = Offset(w * 0.45f, h * 0.44f),
+        size = Size(w * 0.19f, h * 0.14f),
+        cornerRadius = CornerRadius(w * 0.05f, w * 0.05f)
+    )
+    drawCircle(Color(0xFFDBEAFE), radius = w * 0.022f, center = Offset(w * 0.59f, h * 0.51f))
 }

@@ -162,6 +162,11 @@ private val EXTRA_SPARE_PARTS = listOf(
     SparePartType.POWER_FLEX
 )
 
+private val COVER_PARTS = listOf(
+    SparePartType.BACK_COVER,
+    SparePartType.FLIP_COVER
+)
+
 @Immutable
 private enum class DisplayComboTab {
     SEARCH,
@@ -169,19 +174,25 @@ private enum class DisplayComboTab {
 }
 
 @Immutable
-private enum class HistoryPartFilter(val id: String, val label: String) {
-    ALL("ALL", "All"),
-    DISPLAY("DISPLAY", "Display"),
-    TOUCH_FOLDER("TOUCH_GLASS", "Touch / Folder"),
-    BATTERY("BATTERY", "Battery"),
-    CC_BOARD("CC_BOARD", "CC Board"),
-    MIDDLE_FRAME("MIDDLE_FRAME", "Middle Frame"),
-    SIM_TRAY("SIM_TRAY", "SIM Tray"),
-    RINGER("RINGER", "Ringer"),
-    SPEAKER("SPEAKER", "Speaker"),
-    BACK_PANEL("BACK_PANEL", "Back Panel"),
-    CAMERA_GLASS("CAMERA_GLASS", "Cam Glass"),
-    POWER_FLEX("POWER_FLEX", "Flex");
+private enum class HistoryPartFilter(
+    val id: String,
+    val label: String,
+    val group: PartGroup? = null
+) {
+    ALL("ALL", "All", null),
+    DISPLAY("DISPLAY", "Display", PartGroup.SPARE_PART),
+    TOUCH_FOLDER("TOUCH_GLASS", "Touch / Folder", PartGroup.SPARE_PART),
+    BATTERY("BATTERY", "Battery", PartGroup.SPARE_PART),
+    CC_BOARD("CC_BOARD", "CC Board", PartGroup.SPARE_PART),
+    MIDDLE_FRAME("MIDDLE_FRAME", "Middle Frame", PartGroup.SPARE_PART),
+    SIM_TRAY("SIM_TRAY", "SIM Tray", PartGroup.SPARE_PART),
+    RINGER("RINGER", "Ringer", PartGroup.SPARE_PART),
+    SPEAKER("SPEAKER", "Speaker", PartGroup.SPARE_PART),
+    BACK_PANEL("BACK_PANEL", "Back Panel", PartGroup.SPARE_PART),
+    CAMERA_GLASS("CAMERA_GLASS", "Cam Glass", PartGroup.SPARE_PART),
+    POWER_FLEX("POWER_FLEX", "Flex", PartGroup.SPARE_PART),
+    BACK_COVER("BACK_COVER", "Back Cover", PartGroup.COVER),
+    FLIP_COVER("FLIP_COVER", "Flip Cover", PartGroup.COVER);
 
     fun matches(entity: DisplayComboEntity): Boolean {
         val raw = entity.partType.trim().uppercase(Locale.US)
@@ -193,6 +204,11 @@ private enum class HistoryPartFilter(val id: String, val label: String) {
             else -> raw == id
         }
     }
+
+    companion object {
+        fun filtersForGroup(partGroup: PartGroup): List<HistoryPartFilter> =
+            entries.filter { it.group == null || it.group == partGroup }
+    }
 }
 
 @Immutable
@@ -201,9 +217,79 @@ private enum class CompatibleModelFilter(val label: String) {
     DIRECT("Direct"),
     UNIVERSAL("Universal"),
     VERIFY_IC("Verify IC"),
+    VERIFY_CUTOUT("Verify Cutout"),
     MATCHING_SPECS("Matching Specs"),
+    EXACT_BODY("Exact Body"),
     INDIA("India"),
     GLOBAL("Global")
+}
+
+@Immutable
+internal data class BodyDimensionsMm(
+    val heightMm: Double,
+    val widthMm: Double,
+    val thicknessMm: Double? = null
+) {
+    fun formatShort(): String = if (thicknessMm != null && thicknessMm > 0.0) {
+        String.format(Locale.US, "%.1f×%.1f×%.1f mm", heightMm, widthMm, thicknessMm)
+    } else {
+        String.format(Locale.US, "%.1f×%.1f mm", heightMm, widthMm)
+    }
+
+    fun formatCompactNoUnit(): String = if (thicknessMm != null && thicknessMm > 0.0) {
+        String.format(Locale.US, "%.1f×%.1f×%.1f", heightMm, widthMm, thicknessMm)
+    } else {
+        String.format(Locale.US, "%.1f×%.1f", heightMm, widthMm)
+    }
+}
+
+private val DIMENSIONS_3D_REGEX = Regex("""(\d{2,3}(?:\.\d+)?)\s*[x×]\s*(\d{2,3}(?:\.\d+)?)\s*[x×]\s*(\d{1,2}(?:\.\d+)?)""")
+private val DIMENSIONS_2D_REGEX = Regex("""(\d{2,3}(?:\.\d+)?)\s*[x×]\s*(\d{2,3}(?:\.\d+)?)""")
+
+internal fun parseDimensionsMm(raw: String?): BodyDimensionsMm? {
+    val clean = raw?.trim().orEmpty()
+    if (clean.isEmpty()) return null
+    DIMENSIONS_3D_REGEX.find(clean)?.let { m ->
+        val h = m.groupValues[1].toDoubleOrNull() ?: return@let
+        val w = m.groupValues[2].toDoubleOrNull() ?: return@let
+        val t = m.groupValues[3].toDoubleOrNull()
+        if (h in 100.0..360.0 && w in 45.0..260.0) {
+            return BodyDimensionsMm(h, w, t?.takeIf { it in 4.0..20.0 })
+        }
+    }
+    DIMENSIONS_2D_REGEX.find(clean)?.let { m ->
+        val h = m.groupValues[1].toDoubleOrNull() ?: return@let
+        val w = m.groupValues[2].toDoubleOrNull() ?: return@let
+        if (h in 100.0..360.0 && w in 45.0..260.0) {
+            return BodyDimensionsMm(h, w, null)
+        }
+    }
+    return null
+}
+
+private fun DeviceSpecEntity.extractBodyDimensionsMm(): BodyDimensionsMm? {
+    val h = verifiedHeightMm?.toDouble() ?: heightMm
+    val w = verifiedWidthMm?.toDouble() ?: widthMm
+    if (h !in 100.0..360.0 || w !in 45.0..260.0) return null
+    return BodyDimensionsMm(heightMm = h, widthMm = w, thicknessMm = null)
+}
+
+internal fun hasCoverDimensionMismatch(
+    part: SparePartType,
+    master: BodyDimensionsMm?,
+    candidate: BodyDimensionsMm?
+): Boolean {
+    if (!part.isCover || master == null || candidate == null) return false
+    val hDiff = kotlin.math.abs(candidate.heightMm - master.heightMm)
+    val wDiff = kotlin.math.abs(candidate.widthMm - master.widthMm)
+    val tDiff = if (master.thicknessMm != null && candidate.thicknessMm != null) {
+        kotlin.math.abs(candidate.thicknessMm - master.thicknessMm)
+    } else 0.0
+    return if (part == SparePartType.FLIP_COVER) {
+        hDiff >= 1.2 || wDiff >= 1.0 || tDiff >= 1.2
+    } else {
+        hDiff >= 0.8 || wDiff >= 0.6 || tDiff >= 0.7
+    }
 }
 
 private fun normalizeDisplayTech(panel: String?): String? {
@@ -288,8 +374,11 @@ fun DisplayComboScreen(
     embeddedInShell: Boolean = false,
     initialQuery: String? = null,
     initialPart: SparePartType = SparePartType.DISPLAY,
-    initialLookupNonce: Int = 0
+    initialLookupNonce: Int = 0,
+    partGroup: PartGroup = PartGroup.SPARE_PART
 ) {
+    val isCoverMode = partGroup == PartGroup.COVER
+    val ownerTag = partGroup.name
     val context = LocalContext.current
     val colors = NeoTheme.colors
     val haptic = LocalHapticFeedback.current
@@ -299,28 +388,48 @@ fun DisplayComboScreen(
     val scope = rememberCoroutineScope()
 
     val comboVm: DisplayComboViewModel = viewModel()
-    val savedSession = remember { comboVm.sessionState.value }
+    val savedSession = remember(partGroup) {
+        if (isCoverMode) comboVm.coversSessionState.value else comboVm.sessionState.value
+    }
 
     val repository = remember {
         DisplayComboRepository(AppDatabase.getDatabase(context).displayComboDao())
     }
     val gsmRepo = remember { GsmArenaRepository.getInstance(context) }
-    val savedHistoryEntities by repository.observeRecent(500).collectAsStateWithLifecycle(initialValue = emptyList())
+    val allHistoryEntities by repository.observeRecent(500).collectAsStateWithLifecycle(initialValue = emptyList())
+    val savedHistoryEntities = remember(allHistoryEntities, partGroup) {
+        allHistoryEntities.filter { entity ->
+            val sp = SparePartType.fromStoredKey(entity.partType)
+            sp.group == partGroup
+        }
+    }
 
-    var activeTab by remember { mutableStateOf(DisplayComboTab.SEARCH) }
-    var queryText by remember { mutableStateOf(savedSession.queryText) }
-    var isInputFocused by remember { mutableStateOf(false) }
-    var selectedPart by remember { mutableStateOf(savedSession.selectedPart) }
-    var showMoreParts by remember { mutableStateOf(selectedPart in EXTRA_SPARE_PARTS) }
-    var activeResult by remember { mutableStateOf(savedSession.activeResult) }
-    var activeSources by remember { mutableStateOf(savedSession.activeSources) }
-    var activeLookupUrl by remember { mutableStateOf(savedSession.activeLookupUrl) }
-    var activeLookupModel by remember { mutableStateOf(savedSession.activeLookupModel) }
-    var activeLookupPart by remember { mutableStateOf(savedSession.activeLookupPart) }
+    var activeTab by remember(partGroup) { mutableStateOf(DisplayComboTab.SEARCH) }
+    var queryText by remember(partGroup) { mutableStateOf(savedSession.queryText) }
+    var isInputFocused by remember(partGroup) { mutableStateOf(false) }
+    var selectedPart by remember(partGroup) {
+        mutableStateOf(
+            if (savedSession.selectedPart.group == partGroup) savedSession.selectedPart
+            else if (isCoverMode) SparePartType.BACK_COVER else SparePartType.DISPLAY
+        )
+    }
+    var showMoreParts by remember(partGroup) { mutableStateOf(!isCoverMode && selectedPart in EXTRA_SPARE_PARTS) }
+    var activeResult by remember(partGroup) { mutableStateOf(savedSession.activeResult) }
+    var activeSources by remember(partGroup) { mutableStateOf(savedSession.activeSources) }
+    var activeLookupUrl by remember(partGroup) { mutableStateOf(savedSession.activeLookupUrl) }
+    var activeLookupModel by remember(partGroup) { mutableStateOf(savedSession.activeLookupModel) }
+    var activeLookupPart by remember(partGroup) {
+        mutableStateOf(
+            if (savedSession.activeLookupPart.group == partGroup) savedSession.activeLookupPart
+            else if (isCoverMode) SparePartType.BACK_COVER else SparePartType.DISPLAY
+        )
+    }
 
-    // Keep ViewModel session synced for instant tab switches
-    LaunchedEffect(queryText, selectedPart, activeResult, activeSources, activeLookupUrl, activeLookupModel, activeLookupPart) {
-        comboVm.updateSession {
+    // Keep ViewModel session synced for instant tab switches (isolated per Spare Parts vs Covers)
+    LaunchedEffect(partGroup, queryText, selectedPart, activeResult, activeSources, activeLookupUrl, activeLookupModel, activeLookupPart) {
+        val updateFn: ((DisplayComboSessionSnapshot) -> DisplayComboSessionSnapshot) -> Unit =
+            if (isCoverMode) comboVm::updateCoversSession else comboVm::updateSession
+        updateFn {
             it.copy(
                 queryText = queryText,
                 selectedPart = selectedPart,
@@ -417,7 +526,10 @@ fun DisplayComboScreen(
             appContext.unregisterComponentCallbacks(trimCallback)
             sweepJob?.cancel()
             sweepJob = null
-            AiModeWebViewPool.stopAll()
+            if (AiModeWebViewPool.isOwnedBy(ownerTag)) {
+                AiModeWebViewPool.releaseSweep(ownerTag)
+                AiModeWebViewPool.stopAll()
+            }
             AiModeWebViewPool.detachFromParent(AiModeWebViewPool.getLane(0))
             AiModeWebViewPool.detachFromParent(AiModeWebViewPool.getLane(1))
         }
@@ -502,7 +614,10 @@ fun DisplayComboScreen(
         sweepStatuses = emptyList()
         sweepCompletedRounds = 0
         sweepPausedAtIndex = -1
-        AiModeWebViewPool.stopAll()
+        if (AiModeWebViewPool.isOwnedBy(ownerTag)) {
+            AiModeWebViewPool.releaseSweep(ownerTag)
+            AiModeWebViewPool.stopAll()
+        }
         if (message != null) showSnackbar(message)
     }
 
@@ -620,6 +735,7 @@ fun DisplayComboScreen(
         sweepGeneration++
         sweepJob?.cancel()
         sweepJob = null
+        AiModeWebViewPool.releaseSweep(ownerTag)
         AiModeWebViewPool.stopAll()
         isSearching = false
         isSweepPaused = false
@@ -895,6 +1011,17 @@ fun DisplayComboScreen(
         val myGen = sweepGeneration
         sweepJob?.cancel()
         sweepJob = null
+        AiModeWebViewPool.claimSweep(ownerTag) {
+            sweepGeneration++
+            sweepJob?.cancel()
+            sweepJob = null
+            isSearching = false
+            isSweepPaused = false
+            needsUserAction = false
+            userActionBanner = ""
+            lane0Progress = 0
+            lane1Progress = 0
+        }
         AiModeWebViewPool.resetConcurrency()
 
         val nowMs = System.currentTimeMillis()
@@ -1023,12 +1150,14 @@ fun DisplayComboScreen(
         }
     }
 
-    var lastHandledDeepLinkNonce by remember { mutableIntStateOf(savedSession.lastHandledDeepLinkNonce) }
-    LaunchedEffect(initialLookupNonce, initialQuery, initialPart) {
+    var lastHandledDeepLinkNonce by remember(partGroup) { mutableIntStateOf(savedSession.lastHandledDeepLinkNonce) }
+    LaunchedEffect(initialLookupNonce, initialQuery, initialPart, partGroup) {
         val target = initialQuery?.trim().orEmpty()
         if (initialLookupNonce > 0 && initialLookupNonce != lastHandledDeepLinkNonce && target.length >= 2) {
             lastHandledDeepLinkNonce = initialLookupNonce
-            comboVm.updateSession { it.copy(lastHandledDeepLinkNonce = initialLookupNonce) }
+            val updateFn: ((DisplayComboSessionSnapshot) -> DisplayComboSessionSnapshot) -> Unit =
+                if (isCoverMode) comboVm::updateCoversSession else comboVm::updateSession
+            updateFn { it.copy(lastHandledDeepLinkNonce = initialLookupNonce) }
             submitSearch(target, partOverride = initialPart, forceLive = false)
         }
     }
@@ -1122,7 +1251,7 @@ fun DisplayComboScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "SPARE PARTS",
+                        text = if (isCoverMode) "BACK & FLIP COVER" else "SPARE PARTS",
                         style = partsTextStyle(10f, FontWeight.SemiBold, colors.accent, letterSpacingSp = 0.8f),
                         maxLines = 1
                     )
@@ -1382,7 +1511,7 @@ fun DisplayComboScreen(
                                             verticalArrangement = Arrangement.spacedBy(14.dp)
                                         ) {
                                             Text(
-                                                text = "SEARCH SPARE PART",
+                                                text = if (isCoverMode) "SEARCH COVER" else "SEARCH SPARE PART",
                                                 style = partsTextStyle(
                                                     sizeSp = 11f,
                                                     weight = FontWeight.SemiBold,
@@ -1476,114 +1605,150 @@ fun DisplayComboScreen(
                                                     .testTag("display_combo_input")
                                             )
 
-                                            // 3×2 Primary Visual Spare-Part Tile Grid
-                                            Column(
-                                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .alpha(if (isSearching) 0.58f else 1f)
-                                                    .testTag("spare_part_category_grid")
-                                            ) {
-                                                PRIMARY_SPARE_PARTS.chunked(3).forEach { rowParts ->
-                                                    Row(
-                                                        modifier = Modifier.fillMaxWidth(),
-                                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                                    ) {
-                                                        rowParts.forEach { part ->
-                                                            SparePartGridTile(
-                                                                part = part,
-                                                                selected = part == selectedPart,
-                                                                enabled = !isSearching,
-                                                                inactiveBg = inactiveTileBg,
-                                                                inactiveBorder = cardBorderColor,
-                                                                onClick = {
-                                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                                    selectedPart = part
-                                                                    if (activeResult != null && activeResult?.sparePart != part) {
-                                                                        activeResult = null
-                                                                        activeSources = emptyList()
-                                                                        errorBanner = null
-                                                                        if (normalizedInput.length >= 2) {
-                                                                            submitSearch(normalizedInput, partOverride = part, forceLive = false)
-                                                                        }
+                                            if (isCoverMode) {
+                                                // 2-Column Equal-Width Visual Cover Selector (Back Cover | Flip Cover)
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .alpha(if (isSearching) 0.58f else 1f)
+                                                        .testTag("cover_category_grid"),
+                                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                                ) {
+                                                    COVER_PARTS.forEach { part ->
+                                                        SparePartGridTile(
+                                                            part = part,
+                                                            selected = part == selectedPart,
+                                                            enabled = !isSearching,
+                                                            inactiveBg = inactiveTileBg,
+                                                            inactiveBorder = cardBorderColor,
+                                                            tileHeight = 92.dp,
+                                                            artworkSize = 44.dp,
+                                                            onClick = {
+                                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                selectedPart = part
+                                                                if (activeResult != null && activeResult?.sparePart != part) {
+                                                                    activeResult = null
+                                                                    activeSources = emptyList()
+                                                                    errorBanner = null
+                                                                    if (normalizedInput.length >= 2) {
+                                                                        submitSearch(normalizedInput, partOverride = part, forceLive = false)
                                                                     }
-                                                                },
-                                                                modifier = Modifier.weight(1f)
-                                                            )
-                                                        }
+                                                                }
+                                                            },
+                                                            modifier = Modifier.weight(1f)
+                                                        )
                                                     }
                                                 }
-
-                                                // Subtle collapsed "More parts" 1-line pill toggle
-                                                Box(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    contentAlignment = Alignment.Center
+                                            } else {
+                                                // 3×2 Primary Visual Spare-Part Tile Grid
+                                                Column(
+                                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .alpha(if (isSearching) 0.58f else 1f)
+                                                        .testTag("spare_part_category_grid")
                                                 ) {
-                                                    Surface(
-                                                        onClick = {
-                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                            showMoreParts = !showMoreParts
-                                                        },
-                                                        shape = CircleShape,
-                                                        color = inactiveTileBg,
-                                                        border = BorderStroke(1.dp, cardBorderColor),
-                                                        modifier = Modifier
-                                                            .minimumInteractiveComponentSize()
-                                                            .testTag("spare_part_more_toggle")
+                                                    PRIMARY_SPARE_PARTS.chunked(3).forEach { rowParts ->
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                        ) {
+                                                            rowParts.forEach { part ->
+                                                                SparePartGridTile(
+                                                                    part = part,
+                                                                    selected = part == selectedPart,
+                                                                    enabled = !isSearching,
+                                                                    inactiveBg = inactiveTileBg,
+                                                                    inactiveBorder = cardBorderColor,
+                                                                    onClick = {
+                                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                        selectedPart = part
+                                                                        if (activeResult != null && activeResult?.sparePart != part) {
+                                                                            activeResult = null
+                                                                            activeSources = emptyList()
+                                                                            errorBanner = null
+                                                                            if (normalizedInput.length >= 2) {
+                                                                                submitSearch(normalizedInput, partOverride = part, forceLive = false)
+                                                                            }
+                                                                        }
+                                                                    },
+                                                                    modifier = Modifier.weight(1f)
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+
+                                                    // Subtle collapsed "More parts" 1-line pill toggle
+                                                    Box(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Surface(
+                                                            onClick = {
+                                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                showMoreParts = !showMoreParts
+                                                            },
+                                                            shape = CircleShape,
+                                                            color = inactiveTileBg,
+                                                            border = BorderStroke(1.dp, cardBorderColor),
+                                                            modifier = Modifier
+                                                                .minimumInteractiveComponentSize()
+                                                                .testTag("spare_part_more_toggle")
+                                                        ) {
+                                                            Row(
+                                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                            ) {
+                                                                Text(
+                                                                    text = if (showMoreParts) "Fewer parts" else "More parts",
+                                                                    style = partsTextStyle(11.5f, FontWeight.SemiBold, colors.textSecondary)
+                                                                )
+                                                                Icon(
+                                                                    imageVector = if (showMoreParts) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                                                    contentDescription = null,
+                                                                    tint = colors.textSecondary,
+                                                                    modifier = Modifier.size(16.dp)
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+
+                                                    // Expandable extra parts row (Speaker | Back Panel | Cam Glass | Flex)
+                                                    AnimatedVisibility(
+                                                        visible = showMoreParts,
+                                                        enter = fadeIn(tween(180)) + expandVertically(tween(200)),
+                                                        exit = fadeOut(tween(140)) + shrinkVertically(tween(180))
                                                     ) {
                                                         Row(
-                                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .padding(top = 2.dp),
+                                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                                                         ) {
-                                                            Text(
-                                                                text = if (showMoreParts) "Fewer parts" else "More parts",
-                                                                style = partsTextStyle(11.5f, FontWeight.SemiBold, colors.textSecondary)
-                                                            )
-                                                            Icon(
-                                                                imageVector = if (showMoreParts) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                                                contentDescription = null,
-                                                                tint = colors.textSecondary,
-                                                                modifier = Modifier.size(16.dp)
-                                                            )
-                                                        }
-                                                    }
-                                                }
-
-                                                // Expandable extra parts row (Speaker | Back Panel | Cam Glass | Flex)
-                                                AnimatedVisibility(
-                                                    visible = showMoreParts,
-                                                    enter = fadeIn(tween(180)) + expandVertically(tween(200)),
-                                                    exit = fadeOut(tween(140)) + shrinkVertically(tween(180))
-                                                ) {
-                                                    Row(
-                                                        modifier = Modifier
-                                                            .fillMaxWidth()
-                                                            .padding(top = 2.dp),
-                                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                                    ) {
-                                                        EXTRA_SPARE_PARTS.forEach { part ->
-                                                            SparePartGridTile(
-                                                                part = part,
-                                                                selected = part == selectedPart,
-                                                                enabled = !isSearching,
-                                                                inactiveBg = inactiveTileBg,
-                                                                inactiveBorder = cardBorderColor,
-                                                                compact = true,
-                                                                onClick = {
-                                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                                    selectedPart = part
-                                                                    if (activeResult != null && activeResult?.sparePart != part) {
-                                                                        activeResult = null
-                                                                        activeSources = emptyList()
-                                                                        errorBanner = null
-                                                                        if (normalizedInput.length >= 2) {
-                                                                            submitSearch(normalizedInput, partOverride = part, forceLive = false)
+                                                            EXTRA_SPARE_PARTS.forEach { part ->
+                                                                SparePartGridTile(
+                                                                    part = part,
+                                                                    selected = part == selectedPart,
+                                                                    enabled = !isSearching,
+                                                                    inactiveBg = inactiveTileBg,
+                                                                    inactiveBorder = cardBorderColor,
+                                                                    compact = true,
+                                                                    onClick = {
+                                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                        selectedPart = part
+                                                                        if (activeResult != null && activeResult?.sparePart != part) {
+                                                                            activeResult = null
+                                                                            activeSources = emptyList()
+                                                                            errorBanner = null
+                                                                            if (normalizedInput.length >= 2) {
+                                                                                submitSearch(normalizedInput, partOverride = part, forceLive = false)
+                                                                            }
                                                                         }
-                                                                    }
-                                                                },
-                                                                modifier = Modifier.weight(1f)
-                                                            )
+                                                                    },
+                                                                    modifier = Modifier.weight(1f)
+                                                                )
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -1819,11 +1984,15 @@ fun DisplayComboScreen(
                                                 }
                                                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                     Text(
-                                                        text = "Before fitting",
+                                                        text = if (isCoverMode) "Before ordering" else "Before fitting",
                                                         style = partsTextStyle(13f, FontWeight.SemiBold, Color(0xFFFBBF24))
                                                     )
                                                     Text(
-                                                        text = "Verify flex connector, IC revision and screw mounts.",
+                                                        text = if (isCoverMode) {
+                                                            "Verify camera island cutout, button placement & body size."
+                                                        } else {
+                                                            "Verify flex connector, IC revision and screw mounts."
+                                                        },
                                                         style = partsTextStyle(
                                                             12f,
                                                             color = if (colors.isDark) Color(0xFFCBD5E1) else colors.textSecondary
@@ -1926,6 +2095,7 @@ fun DisplayComboScreen(
                         DisplayComboTab.HISTORY -> {
                             DisplayComboHistoryTab(
                                 entities = savedHistoryEntities,
+                                filterOptions = remember(partGroup) { HistoryPartFilter.filtersForGroup(partGroup) },
                                 filterQuery = historyQuery,
                                 onFilterQueryChange = { historyQuery = it },
                                 activeFilter = historyFilter,
@@ -1935,7 +2105,7 @@ fun DisplayComboScreen(
                                     stopActiveLookup()
                                     queryText = parsed.displayModel
                                     selectedPart = parsed.sparePart
-                                    if (parsed.sparePart in EXTRA_SPARE_PARTS) showMoreParts = true
+                                    if (!isCoverMode && parsed.sparePart in EXTRA_SPARE_PARTS) showMoreParts = true
                                     activeResult = parsed
                                     activeSources = emptyList()
                                     activeLookupUrl = parsed.sourceUrl.ifBlank {
@@ -1975,7 +2145,7 @@ fun DisplayComboScreen(
             },
             text = {
                 Text(
-                    text = "Remove all ${savedHistoryEntities.size} saved spare-part lookups from offline history.",
+                    text = "Remove all ${savedHistoryEntities.size} saved ${if (isCoverMode) "cover" else "spare-part"} lookups from offline history.",
                     style = partsTextStyle(13.5f, color = colors.textSecondary, tabular = true)
                 )
             },
@@ -1983,9 +2153,10 @@ fun DisplayComboScreen(
                 TextButton(
                     onClick = {
                         showClearAllDialog = false
+                        val targets = savedHistoryEntities.map { it.cacheKey }
                         scope.launch {
-                            repository.clearAll()
-                            showSnackbar("Cleared saved history")
+                            targets.forEach { repository.deleteByCacheKey(it) }
+                            showSnackbar("Cleared saved ${if (isCoverMode) "cover" else "spare-part"} history")
                         }
                     },
                     modifier = Modifier.testTag("history_clear_confirm")
@@ -2010,6 +2181,8 @@ private fun SparePartGridTile(
     inactiveBg: Color,
     inactiveBorder: Color,
     compact: Boolean = false,
+    tileHeight: Dp = if (compact) 70.dp else 76.dp,
+    artworkSize: Dp = if (compact) 30.dp else 34.dp,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -2037,7 +2210,7 @@ private fun SparePartGridTile(
         color = bg,
         border = BorderStroke(if (selected) 1.5.dp else 1.dp, border),
         modifier = modifier
-            .height(if (compact) 70.dp else 76.dp)
+            .height(tileHeight)
             .testTag("spare_part_card_${part.name}")
     ) {
         Column(
@@ -2049,9 +2222,9 @@ private fun SparePartGridTile(
         ) {
             SparePartArtwork(
                 partType = part,
-                size = if (compact) 30.dp else 34.dp,
+                size = artworkSize,
                 backingColor = if (colors.isDark) Color(0xFFF1F5F9) else Color(0xFFF4F6FB),
-                cornerRadius = 10.dp
+                cornerRadius = if (artworkSize >= 42.dp) 12.dp else 10.dp
             )
             Text(
                 text = part.label,
@@ -2181,6 +2354,7 @@ private fun SegmentedTabPill(
 @Composable
 private fun DisplayComboHistoryTab(
     entities: List<DisplayComboEntity>,
+    filterOptions: List<HistoryPartFilter>,
     filterQuery: String,
     onFilterQueryChange: (String) -> Unit,
     activeFilter: HistoryPartFilter,
@@ -2277,7 +2451,7 @@ private fun DisplayComboHistoryTab(
                     )
 
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(HistoryPartFilter.entries, key = { it.id }, contentType = { "history_filter_chip" }) { filter ->
+                        items(filterOptions, key = { it.id }, contentType = { "history_filter_chip" }) { filter ->
                             val selected = filter == activeFilter
                             Surface(
                                 onClick = { onSelectFilter(filter) },
@@ -2465,11 +2639,18 @@ private fun MasterCompatibilityCard(
     val realSpecLine = remember(masterSpec, result.sparePart, result.panelSummary) {
         val parts = buildList {
             if (masterSpec != null) {
+                if (result.sparePart.isCover) {
+                    masterSpec.extractBodyDimensionsMm()?.let { dims ->
+                        add(dims.formatShort())
+                    }
+                }
                 if (masterSpec.displayInches > 0.0) {
                     add(String.format(Locale.US, "%.2f\"", masterSpec.displayInches))
                 }
-                val panel = masterSpec.displayPanel?.trim().orEmpty()
-                if (panel.isNotBlank()) add(panel.take(24))
+                if (!result.sparePart.isCover) {
+                    val panel = masterSpec.displayPanel?.trim().orEmpty()
+                    if (panel.isNotBlank()) add(panel.take(24))
+                }
                 if (result.sparePart == SparePartType.BATTERY) {
                     val bat = masterSpec.batteryCharging?.trim().orEmpty()
                     if (bat.isNotBlank()) add(bat.take(28))
@@ -2592,13 +2773,14 @@ private fun MasterCompatibilityCard(
             }
 
             if (result.compatibleModels.isNotEmpty()) {
+                val masterDims = remember(masterSpec) { masterSpec?.extractBodyDimensionsMm() }
                 val masterInches = masterSpec?.displayInches ?: 0.0
                 val masterTech = remember(masterSpec?.displayPanel) {
                     normalizeDisplayTech(masterSpec?.displayPanel)
                 }
                 val amberWarningColor = Color(0xFFF59E0B)
 
-                val filterCounts by remember(result.compatibleModels, result.sparePart, deviceSpecs, masterTech, masterInches) {
+                val filterCounts by remember(result.compatibleModels, result.sparePart, deviceSpecs, masterTech, masterInches, masterDims) {
                     derivedStateOf {
                         val matchingSpecsCount = if (result.sparePart == SparePartType.DISPLAY) {
                             result.compatibleModels.count { item ->
@@ -2610,19 +2792,34 @@ private fun MasterCompatibilityCard(
                         } else {
                             result.compatibleModels.size
                         }
+                        val exactBodyCount = if (result.sparePart.isCover) {
+                            result.compatibleModels.count { item ->
+                                val spec = deviceSpecs[DisplayComboEngine.normalizeModelKey(item.name)]
+                                !hasCoverDimensionMismatch(result.sparePart, masterDims, spec?.extractBodyDimensionsMm())
+                            }
+                        } else {
+                            result.compatibleModels.size
+                        }
+                        val bodyMismatchCount = result.compatibleModels.size - exactBodyCount
                         val mismatchCount = result.compatibleModels.size - matchingSpecsCount
                         val directCount = result.compatibleModels.count { it.tierTag.equals("Direct", ignoreCase = true) }
                         val universalCount = result.compatibleModels.count { it.tierTag.equals("Universal", ignoreCase = true) }
                         val verifyIcCount = result.compatibleModels.count { it.tierTag.equals("Verify IC", ignoreCase = true) }
+                        val verifyCutoutCount = result.compatibleModels.count { it.tierTag.equals("Verify Cutout", ignoreCase = true) }
                         val india = result.compatibleModels.count { it.marketTag.equals("India", ignoreCase = true) }
                         val global = result.compatibleModels.count { it.marketTag.equals("Global", ignoreCase = true) }
                         buildList {
                             add(Triple(CompatibleModelFilter.ALL, "All (${result.compatibleModels.size})", true))
                             if (directCount > 0) add(Triple(CompatibleModelFilter.DIRECT, "Direct ($directCount)", true))
                             if (universalCount > 0) add(Triple(CompatibleModelFilter.UNIVERSAL, "Universal ($universalCount)", true))
-                            if (verifyIcCount > 0) add(Triple(CompatibleModelFilter.VERIFY_IC, "Verify IC ($verifyIcCount)", true))
-                            if (result.sparePart == SparePartType.DISPLAY && mismatchCount > 0) {
-                                add(Triple(CompatibleModelFilter.MATCHING_SPECS, "Matching Specs ($matchingSpecsCount)", true))
+                            if (result.sparePart.isCover) {
+                                if (verifyCutoutCount > 0) add(Triple(CompatibleModelFilter.VERIFY_CUTOUT, "Verify Cutout ($verifyCutoutCount)", true))
+                                if (bodyMismatchCount > 0) add(Triple(CompatibleModelFilter.EXACT_BODY, "Exact Body ($exactBodyCount)", true))
+                            } else {
+                                if (verifyIcCount > 0) add(Triple(CompatibleModelFilter.VERIFY_IC, "Verify IC ($verifyIcCount)", true))
+                                if (result.sparePart == SparePartType.DISPLAY && mismatchCount > 0) {
+                                    add(Triple(CompatibleModelFilter.MATCHING_SPECS, "Matching Specs ($matchingSpecsCount)", true))
+                                }
                             }
                             if (india > 0) add(Triple(CompatibleModelFilter.INDIA, "India ($india)", true))
                             if (global > 0) add(Triple(CompatibleModelFilter.GLOBAL, "Global ($global)", true))
@@ -2635,18 +2832,23 @@ private fun MasterCompatibilityCard(
                 }
                 var activeVariantNoteItem by remember { mutableStateOf<CompatibleComboModel?>(null) }
 
-                val filteredModels by remember(result.compatibleModels, activeFilter, result.sparePart, deviceSpecs, masterTech, masterInches) {
+                val filteredModels by remember(result.compatibleModels, activeFilter, result.sparePart, deviceSpecs, masterTech, masterInches, masterDims) {
                     derivedStateOf {
                         when (activeFilter) {
                             CompatibleModelFilter.ALL -> result.compatibleModels
                             CompatibleModelFilter.DIRECT -> result.compatibleModels.filter { it.tierTag.equals("Direct", ignoreCase = true) }
                             CompatibleModelFilter.UNIVERSAL -> result.compatibleModels.filter { it.tierTag.equals("Universal", ignoreCase = true) }
                             CompatibleModelFilter.VERIFY_IC -> result.compatibleModels.filter { it.tierTag.equals("Verify IC", ignoreCase = true) }
+                            CompatibleModelFilter.VERIFY_CUTOUT -> result.compatibleModels.filter { it.tierTag.equals("Verify Cutout", ignoreCase = true) }
                             CompatibleModelFilter.MATCHING_SPECS -> result.compatibleModels.filter { item ->
                                 val spec = deviceSpecs[DisplayComboEngine.normalizeModelKey(item.name)]
                                 val itemTech = normalizeDisplayTech(spec?.displayPanel)
                                 val itemInches = spec?.displayInches ?: 0.0
                                 !hasDisplaySpecMismatch(result.sparePart, masterTech, masterInches, itemTech, itemInches)
+                            }
+                            CompatibleModelFilter.EXACT_BODY -> result.compatibleModels.filter { item ->
+                                val spec = deviceSpecs[DisplayComboEngine.normalizeModelKey(item.name)]
+                                !hasCoverDimensionMismatch(result.sparePart, masterDims, spec?.extractBodyDimensionsMm())
                             }
                             CompatibleModelFilter.INDIA -> result.compatibleModels.filter { it.marketTag.equals("India", ignoreCase = true) }
                             CompatibleModelFilter.GLOBAL -> result.compatibleModels.filter { it.marketTag.equals("Global", ignoreCase = true) }
@@ -2716,21 +2918,28 @@ private fun MasterCompatibilityCard(
                                 val isConfirmedSameCode = item.confidence == ComboConfidence.SAME_CODE
                                 val itemInches = spec?.displayInches ?: 0.0
                                 val itemTech = normalizeDisplayTech(spec?.displayPanel)
+                                val itemDims = spec?.extractBodyDimensionsMm()
+                                val hasCoverDimMismatch = hasCoverDimensionMismatch(result.sparePart, masterDims, itemDims)
                                 val hasDisplayPanelMismatch = result.sparePart == SparePartType.DISPLAY &&
                                     masterTech != null && itemTech != null && masterTech != itemTech
                                 val hasDisplaySizeMismatch = result.sparePart == SparePartType.DISPLAY &&
                                     masterInches > 0.0 && itemInches > 0.0 &&
                                     kotlin.math.abs(itemInches - masterInches) >= 0.08
-                                val hasAnySpecMismatch = hasDisplayPanelMismatch || hasDisplaySizeMismatch
+                                val hasAnySpecMismatch = hasDisplayPanelMismatch || hasDisplaySizeMismatch || hasCoverDimMismatch
                                 val panelMismatchLabel = if (hasDisplayPanelMismatch) "$itemTech ≠ $masterTech" else null
-                                val sizeLabel = remember(spec, hasDisplaySizeMismatch, masterInches) {
-                                    if (itemInches > 0.0) {
+                                val dimMismatchLabel = if (hasCoverDimMismatch && itemDims != null && masterDims != null) {
+                                    "${itemDims.formatCompactNoUnit()} ≠ ${masterDims.formatCompactNoUnit()} mm"
+                                } else null
+                                val sizeLabel = remember(spec, hasDisplaySizeMismatch, masterInches, result.sparePart, itemDims, hasCoverDimMismatch) {
+                                    if (result.sparePart.isCover && itemDims != null && !hasCoverDimMismatch) {
+                                        itemDims.formatShort()
+                                    } else if (itemInches > 0.0 && !result.sparePart.isCover) {
                                         if (hasDisplaySizeMismatch) String.format(Locale.US, "%.2f\" ≠ %.2f\"", itemInches, masterInches)
                                         else String.format(Locale.US, "%.2f\"", itemInches)
                                     } else null
                                 }
                                 val borderColor = when {
-                                    hasAnySpecMismatch -> amberWarningColor.copy(alpha = 0.60f)
+                                    hasAnySpecMismatch -> amberWarningColor.copy(alpha = 0.65f)
                                     isConfirmedSameCode -> Color(0xFF22C55E).copy(alpha = 0.45f)
                                     else -> colors.border
                                 }
@@ -2764,6 +2973,21 @@ private fun MasterCompatibilityCard(
                                             overflow = TextOverflow.Ellipsis,
                                             textAlign = TextAlign.Center
                                         )
+                                        if (dimMismatchLabel != null) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = amberWarningColor.copy(alpha = 0.16f),
+                                                modifier = Modifier.testTag("dim_mismatch_badge_${DisplayComboEngine.normalizeModelKey(item.name)}")
+                                            ) {
+                                                Text(
+                                                    text = dimMismatchLabel,
+                                                    style = partsTextStyle(8.5f, FontWeight.Bold, amberWarningColor, tabular = true),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
                                         if (panelMismatchLabel != null) {
                                             Surface(
                                                 shape = CircleShape,
@@ -2782,7 +3006,7 @@ private fun MasterCompatibilityCard(
                                             Text(
                                                 text = sizeLabel,
                                                 style = partsTextStyle(
-                                                    if (hasDisplaySizeMismatch) 9.5f else 10f,
+                                                    if (hasDisplaySizeMismatch) 9.5f else 9.5f,
                                                     if (hasDisplaySizeMismatch) FontWeight.Bold else FontWeight.Medium,
                                                     if (hasDisplaySizeMismatch) amberWarningColor else colors.textSecondary,
                                                     tabular = true
@@ -2803,11 +3027,11 @@ private fun MasterCompatibilityCard(
                                             }
                                         }
                                         val tierLabel = item.tierTag?.trim()?.takeIf { it.isNotEmpty() }
-                                        val badgeLabel = tierLabel ?: if (isConfirmedSameCode) "Same Code" else "Verify Flex"
+                                        val badgeLabel = tierLabel ?: if (isConfirmedSameCode) "Same Code" else if (result.sparePart.isCover) "Verify Cutout" else "Verify Flex"
                                         val badgeColor = when (tierLabel?.lowercase(Locale.US)) {
                                             "direct" -> Color(0xFF22C55E)
                                             "universal" -> Color(0xFF3B82F6)
-                                            "verify ic" -> Color(0xFFF59E0B)
+                                            "verify ic", "verify cutout" -> Color(0xFFF59E0B)
                                             else -> if (isConfirmedSameCode) Color(0xFF22C55E) else colors.textSecondary
                                         }
                                         val showConsensus = item.hitCount >= 2 && result.promptsCompleted >= 2

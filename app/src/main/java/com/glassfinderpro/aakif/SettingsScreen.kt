@@ -19,6 +19,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -55,6 +56,7 @@ fun SettingsScreen(
     initialPage: SettingsPage = SettingsPage.HOME,
     lastSearchedModel: String = "",
     onUpdateFound: ((AppReleaseInfo) -> Unit)? = null,
+    onOpenPhotoTools: (() -> Unit)? = null,
     onBackClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -140,6 +142,12 @@ fun SettingsScreen(
                         storageDisplaySize = storageDisplaySize,
                         appLockEnabled = appLockEnabled,
                         onBackClick = onBackClick,
+                        onOpenPhotoTools = onOpenPhotoTools?.let { callback ->
+                            {
+                                performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                callback()
+                            }
+                        },
                         onOpenPage = { target ->
                             performConfiguredHaptic(view, uiConfig.hapticStrength)
                             currentPage = target
@@ -232,6 +240,7 @@ private fun SettingsHomePage(
     storageDisplaySize: String,
     appLockEnabled: Boolean,
     onBackClick: (() -> Unit)?,
+    onOpenPhotoTools: (() -> Unit)?,
     onOpenPage: (SettingsPage) -> Unit
 ) {
     val colors = NeoTheme.colors
@@ -246,6 +255,34 @@ private fun SettingsHomePage(
         onBackClick = onBackClick,
         backButtonTestTag = "settings_back_button"
     ) {
+        if (onOpenPhotoTools != null) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "TOOLS",
+                    style = androidx.compose.ui.text.TextStyle(
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.SansSerif,
+                        fontSize = androidx.compose.ui.unit.TextUnit(11f, androidx.compose.ui.unit.TextUnitType.Sp),
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                        letterSpacing = androidx.compose.ui.unit.TextUnit(0.8f, androidx.compose.ui.unit.TextUnitType.Sp),
+                        color = colors.textSecondary
+                    ),
+                    modifier = Modifier.padding(start = 4.dp)
+                )
+                SettingsHomeCard(
+                    title = "AI Photo Shop Tools",
+                    subtitle = "Passport, AI Extend, Eraser & A4 Print in one editor",
+                    icon = Icons.Rounded.AutoFixHigh,
+                    iconBgColor = colors.accent,
+                    iconTintColor = colors.onAccent,
+                    testTag = "settings_card_photo_tools",
+                    onClick = onOpenPhotoTools
+                )
+            }
+        }
+
         SettingsHomeCard(
             title = "Appearance",
             subtitle = "$themeLabel · $accentLabel · surface & layout",

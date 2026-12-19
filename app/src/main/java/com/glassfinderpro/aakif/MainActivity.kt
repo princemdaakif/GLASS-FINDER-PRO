@@ -276,9 +276,7 @@ class MainActivity : ComponentActivity() {
                 var activeFeedViewAll by remember { mutableStateOf<HomeFeedViewAll?>(null) }
                 var activeSection by remember { mutableStateOf(AppSection.GLASS_FINDER) }
                 var visitedSections by remember { mutableStateOf(setOf(AppSection.GLASS_FINDER)) }
-                var isPhotoEditorActive by remember { mutableStateOf(false) }
-                var photoReadyModelCount by remember { mutableIntStateOf(0) }
-                var openModelsFolderNonce by remember { mutableIntStateOf(0) }
+                var showPhotoTools by remember { mutableStateOf(false) }
                 var sparePartsInitialQuery by remember { mutableStateOf<String?>(null) }
                 var sparePartsInitialPart by remember { mutableStateOf(SparePartType.DISPLAY) }
                 var sparePartsLookupNonce by remember { mutableIntStateOf(0) }
@@ -290,11 +288,14 @@ class MainActivity : ComponentActivity() {
                 val selectSection: (AppSection) -> Unit = { section ->
                     activeSection = section
                     visitedSections = visitedSections + section
-                    if (section == AppSection.PHOTO_TOOLS) {
-                        photoToolsVisited = true
-                    } else {
-                        isPhotoEditorActive = false
-                    }
+                }
+
+                val openPhotoToolsOverlay: () -> Unit = {
+                    photoToolsVisited = true
+                    showSettings = false
+                    settingsInitialPage = SettingsPage.HOME
+                    activeFeedViewAll = null
+                    showPhotoTools = true
                 }
 
                 val openSparePart: (String, SparePartType) -> Unit = { modelName, part ->
@@ -786,18 +787,18 @@ class MainActivity : ComponentActivity() {
                             containerColor = Color.Transparent,
                             topBar = {
                                 val isOverlayOpen = showSettings ||
+                                    showPhotoTools ||
                                     activeTool != null ||
                                     activeFeedViewAll != null ||
                                     selectedDealForDetails != null
                                 val showOfflineBanner = showOfflineIndicator &&
                                     activeTool == null &&
-                                    activeSection != AppSection.PHOTO_TOOLS &&
+                                    !showPhotoTools &&
                                     !isOnline
-                                val showAppModeHeader = !isOverlayOpen &&
-                                    !(activeSection == AppSection.PHOTO_TOOLS && isPhotoEditorActive)
+                                val showAppModeHeader = !isOverlayOpen
 
                                 Column {
-                                    if (showOfflineIndicator && activeTool == null && activeSection != AppSection.PHOTO_TOOLS) {
+                                    if (showOfflineIndicator && activeTool == null && !showPhotoTools) {
                                         OfflineBanner(visible = !isOnline)
                                     }
 
@@ -805,7 +806,6 @@ class MainActivity : ComponentActivity() {
                                         activeSection = activeSection,
                                         visible = showAppModeHeader,
                                         applyStatusBarPadding = !showOfflineBanner,
-                                        photoReadyModelCount = photoReadyModelCount,
                                         onSelectSection = selectSection,
                                         onTitleClick = {
                                             selectedDealForDetails = null
@@ -821,18 +821,11 @@ class MainActivity : ComponentActivity() {
                                                 }
                                             }
                                         },
-                                        onScanClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            smartScannerInitialMode = SmartScannerMode.AUTO
-                                            showSmartScanner = true
-                                        },
-                                        onOpenModelsFolder = {
-                                            openModelsFolderNonce++
-                                        },
                                         onOpenSettings = {
                                             settingsInitialPage = SettingsPage.HOME
                                             showSettings = true
-                                        }
+                                        },
+                                        onOpenPhotoTools = openPhotoToolsOverlay
                                     )
 
                                     val showBgUpdateBanner = pendingUpdateRelease == null &&
@@ -874,9 +867,8 @@ class MainActivity : ComponentActivity() {
                         ) { innerPadding ->
                             val bannerConsumesStatusBar = showOfflineIndicator &&
                                 activeTool == null &&
-                                activeSection != AppSection.PHOTO_TOOLS &&
+                                !showPhotoTools &&
                                 !isOnline
-                            val hideHeaderForActivePhoto = activeSection == AppSection.PHOTO_TOOLS && isPhotoEditorActive
                             CompositionLocalProvider(
                                 LocalStatusBarConsumedByBanner provides bannerConsumesStatusBar
                             ) {
@@ -884,19 +876,17 @@ class MainActivity : ComponentActivity() {
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .then(
-                                            if (activeTool == null && !showSettings && activeFeedViewAll == null && selectedDealForDetails == null) {
-                                                if (hideHeaderForActivePhoto) {
-                                                    Modifier
-                                                } else if (activeSection == AppSection.GLASS_FINDER) {
+                                            if (activeTool == null && !showSettings && !showPhotoTools && activeFeedViewAll == null && selectedDealForDetails == null) {
+                                                if (activeSection == AppSection.GLASS_FINDER) {
                                                     Modifier
                                                         .padding(top = innerPadding.calculateTopPadding())
                                                         .imePadding()
                                                 } else {
                                                     Modifier.padding(top = innerPadding.calculateTopPadding())
                                                 }
-                                            } else if (activeTool == null && !showSettings && selectedDealForDetails != null) {
+                                            } else if (activeTool == null && !showSettings && !showPhotoTools && selectedDealForDetails != null) {
                                                 Modifier.padding(top = innerPadding.calculateTopPadding())
-                                            } else if (activeTool == null) {
+                                            } else if (activeTool == null && !showPhotoTools) {
                                                 Modifier.padding(innerPadding)
                                             } else {
                                                 Modifier
@@ -910,7 +900,7 @@ class MainActivity : ComponentActivity() {
                                             activeTool = null
                                             activeToolArg = null
                                             openedToolFromHub = false
-                                            selectSection(AppSection.PHOTO_TOOLS)
+                                            openPhotoToolsOverlay()
                                         } else {
                                             activeTool = null
                                             activeToolArg = null
@@ -1030,6 +1020,46 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }
                                     }
+                                } else if (showPhotoTools) {
+                                    androidx.activity.compose.BackHandler {
+                                        showPhotoTools = false
+                                    }
+                                    UnifiedPhotoEditorScreen(
+                                        onBack = { showPhotoTools = false },
+                                        onOpenPassportStudio = { modeArg ->
+                                            openedToolFromHub = true
+                                            activeToolArg = modeArg
+                                            activeTool = AppToolId.PASSPORT_PHOTO_STUDIO
+                                        },
+                                        onOpenLegacyPhotoTool = { toolKey ->
+                                            openedToolFromHub = true
+                                            when (toolKey) {
+                                                "eraser" -> {
+                                                    activeToolArg = null
+                                                    activeTool = AppToolId.MAGIC_ERASER
+                                                }
+                                                "blur" -> {
+                                                    activeToolArg = null
+                                                    activeTool = AppToolId.BLUR_BACKGROUND
+                                                }
+                                                "upscale" -> {
+                                                    activeToolArg = null
+                                                    activeTool = AppToolId.IMAGE_UPSCALER
+                                                }
+                                                "extender" -> {
+                                                    activeToolArg = null
+                                                    activeTool = AppToolId.AI_PHOTO_EXTENDER
+                                                }
+                                                else -> {
+                                                    activeToolArg = PassportStudioLaunchMode.PASSPORT.id
+                                                    activeTool = AppToolId.PASSPORT_PHOTO_STUDIO
+                                                }
+                                            }
+                                        },
+                                        showSnackbar = { msg ->
+                                            scope.launch { snackbarHostState.showSnackbar(msg) }
+                                        }
+                                    )
                                 } else if (showSettings) {
                                     androidx.activity.compose.BackHandler {
                                         showSettings = false
@@ -1046,6 +1076,7 @@ class MainActivity : ComponentActivity() {
                                         onUpdateFound = { release ->
                                             pendingUpdateRelease = release
                                         },
+                                        onOpenPhotoTools = openPhotoToolsOverlay,
                                         onBackClick = {
                                             showSettings = false
                                             settingsInitialPage = SettingsPage.HOME
@@ -1146,51 +1177,14 @@ class MainActivity : ComponentActivity() {
                                                     )
                                                 }
                                             }
-                                            AppSection.PHOTO_TOOLS -> {
-                                                if (AppSection.PHOTO_TOOLS in visitedSections) {
-                                                    UnifiedPhotoEditorScreen(
-                                                        onBack = { selectSection(AppSection.GLASS_FINDER) },
-                                                        onOpenPassportStudio = { modeArg ->
-                                                            openedToolFromHub = true
-                                                            activeToolArg = modeArg
-                                                            activeTool = AppToolId.PASSPORT_PHOTO_STUDIO
-                                                        },
-                                                        onOpenLegacyPhotoTool = { toolKey ->
-                                                            openedToolFromHub = true
-                                                            when (toolKey) {
-                                                                "eraser" -> {
-                                                                    activeToolArg = null
-                                                                    activeTool = AppToolId.MAGIC_ERASER
-                                                                }
-                                                                "blur" -> {
-                                                                    activeToolArg = null
-                                                                    activeTool = AppToolId.BLUR_BACKGROUND
-                                                                }
-                                                                "upscale" -> {
-                                                                    activeToolArg = null
-                                                                    activeTool = AppToolId.IMAGE_UPSCALER
-                                                                }
-                                                                "extender" -> {
-                                                                    activeToolArg = null
-                                                                    activeTool = AppToolId.AI_PHOTO_EXTENDER
-                                                                }
-                                                                else -> {
-                                                                    activeToolArg = PassportStudioLaunchMode.PASSPORT.id
-                                                                    activeTool = AppToolId.PASSPORT_PHOTO_STUDIO
-                                                                }
-                                                            }
-                                                        },
+                                            AppSection.COVERS -> {
+                                                if (AppSection.COVERS in visitedSections) {
+                                                    CoversScreen(
                                                         showSnackbar = { msg ->
                                                             scope.launch { snackbarHostState.showSnackbar(msg) }
                                                         },
-                                                        embeddedInShell = true,
-                                                        openModelsFolderNonce = openModelsFolderNonce,
-                                                        onActivePhotoStateChanged = { active ->
-                                                            isPhotoEditorActive = active
-                                                        },
-                                                        onReadyModelCountChanged = { count ->
-                                                            photoReadyModelCount = count
-                                                        }
+                                                        onBackClick = { selectSection(AppSection.GLASS_FINDER) },
+                                                        embeddedInShell = true
                                                     )
                                                 }
                                             }
