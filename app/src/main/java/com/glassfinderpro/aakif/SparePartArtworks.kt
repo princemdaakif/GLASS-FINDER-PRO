@@ -33,14 +33,16 @@ fun SparePartArtwork(
     partType: SparePartType,
     size: Dp = 44.dp,
     backingColor: Color = Color(0xFFF3F5FA),
+    cornerRadius: Dp = size * 0.29f,
+    innerPaddingFraction: Float = 0.11f,
     modifier: Modifier = Modifier
 ) {
     Box(
         modifier = modifier
             .size(size)
-            .clip(RoundedCornerShape(size * 0.24f))
+            .clip(RoundedCornerShape(cornerRadius))
             .background(backingColor)
-            .padding(size * 0.1f),
+            .padding(size * innerPaddingFraction),
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {

@@ -1,9 +1,21 @@
 package com.glassfinderpro.aakif
 
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Bitmap
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.runtime.Immutable
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
+import java.io.ByteArrayInputStream
 import java.net.URLEncoder
 import java.util.Calendar
 import java.util.Locale
@@ -157,22 +169,132 @@ data class AiModeExtractionPayload(
     val bulletItems: List<ExtractedBulletItem> = emptyList()
 )
 
+@Immutable
+data class AiModeProbePayload(
+    val len: Int = 0,
+    val hasBar: Boolean = false,
+    val blocked: Boolean = false,
+    val blockReason: String = "",
+    val noData: Boolean = false
+)
+
 /**
- * Builds high-recall Google Search AI Mode (`udm=50`) URLs (including 2-step OEM/aftermarket part
- * code lookups), runs a read-only DOM extractor that preserves dotted-underline entity nodes across
- * ALL conversation turns while tracking section headings (`India`, `Global`, `Aftermarket`, `OEM`),
- * and handles Room JSON serialization (including `marketTag`, `fitTag`, and `partCodes`).
+ * Builds concise, high-recall Google Search AI Mode (`udm=50`) URLs (including 2-step OEM part
+ * code lookups), runs a fast two-phase DOM probe + extractor that preserves dotted-underline
+ * entity nodes across ALL conversation turns, tracks section headings, and handles Room JSON
+ * serialization (including `tierTag`, `hitCount`, `marketTag`, `fitTag`, and `partCodes`).
  */
 object DisplayComboEngine {
 
     private val MULTI_SPACE = Regex("\\s+")
+    private val BLOCKED_ASSET_EXT_REGEX = Regex(
+        """\.(?:png|jpe?g|webp|gif|svg|woff2?|ttf|otf|mp4|webm|mp3|m4a|ogg|avif|ico)(?:\?|#|$)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val BLOCKED_TRACKER_TOKENS = listOf(
+        "play.google.com/log",
+        "/log?",
+        "gen_204",
+        "doubleclick",
+        "googletagmanager",
+        "google-analytics",
+        "pagead"
+    )
 
-    const val POLL_INTERVAL_MS = 600L
-    const val HARD_TIMEOUT_MS = 18_000L
-    const val SWEEP_PACING_DELAY_MS = 1_200L
-    const val PER_PROMPT_TIMEOUT_MS = 14_000L
+    const val PROBE_INTERVAL_MS = 350L
+    const val POLL_INTERVAL_MS = 350L
+    const val HARD_TIMEOUT_MS = 11_000L
+    const val PER_PROMPT_TIMEOUT_MS = 11_000L
+    const val LANE_STAGGER_DELAY_MS = 350L
+    const val SAME_LANE_HANDOFF_DELAY_MS = 250L
+    const val SWEEP_PACING_DELAY_MS = 250L
 
     fun normalizeModelKey(raw: String): String = DisplayComboParser.normalizeModelKey(raw)
+
+    /**
+     * Blocks heavy image, font, audio/video, and analytics requests while the WebView is hidden.
+     * Deliberately keeps CSS intact so `getComputedStyle` carousel checks remain accurate.
+     */
+    fun isBlockedAssetUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val lower = url.trim().lowercase(Locale.US)
+        if (BLOCKED_TRACKER_TOKENS.any { lower.contains(it) }) return true
+        return BLOCKED_ASSET_EXT_REGEX.containsMatchIn(lower)
+    }
+
+    /**
+     * Always-on 5-prompt deep sweep plan (or 1 focused code-lookup round if the input is an OEM code).
+     */
+    fun buildAlwaysOnSweepPlan(
+        model: String,
+        partType: SparePartType
+    ): List<SweepRoundSpec> = buildSweepPlan(model, partType, SweepMode.DEEP)
+
+    /**
+     * Phase A ultra-light O(1) DOM probe run every `350ms` with ZERO `cloneNode` allocation.
+     */
+    fun buildLightProbeJs(): String = """
+        (function() {
+            try {
+                var href = (window.location.href || '').toLowerCase();
+                var body = document.body;
+                if (!body) return JSON.stringify({len:0,hasBar:false,blocked:false,blockReason:'',noData:false});
+                var raw = body.innerText || '';
+                var len = raw.length;
+                var lower = raw.toLowerCase();
+                var blocked = false;
+                var blockReason = '';
+                if (href.indexOf('/sorry/') !== -1 ||
+                    lower.indexOf('unusual traffic') !== -1 ||
+                    lower.indexOf("i'm not a robot") !== -1 ||
+                    lower.indexOf("verify you're human") !== -1 ||
+                    !!document.querySelector('form#captcha-form, iframe[src*="recaptcha"]')) {
+                    blocked = true;
+                    blockReason = 'captcha';
+                } else if (lower.indexOf('before you continue to google') !== -1) {
+                    blocked = true;
+                    blockReason = 'consent';
+                }
+                if (blocked) return JSON.stringify({len:len,hasBar:false,blocked:true,blockReason:blockReason,noData:false});
+                var hasBar = !!document.querySelector(
+                    'button[aria-label*="Good response" i], button[aria-label*="Bad response" i], ' +
+                    'button[aria-label*="Thumbs up" i], button[aria-label*="Thumbs down" i], ' +
+                    '[role="button"][aria-label*="Good response" i], [role="button"][aria-label*="Thumbs up" i]'
+                );
+                var noData = lower.indexOf('no verified cross-matching') !== -1 ||
+                    lower.indexOf('no compatible models found') !== -1 ||
+                    lower.indexOf("couldn't find compatible") !== -1 ||
+                    lower.indexOf('no verified compatible') !== -1;
+                return JSON.stringify({len:len,hasBar:hasBar,blocked:false,blockReason:'',noData:noData});
+            } catch (e) {
+                return JSON.stringify({len:0,hasBar:false,blocked:false,blockReason:'',noData:false});
+            }
+        })();
+    """.trimIndent()
+
+    fun parseProbePayload(evalResult: String?): AiModeProbePayload {
+        if (evalResult.isNullOrBlank() || evalResult == "null" || evalResult == "undefined") {
+            return AiModeProbePayload()
+        }
+        return try {
+            val decoded = JSONTokener(evalResult.trim()).nextValue()
+            val jsonString = when (decoded) {
+                is String -> decoded
+                is JSONObject -> decoded.toString()
+                else -> return AiModeProbePayload()
+            }
+            val obj = JSONObject(jsonString)
+            AiModeProbePayload(
+                len = obj.optInt("len", 0),
+                hasBar = obj.optBoolean("hasBar", false),
+                blocked = obj.optBoolean("blocked", false),
+                blockReason = obj.optString("blockReason", ""),
+                noData = obj.optBoolean("noData", false)
+            )
+        } catch (_: Exception) {
+            AiModeProbePayload()
+        }
+    }
 
     fun buildCacheKey(modelKey: String, partType: ComboPartType): String {
         return "${normalizeModelKey(modelKey)}::${partType.id}"
@@ -511,6 +633,13 @@ object DisplayComboEngine {
                     'complete master list of all remaining',
                     'not to miss — include every sub-variant',
                     'grouped as 1. direct drop-in',
+                    'grouped as 1. direct 2. universal',
+                    'direct oem service-pack compatible',
+                    'universal aftermarket loose',
+                    'shared cross-brand',
+                    'all remaining',
+                    'sub-variants (s/e/t/i/a/g/c/x/pro/plus/4g/5g)',
+                    'china/global rebrands and release-year variants',
                     'ai mode reply for',
                     'ask anything',
                     'all mode'
@@ -1294,3 +1423,211 @@ object DisplayComboEngine {
         )
     }
 }
+
+/**
+ * Reusable 2-`WebView` staggered parallel pool for **Glass Finder • Spare Parts**.
+ *
+ * - Shares one `CookieManager` session across both lanes.
+ * - Pre-warmed lazily on the first idle frame inside `DisplayComboScreen` (never on cold app start).
+ * - Blocks heavy images, fonts, media, and analytics requests via `shouldInterceptRequest`
+ *   whenever a lane is hidden (keeping CSS intact for `getComputedStyle` layout checks).
+ * - Drops cleanly to 1 lane on any CAPTCHA/consent challenge while preserving extracted results.
+ * - Releases idle lanes on memory trim and stops loading immediately on cancel/leave.
+ */
+object AiModeWebViewPool {
+
+    private const val SHARED_MOBILE_CHROME_UA =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
+    private val lanes = arrayOfNulls<WebView>(2)
+    private val interactiveFlags = booleanArrayOf(false, false)
+    private val progressCallbacks = arrayOf<(Int) -> Unit>({}, {})
+    private val pageStartedCallbacks = arrayOf<(String) -> Unit>({}, {})
+    private val pageFinishedCallbacks = arrayOf<(String) -> Unit>({}, {})
+
+    @Volatile
+    private var maxActiveLanes: Int = 2
+
+    fun currentMaxLanes(): Int = maxActiveLanes
+
+    fun resetConcurrency() {
+        maxActiveLanes = 2
+    }
+
+    fun dropToSingleLane() {
+        maxActiveLanes = 1
+    }
+
+    fun isLaneInteractive(laneIndex: Int): Boolean =
+        laneIndex in interactiveFlags.indices && interactiveFlags[laneIndex]
+
+    fun updateLaneCallbacks(
+        laneIndex: Int,
+        onProgressChanged: (Int) -> Unit = {},
+        onPageStarted: (String) -> Unit = {},
+        onPageFinished: (String) -> Unit = {}
+    ) {
+        if (laneIndex !in 0..1) return
+        progressCallbacks[laneIndex] = onProgressChanged
+        pageStartedCallbacks[laneIndex] = onPageStarted
+        pageFinishedCallbacks[laneIndex] = onPageFinished
+    }
+
+    fun setLaneInteractive(laneIndex: Int, interactive: Boolean) {
+        if (laneIndex !in 0..1) return
+        interactiveFlags[laneIndex] = interactive
+        val wv = lanes[laneIndex] ?: return
+        try {
+            wv.settings.loadsImagesAutomatically = interactive
+            wv.settings.blockNetworkImage = !interactive
+        } catch (_: Exception) {
+        }
+    }
+
+    fun getLane(laneIndex: Int): WebView? = lanes.getOrNull(laneIndex)
+
+    /**
+     * Silently pre-warms both pooled `WebView` instances + `CookieManager` (`about:blank`)
+     * on the first idle frame inside Spare Parts so search skips cold Chromium init (~400–800ms).
+     */
+    fun preWarm(context: Context) {
+        val appCtx = context.applicationContext
+        try {
+            CookieManager.getInstance().setAcceptCookie(true)
+        } catch (_: Exception) {
+        }
+        for (i in 0..1) {
+            acquireOrCreate(appCtx, i)
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    fun acquireOrCreate(context: Context, laneIndex: Int): WebView {
+        val idx = laneIndex.coerceIn(0, 1)
+        lanes[idx]?.let { return it }
+
+        val created = TouchGatedAiModeWebView(context.applicationContext) {
+            isLaneInteractive(idx)
+        }.apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            try {
+                CookieManager.getInstance().setAcceptCookie(true)
+            } catch (_: Exception) {
+            }
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                userAgentString = SHARED_MOBILE_CHROME_UA
+                allowFileAccess = false
+                allowContentAccess = false
+                javaScriptCanOpenWindowsAutomatically = false
+                setSupportMultipleWindows(false)
+                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                loadsImagesAutomatically = false
+                blockNetworkImage = true
+                mediaPlaybackRequiresUserGesture = true
+                cacheMode = WebSettings.LOAD_DEFAULT
+            }
+            webChromeClient = object : WebChromeClient() {
+                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                    progressCallbacks[idx](newProgress)
+                }
+            }
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): Boolean {
+                    return !DisplayComboEngine.isAllowedAutoNavigationUrl(request?.url?.toString())
+                }
+
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): WebResourceResponse? {
+                    if (!isLaneInteractive(idx) && DisplayComboEngine.isBlockedAssetUrl(request?.url?.toString())) {
+                        return WebResourceResponse(
+                            "text/plain",
+                            "utf-8",
+                            ByteArrayInputStream(ByteArray(0))
+                        )
+                    }
+                    return super.shouldInterceptRequest(view, request)
+                }
+
+                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                    if (url != null) pageStartedCallbacks[idx](url)
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    if (url != null) pageFinishedCallbacks[idx](url)
+                }
+            }
+        }
+        lanes[idx] = created
+        return created
+    }
+
+    fun detachFromParent(view: WebView?) {
+        try {
+            (view?.parent as? ViewGroup)?.removeView(view)
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Immediately halts both lanes and clears active DOM content on Cancel or leaving Spare Parts.
+     */
+    fun stopAll() {
+        for (i in 0..1) {
+            interactiveFlags[i] = false
+            try {
+                lanes[i]?.apply {
+                    stopLoading()
+                    settings.loadsImagesAutomatically = false
+                    settings.blockNetworkImage = true
+                    loadUrl("about:blank")
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /**
+     * Releases pooled WebView memory when the app enters background under memory pressure.
+     */
+    fun releaseOnTrimMemory(aggressive: Boolean = false) {
+        val startIdx = if (aggressive) 0 else 1
+        for (i in startIdx..1) {
+            if (interactiveFlags[i]) continue
+            destroyLane(i)
+        }
+    }
+
+    fun destroyAll() {
+        for (i in 0..1) {
+            destroyLane(i)
+        }
+    }
+
+    private fun destroyLane(index: Int) {
+        val wv = lanes[index] ?: return
+        lanes[index] = null
+        interactiveFlags[index] = false
+        try {
+            wv.apply {
+                stopLoading()
+                (parent as? ViewGroup)?.removeView(this)
+                loadUrl("about:blank")
+                clearHistory()
+                removeAllViews()
+                destroy()
+            }
+        } catch (_: Exception) {
+        }
+    }
+}
+

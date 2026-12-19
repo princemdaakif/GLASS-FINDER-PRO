@@ -99,13 +99,15 @@ enum class SparePartType(
 
     fun placeholderText(): String = "Search $label for $exampleHint"
 
+    fun actionButtonText(): String = "Find Compatible $label"
+
     fun buildQueryPrompt(model: String): String = "\"$model\" $promptPhrase"
 
     fun buildCodeLookupPrompt(code: String): String =
         "\"$code\" $label compatible OEM and aftermarket phone models list India and global"
 
     fun buildCodePivotPrompt(code: String): String =
-        "\"$code\" $shortLabel compatible OEM and aftermarket phone models complete list India and global"
+        "\"$code\" $shortLabel compatible OEM and aftermarket phone models list India and global"
 
     fun buildSearchPrompts(model: String): List<String> = buildSearchPrompts(model, this)
 
@@ -113,11 +115,11 @@ enum class SparePartType(
         fun buildSearchPrompts(model: String, part: SparePartType): List<String> {
             val clean = model.trim()
             return listOf(
-                "\"$clean\" exact OEM and service-pack compatible ${part.partTerms} models list India and global — group by Direct Drop-In Matches as Brand Series: Model1, Model2",
-                "\"$clean\" universal aftermarket loose ${part.partTerms} compatibility chart models list used in India wholesale (Universal Display, ComboDekho, aftermarket catalogs) — list ALL matching models",
-                "\"$clean\" shared cross-brand compatible ${part.partTerms} phone models across Vivo, iQOO, OPPO, Realme, OnePlus, Redmi, POCO, Xiaomi, Samsung, Motorola, Infinix, Tecno, itel",
-                "\"$clean\" ${part.partTerms} OEM part code, chassis code, China/global rebrand names, and release-year variants sharing the exact same ${part.shortLabel}",
-                "\"$clean\" complete master list of ALL remaining ${part.partTerms} compatible models not to miss — include every sub-variant (s, e, t, i, a, g, c, x, Pro, Plus, 4G, 5G) grouped as 1. Direct Drop-In 2. Universal Aftermarket 3. Extended Verify IC"
+                "\"$clean\" direct OEM service-pack compatible ${part.partTerms} models India and global as Brand Series: Model1, Model2",
+                "\"$clean\" universal aftermarket loose ${part.partTerms} compatibility chart models India wholesale",
+                "\"$clean\" shared cross-brand ${part.partTerms} twin models across Vivo/iQOO, OPPO/Realme/OnePlus, Redmi/POCO/Xiaomi, Samsung, Infinix/Tecno/itel, Motorola",
+                "\"$clean\" ${part.partTerms} OEM part code, chassis code, China/global rebrands and release-year variants",
+                "\"$clean\" all remaining ${part.partTerms} sub-variants (s/e/t/i/a/g/c/x/Pro/Plus/4G/5G) grouped as 1. Direct 2. Universal 3. Verify IC"
             )
         }
 
