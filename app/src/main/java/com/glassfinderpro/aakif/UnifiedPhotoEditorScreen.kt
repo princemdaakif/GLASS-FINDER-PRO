@@ -57,16 +57,24 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Compare
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.CropSquare
+import androidx.compose.material.icons.filled.Draw
+import androidx.compose.material.icons.filled.FaceRetouchingNatural
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Hd
+import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -145,13 +153,31 @@ private const val MAX_FULL_RES_SIDE = 2400
  *   contextual slide-up tray, and persistent `64.dp` 10-category icon rail (`AI`, `ID`, `Crop`,
  *   `Adjust`, `Filters`, `Retouch`, `BG`, `Text`, `Draw`, `Frames`).
  */
+private enum class PhotoQuickTool(
+    val label: String,
+    val icon: ImageVector
+) {
+    PASSPORT("Passport", Icons.Default.Badge),
+    A4_PRINT("A4 Print", Icons.Default.Print),
+    AI_EXTEND("AI Extend", Icons.Default.OpenInFull),
+    ERASER("Eraser", Icons.Default.CleaningServices),
+    CUTOUT("Cutout", Icons.Default.ContentCut),
+    UPSCALE("Upscale", Icons.Default.Hd),
+    RETOUCH("Retouch", Icons.Default.FaceRetouchingNatural),
+    SIGNATURE("Signature", Icons.Default.Draw)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun UnifiedPhotoEditorScreen(
     onBack: () -> Unit,
     onOpenPassportStudio: (mode: String) -> Unit,
     onOpenLegacyPhotoTool: (toolKey: String) -> Unit,
-    showSnackbar: (String) -> Unit
+    showSnackbar: (String) -> Unit,
+    embeddedInShell: Boolean = false,
+    openModelsFolderNonce: Int = 0,
+    onActivePhotoStateChanged: (Boolean) -> Unit = {},
+    onReadyModelCountChanged: (Int) -> Unit = {}
 ) {
     val context = LocalContext.current
     val palette = rememberStudioPalette()
@@ -160,6 +186,9 @@ fun UnifiedPhotoEditorScreen(
     val registryState by OfflineModelManager.registryState.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) {
         OfflineModelManager.refreshAsync(context)
+    }
+    LaunchedEffect(registryState.readyCount) {
+        onReadyModelCountChanged(registryState.readyCount)
     }
 
     // Core image buffers: original (for Compare), working full-res, fast <= 800px preview
@@ -182,6 +211,14 @@ fun UnifiedPhotoEditorScreen(
     var isProcessing by remember { mutableStateOf(false) }
     var processingLabel by remember { mutableStateOf("") }
     var showModelsSheet by remember { mutableStateOf(false) }
+    var lastHandledModelsNonce by remember { mutableIntStateOf(0) }
+    LaunchedEffect(openModelsFolderNonce) {
+        if (openModelsFolderNonce > 0 && openModelsFolderNonce != lastHandledModelsNonce) {
+            lastHandledModelsNonce = openModelsFolderNonce
+            showModelsSheet = true
+        }
+    }
+    var pendingQuickTool by remember { mutableStateOf<PhotoQuickTool?>(null) }
     var showExportSheet by remember { mutableStateOf(false) }
     var showExitConfirm by remember { mutableStateOf(false) }
     var showBlankCanvasDialog by remember { mutableStateOf(false) }
@@ -258,6 +295,11 @@ fun UnifiedPhotoEditorScreen(
     var canvasScale by remember { mutableFloatStateOf(1f) }
     var canvasOffsetX by remember { mutableFloatStateOf(0f) }
     var canvasOffsetY by remember { mutableFloatStateOf(0f) }
+
+    // Notify shell header to auto-hide while a photo is actively loaded
+    LaunchedEffect(workingBitmap != null) {
+        onActivePhotoStateChanged(workingBitmap != null)
+    }
 
     // Recent edits (loaded off main thread)
     var recentEdits by remember { mutableStateOf<List<RecentEditItem>>(emptyList()) }
@@ -436,14 +478,51 @@ fun UnifiedPhotoEditorScreen(
     val galleryPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
+        val targetTool = pendingQuickTool
+        pendingQuickTool = null
         if (uri != null) {
             scope.launch {
                 isProcessing = true
                 processingLabel = "Decoding photo..."
                 val decoded = PhotoExtenderStorageHelper.decodeBitmapFromUri(context, uri, MAX_FULL_RES_SIDE)
                 isProcessing = false
-                if (decoded != null) loadNewWorkspaceBitmap(decoded, true, "Gallery")
-                else showSnackbar("Unable to open image.")
+                if (decoded != null) {
+                    loadNewWorkspaceBitmap(decoded, true, targetTool?.label ?: "Gallery")
+                    when (targetTool) {
+                        PhotoQuickTool.PASSPORT -> {
+                            selectedCategory = EditorCategory.ID
+                            showOvalGuide = true
+                            signatureScanMode = false
+                        }
+                        PhotoQuickTool.AI_EXTEND -> {
+                            selectedCategory = EditorCategory.AI
+                            aiSubMode = AiSubMode.EXTEND
+                        }
+                        PhotoQuickTool.ERASER -> {
+                            selectedCategory = EditorCategory.AI
+                            aiSubMode = AiSubMode.ERASER
+                        }
+                        PhotoQuickTool.CUTOUT -> {
+                            selectedCategory = EditorCategory.AI
+                            aiSubMode = AiSubMode.REMOVE_BG
+                        }
+                        PhotoQuickTool.UPSCALE -> {
+                            selectedCategory = EditorCategory.AI
+                            aiSubMode = AiSubMode.UPSCALE
+                        }
+                        PhotoQuickTool.RETOUCH -> {
+                            selectedCategory = EditorCategory.RETOUCH
+                        }
+                        PhotoQuickTool.SIGNATURE -> {
+                            selectedCategory = EditorCategory.ID
+                            signatureScanMode = true
+                            showOvalGuide = false
+                        }
+                        PhotoQuickTool.A4_PRINT, null -> Unit
+                    }
+                } else {
+                    showSnackbar("Unable to open image.")
+                }
             }
         }
     }
@@ -561,7 +640,7 @@ fun UnifiedPhotoEditorScreen(
         }
     }
 
-    BackHandler(enabled = true) { requestClose() }
+    BackHandler(enabled = !embeddedInShell || workingBitmap != null) { requestClose() }
 
     val extendReadyToApply = selectedCategory == EditorCategory.AI &&
         aiSubMode == AiSubMode.EXTEND &&
@@ -858,7 +937,7 @@ fun UnifiedPhotoEditorScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.canvasBg)
-            .statusBarsPadding()
+            .then(if (embeddedInShell && workingBitmap == null) Modifier else Modifier.statusBarsPadding())
             .navigationBarsPadding()
     ) { hasPhoto ->
         if (!hasPhoto) {
@@ -870,57 +949,59 @@ fun UnifiedPhotoEditorScreen(
                     .fillMaxSize()
                     .background(palette.canvasBg)
             ) {
-                // Clean 56.dp Top Bar
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(56.dp)
-                        .padding(horizontal = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier.testTag("editor_home_back")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            tint = palette.textPrimary
-                        )
-                    }
-                    Text(
-                        text = "Photo Studio",
-                        style = studioText(17f, FontWeight.SemiBold, palette.textPrimary),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Surface(
-                        onClick = { showModelsSheet = true },
-                        shape = CircleShape,
-                        color = palette.pillBg,
-                        border = BorderStroke(0.5.dp, palette.hairline),
+                if (!embeddedInShell) {
+                    // Standalone 56.dp Top Bar
+                    Row(
                         modifier = Modifier
-                            .padding(end = 6.dp)
-                            .defaultMinSize(minHeight = 36.dp)
-                            .testTag("editor_home_models_folder")
+                            .fillMaxWidth()
+                            .height(56.dp)
+                            .padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.testTag("editor_home_back")
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(if (registryState.readyCount > 0) palette.statusGreen else palette.textSecondary)
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back",
+                                tint = palette.textPrimary
                             )
-                            Text(
-                                text = "AI • ${registryState.readyCount}",
-                                style = studioText(12f, FontWeight.SemiBold, palette.textPrimary, tabular = true)
-                            )
+                        }
+                        Text(
+                            text = "Photo Studio",
+                            style = studioText(17f, FontWeight.SemiBold, palette.textPrimary),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Surface(
+                            onClick = { showModelsSheet = true },
+                            shape = CircleShape,
+                            color = palette.pillBg,
+                            border = BorderStroke(0.5.dp, palette.hairline),
+                            modifier = Modifier
+                                .padding(end = 6.dp)
+                                .defaultMinSize(minHeight = 36.dp)
+                                .testTag("editor_home_models_folder")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(if (registryState.readyCount > 0) palette.statusGreen else palette.textSecondary)
+                                )
+                                Text(
+                                    text = "AI • ${registryState.readyCount}",
+                                    style = studioText(12f, FontWeight.SemiBold, palette.textPrimary, tabular = true)
+                                )
+                            }
                         }
                     }
                 }
@@ -1066,6 +1147,64 @@ fun UnifiedPhotoEditorScreen(
                                 .weight(1f)
                                 .testTag("editor_quick_collage")
                         )
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+
+                    // Compact Horizontal Quick-Tool Icon Strip (opens picker directly into that editor tab)
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(horizontal = 2.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 480.dp)
+                            .testTag("editor_quick_tools_strip")
+                    ) {
+                        items(PhotoQuickTool.entries, key = { it.name }) { quickTool ->
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .widthIn(min = 62.dp)
+                                    .defaultMinSize(minHeight = 68.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        if (quickTool == PhotoQuickTool.A4_PRINT) {
+                                            onOpenPassportStudio(PassportStudioLaunchMode.PRINT_SHEET.id)
+                                        } else {
+                                            pendingQuickTool = quickTool
+                                            galleryPicker.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                            )
+                                        }
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                                    .testTag("editor_quick_tool_${quickTool.name}")
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(RoundedCornerShape(13.dp))
+                                        .background(palette.pillBg),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = quickTool.icon,
+                                        contentDescription = quickTool.label,
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                }
+                                Text(
+                                    text = quickTool.label,
+                                    style = studioText(11f, FontWeight.Medium, palette.textSecondary),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
                     }
 
                     // Bottom Recent Horizontal Thumbnail Strip (hidden cleanly if empty)

@@ -45,6 +45,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ImageSearch
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -56,6 +57,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -161,7 +163,8 @@ fun UnifiedSearchScreen(
     layoutMode: CatalogLayoutMode,
     onCycleLayoutMode: () -> Unit,
     showSnackbar: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onCheckDisplayCombo: ((String) -> Unit)? = null
 ) {
     val colors = NeoTheme.colors
     val uiConfig = NeoTheme.uiConfig
@@ -284,6 +287,7 @@ fun UnifiedSearchScreen(
                                     showSnackbar("Could not open browser")
                                 }
                             },
+                            onCheckDisplayCombo = onCheckDisplayCombo,
                             modifier = Modifier.padding(bottom = 12.dp)
                         )
                     }
@@ -487,7 +491,8 @@ internal fun CompactDeviceSpecHeaderCard(
     onViewPhotoClick: (modelName: String) -> Unit,
     modifier: Modifier = Modifier,
     photoTimeoutMs: Long = 10_000L,
-    isDetailsLoading: Boolean = false
+    isDetailsLoading: Boolean = false,
+    onCheckDisplayCombo: ((String) -> Unit)? = null
 ) {
     val colors = NeoTheme.colors
     val context = LocalContext.current
@@ -855,6 +860,42 @@ internal fun CompactDeviceSpecHeaderCard(
                                     maxLines = 1,
                                     softWrap = false,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    if (onCheckDisplayCombo != null && displayTitle.isNotBlank()) {
+                        Surface(
+                            onClick = { onCheckDisplayCombo(displayTitle) },
+                            shape = CircleShape,
+                            color = colors.accent.copy(alpha = 0.12f),
+                            border = BorderStroke(0.8.dp, colors.accent.copy(alpha = 0.35f)),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .padding(top = 2.dp)
+                                .testTag("check_display_combo_pill")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Build,
+                                    contentDescription = null,
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = "Check Display Combo →",
+                                    style = NeoTextStyles.MonoSmall.copy(
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        letterSpacing = 0.sp
+                                    ),
+                                    color = colors.accent,
+                                    maxLines = 1
                                 )
                             }
                         }

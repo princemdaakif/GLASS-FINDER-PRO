@@ -66,6 +66,14 @@ class MainActivity : ComponentActivity() {
 
     private val unifiedSearchViewModel: UnifiedSearchViewModel by viewModels()
     private val pendingTapInstallIntent = kotlinx.coroutines.flow.MutableStateFlow<android.content.Intent?>(null)
+    @Volatile private var photoToolsVisited: Boolean = false
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (photoToolsVisited && level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            OfflineModelManager.releaseIdleSessions()
+        }
+    }
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
@@ -266,11 +274,38 @@ class MainActivity : ComponentActivity() {
                 var showSettings by remember { mutableStateOf(false) }
                 var settingsInitialPage by remember { mutableStateOf(SettingsPage.HOME) }
                 var activeFeedViewAll by remember { mutableStateOf<HomeFeedViewAll?>(null) }
-                var showToolsMenu by remember { mutableStateOf(false) }
+                var activeSection by remember { mutableStateOf(AppSection.GLASS_FINDER) }
+                var visitedSections by remember { mutableStateOf(setOf(AppSection.GLASS_FINDER)) }
+                var isPhotoEditorActive by remember { mutableStateOf(false) }
+                var photoReadyModelCount by remember { mutableIntStateOf(0) }
+                var openModelsFolderNonce by remember { mutableIntStateOf(0) }
+                var sparePartsInitialQuery by remember { mutableStateOf<String?>(null) }
+                var sparePartsInitialPart by remember { mutableStateOf(SparePartType.DISPLAY) }
+                var sparePartsLookupNonce by remember { mutableIntStateOf(0) }
                 var activeTool by remember { mutableStateOf<AppToolId?>(null) }
-    var activeToolArg by remember { mutableStateOf<String?>(null) }
-    var openedToolFromHub by remember { mutableStateOf(false) }
+                var activeToolArg by remember { mutableStateOf<String?>(null) }
+                var openedToolFromHub by remember { mutableStateOf(false) }
                 var searchInputText by remember { mutableStateOf("") }
+
+                val selectSection: (AppSection) -> Unit = { section ->
+                    activeSection = section
+                    visitedSections = visitedSections + section
+                    if (section == AppSection.PHOTO_TOOLS) {
+                        photoToolsVisited = true
+                    } else {
+                        isPhotoEditorActive = false
+                    }
+                }
+
+                val openSparePart: (String, SparePartType) -> Unit = { modelName, part ->
+                    sparePartsInitialQuery = modelName.trim()
+                    sparePartsInitialPart = part
+                    sparePartsLookupNonce++
+                    activeTool = null
+                    activeToolArg = null
+                    openedToolFromHub = false
+                    selectSection(AppSection.SPARE_PARTS)
+                }
 
                 // Launchers for tapping the "Update ready, tap to install" notification directly from foreground Activity
                 val notifConfirmInstallLauncher = rememberLauncherForActivityResult(
@@ -750,47 +785,55 @@ class MainActivity : ComponentActivity() {
                             modifier = Modifier.fillMaxSize(),
                             containerColor = Color.Transparent,
                             topBar = {
-                                val showOfflineBanner = showOfflineIndicator && activeTool == null && !isOnline
+                                val isOverlayOpen = showSettings ||
+                                    activeTool != null ||
+                                    activeFeedViewAll != null ||
+                                    selectedDealForDetails != null
+                                val showOfflineBanner = showOfflineIndicator &&
+                                    activeTool == null &&
+                                    activeSection != AppSection.PHOTO_TOOLS &&
+                                    !isOnline
+                                val showAppModeHeader = !isOverlayOpen &&
+                                    !(activeSection == AppSection.PHOTO_TOOLS && isPhotoEditorActive)
+
                                 Column {
-                                    if (showOfflineIndicator && activeTool == null) {
+                                    if (showOfflineIndicator && activeTool == null && activeSection != AppSection.PHOTO_TOOLS) {
                                         OfflineBanner(visible = !isOnline)
                                     }
 
-                                    if (!showSettings && activeTool == null && activeFeedViewAll == null && selectedDealForDetails == null) {
-                                        OptInTopBar(
-                                            applyStatusBarPadding = !showOfflineBanner,
-                                            onToolsClick = {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                showToolsMenu = true
-                                            },
-                                            onTitleClick = {
-                                                selectedDealForDetails = null
-                                                activeFeedViewAll = null
+                                    AppModeHeader(
+                                        activeSection = activeSection,
+                                        visible = showAppModeHeader,
+                                        applyStatusBarPadding = !showOfflineBanner,
+                                        photoReadyModelCount = photoReadyModelCount,
+                                        onSelectSection = selectSection,
+                                        onTitleClick = {
+                                            selectedDealForDetails = null
+                                            activeFeedViewAll = null
+                                            if (activeSection != AppSection.GLASS_FINDER) {
+                                                selectSection(AppSection.GLASS_FINDER)
+                                            } else {
                                                 searchInputText = ""
                                                 didYouMeanSuggestions = emptyList()
                                                 unifiedSearchViewModel.resetAll()
                                                 scope.launch {
                                                     snackbarHostState.showSnackbar("Search reset")
                                                 }
-                                            },
-                                            onScanClick = {
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                smartScannerInitialMode = SmartScannerMode.AUTO
-                                                showSmartScanner = true
-                                            },
-                                            onRefreshClick = {
-                                                val q = searchInputText.trim()
-                                                if (q.isNotEmpty()) {
-                                                    executeUnifiedSearch(q, bypassCache = true)
-                                                } else {
-                                                    unifiedSearchViewModel.refreshAll()
-                                                }
-                                                scope.launch {
-                                                    snackbarHostState.showSnackbar("Refreshing Meibo & NE-Minute catalogs...")
-                                                }
                                             }
-                                        )
-                                    }
+                                        },
+                                        onScanClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            smartScannerInitialMode = SmartScannerMode.AUTO
+                                            showSmartScanner = true
+                                        },
+                                        onOpenModelsFolder = {
+                                            openModelsFolderNonce++
+                                        },
+                                        onOpenSettings = {
+                                            settingsInitialPage = SettingsPage.HOME
+                                            showSettings = true
+                                        }
+                                    )
 
                                     val showBgUpdateBanner = pendingUpdateRelease == null &&
                                         activeTool == null &&
@@ -829,7 +872,11 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         ) { innerPadding ->
-                            val bannerConsumesStatusBar = showOfflineIndicator && activeTool == null && !isOnline
+                            val bannerConsumesStatusBar = showOfflineIndicator &&
+                                activeTool == null &&
+                                activeSection != AppSection.PHOTO_TOOLS &&
+                                !isOnline
+                            val hideHeaderForActivePhoto = activeSection == AppSection.PHOTO_TOOLS && isPhotoEditorActive
                             CompositionLocalProvider(
                                 LocalStatusBarConsumedByBanner provides bannerConsumesStatusBar
                             ) {
@@ -838,9 +885,15 @@ class MainActivity : ComponentActivity() {
                                         .fillMaxSize()
                                         .then(
                                             if (activeTool == null && !showSettings && activeFeedViewAll == null && selectedDealForDetails == null) {
-                                                Modifier
-                                                    .padding(top = innerPadding.calculateTopPadding())
-                                                    .imePadding()
+                                                if (hideHeaderForActivePhoto) {
+                                                    Modifier
+                                                } else if (activeSection == AppSection.GLASS_FINDER) {
+                                                    Modifier
+                                                        .padding(top = innerPadding.calculateTopPadding())
+                                                        .imePadding()
+                                                } else {
+                                                    Modifier.padding(top = innerPadding.calculateTopPadding())
+                                                }
                                             } else if (activeTool == null && !showSettings && selectedDealForDetails != null) {
                                                 Modifier.padding(top = innerPadding.calculateTopPadding())
                                             } else if (activeTool == null) {
@@ -854,9 +907,10 @@ class MainActivity : ComponentActivity() {
                                 if (currentTool != null) {
                                     val closeToolOrReturnToHub: () -> Unit = {
                                         if (openedToolFromHub && currentTool != AppToolId.PHOTO_STUDIO_HUB) {
-                                            activeTool = AppToolId.PHOTO_STUDIO_HUB
+                                            activeTool = null
                                             activeToolArg = null
                                             openedToolFromHub = false
+                                            selectSection(AppSection.PHOTO_TOOLS)
                                         } else {
                                             activeTool = null
                                             activeToolArg = null
@@ -1062,6 +1116,87 @@ class MainActivity : ComponentActivity() {
                                         },
                                         onBackClick = { activeFeedViewAll = null }
                                     )
+                                } else if (activeSection != AppSection.GLASS_FINDER) {
+                                    androidx.activity.compose.BackHandler {
+                                        selectSection(AppSection.GLASS_FINDER)
+                                    }
+                                    AnimatedContent(
+                                        targetState = activeSection,
+                                        transitionSpec = {
+                                            if (reduceAnimations) {
+                                                EnterTransition.None togetherWith ExitTransition.None
+                                            } else {
+                                                fadeIn(tween(160)) togetherWith fadeOut(tween(120))
+                                            }
+                                        },
+                                        label = "shell_secondary_section_transition"
+                                    ) { section ->
+                                        when (section) {
+                                            AppSection.SPARE_PARTS -> {
+                                                if (AppSection.SPARE_PARTS in visitedSections) {
+                                                    DisplayComboScreen(
+                                                        showSnackbar = { msg ->
+                                                            scope.launch { snackbarHostState.showSnackbar(msg) }
+                                                        },
+                                                        onBackClick = { selectSection(AppSection.GLASS_FINDER) },
+                                                        embeddedInShell = true,
+                                                        initialQuery = sparePartsInitialQuery,
+                                                        initialPart = sparePartsInitialPart,
+                                                        initialLookupNonce = sparePartsLookupNonce
+                                                    )
+                                                }
+                                            }
+                                            AppSection.PHOTO_TOOLS -> {
+                                                if (AppSection.PHOTO_TOOLS in visitedSections) {
+                                                    UnifiedPhotoEditorScreen(
+                                                        onBack = { selectSection(AppSection.GLASS_FINDER) },
+                                                        onOpenPassportStudio = { modeArg ->
+                                                            openedToolFromHub = true
+                                                            activeToolArg = modeArg
+                                                            activeTool = AppToolId.PASSPORT_PHOTO_STUDIO
+                                                        },
+                                                        onOpenLegacyPhotoTool = { toolKey ->
+                                                            openedToolFromHub = true
+                                                            when (toolKey) {
+                                                                "eraser" -> {
+                                                                    activeToolArg = null
+                                                                    activeTool = AppToolId.MAGIC_ERASER
+                                                                }
+                                                                "blur" -> {
+                                                                    activeToolArg = null
+                                                                    activeTool = AppToolId.BLUR_BACKGROUND
+                                                                }
+                                                                "upscale" -> {
+                                                                    activeToolArg = null
+                                                                    activeTool = AppToolId.IMAGE_UPSCALER
+                                                                }
+                                                                "extender" -> {
+                                                                    activeToolArg = null
+                                                                    activeTool = AppToolId.AI_PHOTO_EXTENDER
+                                                                }
+                                                                else -> {
+                                                                    activeToolArg = PassportStudioLaunchMode.PASSPORT.id
+                                                                    activeTool = AppToolId.PASSPORT_PHOTO_STUDIO
+                                                                }
+                                                            }
+                                                        },
+                                                        showSnackbar = { msg ->
+                                                            scope.launch { snackbarHostState.showSnackbar(msg) }
+                                                        },
+                                                        embeddedInShell = true,
+                                                        openModelsFolderNonce = openModelsFolderNonce,
+                                                        onActivePhotoStateChanged = { active ->
+                                                            isPhotoEditorActive = active
+                                                        },
+                                                        onReadyModelCountChanged = { count ->
+                                                            photoReadyModelCount = count
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                            AppSection.GLASS_FINDER -> Unit
+                                        }
+                                    }
                                 } else if (!unifiedUiState.showResultsLayout) {
                                     HomeLookupSearchScreen(
                                         query = searchInputText,
@@ -1091,6 +1226,11 @@ class MainActivity : ComponentActivity() {
                                                     audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                                 }
                                             }
+                                        },
+                                        onScanClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            smartScannerInitialMode = SmartScannerMode.AUTO
+                                            showSmartScanner = true
                                         },
                                         showAutocompleteDropdown = unifiedUiState.showAutocompleteDropdown &&
                                             !voiceSearchState.isListening &&
@@ -1371,7 +1511,11 @@ class MainActivity : ComponentActivity() {
                                             },
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .weight(1f)
+                                                .weight(1f),
+                                            onCheckDisplayCombo = { modelName ->
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                openSparePart(modelName, SparePartType.DISPLAY)
+                                            }
                                         )
                                     }
                                 }
@@ -1411,27 +1555,6 @@ class MainActivity : ComponentActivity() {
                                     showFirstTimeTipsDialog = false
                                     scope.launch { themePreferences.setHasSeenTips(true) }
                                 }
-                            )
-                        }
-
-                        if (showToolsMenu) {
-                            ToolsMenuDialog(
-                                onActionSelected = { action ->
-                                    showToolsMenu = false
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    when (action) {
-                                        ToolAction.OpenSettings -> {
-                                            settingsInitialPage = SettingsPage.HOME
-                                            showSettings = true
-                                        }
-                                        is ToolAction.OpenToolScreen -> {
-                                            openedToolFromHub = false
-                                            activeToolArg = action.launchArg
-                                            activeTool = action.toolId
-                                        }
-                                    }
-                                },
-                                onDismiss = { showToolsMenu = false }
                             )
                         }
 

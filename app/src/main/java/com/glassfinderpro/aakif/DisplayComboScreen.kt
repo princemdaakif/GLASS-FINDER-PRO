@@ -228,7 +228,11 @@ private class TouchGatedAiModeWebView(
 @Composable
 fun DisplayComboScreen(
     showSnackbar: (String) -> Unit,
-    onBackClick: () -> Unit
+    onBackClick: () -> Unit = {},
+    embeddedInShell: Boolean = false,
+    initialQuery: String? = null,
+    initialPart: SparePartType = SparePartType.DISPLAY,
+    initialLookupNonce: Int = 0
 ) {
     val context = LocalContext.current
     val colors = NeoTheme.colors
@@ -290,26 +294,21 @@ fun DisplayComboScreen(
             res.compatibleModels.forEach { add(it.name) }
         }.distinctBy { DisplayComboEngine.normalizeModelKey(it) }
 
-        val semaphore = Semaphore(4)
+        val semaphore = Semaphore(3)
         targets.forEach { modelName ->
             val key = DisplayComboEngine.normalizeModelKey(modelName)
             if (key.length < 2 || deviceSpecs.containsKey(key) || fetchingSpecs[key] == true) return@forEach
             fetchingSpecs[key] = true
             launch(Dispatchers.IO) {
                 semaphore.withPermit {
-                    val spec = runCatching { gsmRepo.getOrFetchDeviceSpec(modelName) }.getOrNull()
-                    deviceSpecs[key] = spec
-                    fetchingSpecs.remove(key)
+                    try {
+                        val spec = runCatching { gsmRepo.getOrFetchDeviceSpec(modelName) }.getOrNull()
+                        deviceSpecs[key] = spec
+                    } finally {
+                        fetchingSpecs.remove(key)
+                    }
                 }
             }
-        }
-    }
-
-    BackHandler(enabled = true) {
-        when {
-            showLiveWebView -> showLiveWebView = false
-            activeTab == DisplayComboTab.HISTORY -> activeTab = DisplayComboTab.SEARCH
-            else -> onBackClick()
         }
     }
 
@@ -325,6 +324,22 @@ fun DisplayComboScreen(
         } catch (_: Exception) {
         }
         if (message != null) showSnackbar(message)
+    }
+
+    val hasInternalBackStack = showLiveWebView || activeTab == DisplayComboTab.HISTORY || activeResult != null
+    BackHandler(enabled = !embeddedInShell || hasInternalBackStack) {
+        when {
+            showLiveWebView -> showLiveWebView = false
+            activeTab == DisplayComboTab.HISTORY -> activeTab = DisplayComboTab.SEARCH
+            embeddedInShell && activeResult != null -> {
+                stopActiveLookup()
+                activeResult = null
+                activeSources = emptyList()
+                errorBanner = null
+                showRawExcerpt = false
+            }
+            else -> onBackClick()
+        }
     }
 
     fun finalizeExtractedPayload(
@@ -461,6 +476,15 @@ fun DisplayComboScreen(
                 }
             }
             triggerLiveLookup(normalized, partOverride)
+        }
+    }
+
+    var lastHandledDeepLinkNonce by remember { mutableIntStateOf(0) }
+    LaunchedEffect(initialLookupNonce, initialQuery, initialPart) {
+        val target = initialQuery?.trim().orEmpty()
+        if (initialLookupNonce > 0 && initialLookupNonce != lastHandledDeepLinkNonce && target.length >= 2) {
+            lastHandledDeepLinkNonce = initialLookupNonce
+            submitSearch(target, partOverride = initialPart, forceLive = false)
         }
     }
 
@@ -680,87 +704,121 @@ fun DisplayComboScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.background)
-            .statusBarsPadding()
+            .then(if (embeddedInShell) Modifier else Modifier.statusBarsPadding())
             .navigationBarsPadding()
             .imePadding()
             .testTag("display_combo_screen")
     ) {
-        // Top Header Bar with Eye Icon live browser toggle
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(56.dp)
-                .padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(
-                onClick = {
-                    when {
-                        showLiveWebView -> showLiveWebView = false
-                        activeTab == DisplayComboTab.HISTORY -> activeTab = DisplayComboTab.SEARCH
-                        else -> onBackClick()
-                    }
-                },
-                modifier = Modifier.testTag("display_combo_back")
+        if (!embeddedInShell) {
+            // Standalone Top Header Bar with Eye Icon live browser toggle
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp)
+                    .padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = colors.textPrimary)
-            }
-
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                IconButton(
+                    onClick = {
+                        when {
+                            showLiveWebView -> showLiveWebView = false
+                            activeTab == DisplayComboTab.HISTORY -> activeTab = DisplayComboTab.SEARCH
+                            else -> onBackClick()
+                        }
+                    },
+                    modifier = Modifier.testTag("display_combo_back")
                 ) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = colors.textPrimary)
+                }
+
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Parts & Display Combo",
+                            style = partsTextStyle(17f, FontWeight.Bold, colors.textPrimary),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = colors.accent.copy(alpha = 0.16f)
+                        ) {
+                            Text(
+                                text = "AUTO",
+                                style = partsTextStyle(9.5f, FontWeight.Bold, colors.accent),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                     Text(
-                        text = "Parts & Display Combo",
-                        style = partsTextStyle(17f, FontWeight.Bold, colors.textPrimary),
+                        text = "${if (isSearching) activeLookupPart.groupTitle else selectedPart.groupTitle} • In-app AI Mode",
+                        style = partsTextStyle(11.5f, color = colors.textSecondary),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = colors.accent.copy(alpha = 0.16f)
-                    ) {
-                        Text(
-                            text = "AUTO",
-                            style = partsTextStyle(9.5f, FontWeight.Bold, colors.accent),
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
                 }
-                Text(
-                    text = "${if (isSearching) activeLookupPart.groupTitle else selectedPart.groupTitle} • In-app AI Mode",
-                    style = partsTextStyle(11.5f, color = colors.textSecondary),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
 
-            IconButton(
-                onClick = { showLiveWebView = !showLiveWebView },
-                modifier = Modifier.testTag("display_combo_toggle_webview")
-            ) {
-                Icon(
-                    imageVector = if (showLiveWebView) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                    contentDescription = if (showLiveWebView) "Hide live AI page" else "Show live AI page",
-                    tint = if (showLiveWebView) colors.accent else colors.textPrimary
-                )
+                IconButton(
+                    onClick = { showLiveWebView = !showLiveWebView },
+                    modifier = Modifier.testTag("display_combo_toggle_webview")
+                ) {
+                    Icon(
+                        imageVector = if (showLiveWebView) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                        contentDescription = if (showLiveWebView) "Hide live AI page" else "Show live AI page",
+                        tint = if (showLiveWebView) colors.accent else colors.textPrimary
+                    )
+                }
             }
         }
 
-        // Clean 2-Tab Segmented Switcher: Search | History ({savedCount})
-        DisplayComboSegmentedTabs(
-            activeTab = activeTab,
-            savedCount = savedHistoryEntities.size,
-            onSelectTab = { tab ->
-                showLiveWebView = false
-                if (tab == DisplayComboTab.HISTORY) {
-                    focusManager.clearFocus()
-                    keyboard?.hide()
+        // Clean 2-Tab Segmented Switcher: Search | History ({savedCount}) + compact Eye toggle when embedded
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            DisplayComboSegmentedTabs(
+                activeTab = activeTab,
+                savedCount = savedHistoryEntities.size,
+                onSelectTab = { tab ->
+                    showLiveWebView = false
+                    if (tab == DisplayComboTab.HISTORY) {
+                        focusManager.clearFocus()
+                        keyboard?.hide()
+                    }
+                    activeTab = tab
+                },
+                modifier = Modifier.weight(1f)
+            )
+            if (embeddedInShell) {
+                IconButton(
+                    onClick = { showLiveWebView = !showLiveWebView },
+                    modifier = Modifier.testTag("display_combo_toggle_webview")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (showLiveWebView) colors.accent.copy(alpha = 0.16f) else colors.secondaryCard
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (showLiveWebView) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            contentDescription = if (showLiveWebView) "Hide live AI page" else "Show live AI page",
+                            tint = if (showLiveWebView) colors.accent else colors.textSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
-                activeTab = tab
             }
-        )
+        }
         NeoDivider()
 
         // Main Area: Single Persistent Full-Size WebView behind opaque Compose tabs (never 0.dp or detached)
@@ -957,69 +1015,73 @@ fun DisplayComboScreen(
                                                     .testTag("display_combo_input")
                                             )
 
-                                            // Visual Spare-Part Selector Cards (locked while searching to prevent mismatch)
+                                            // Sleek horizontal Category Icon Rail with crisp accent underline (locked while searching)
                                             LazyRow(
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                                                 contentPadding = PaddingValues(horizontal = 2.dp),
-                                                modifier = Modifier.alpha(if (isSearching) 0.55f else 1f)
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .alpha(if (isSearching) 0.55f else 1f)
+                                                    .testTag("spare_part_category_rail")
                                             ) {
                                                 items(SparePartType.entries, key = { it.name }) { part ->
                                                     val isSelected = part == selectedPart
-                                                    val cardBg by animateColorAsState(
-                                                        if (isSelected) colors.accent.copy(alpha = 0.14f) else colors.card,
+                                                    val labelColor by animateColorAsState(
+                                                        if (isSelected) colors.accent else colors.textSecondary,
                                                         tween(160),
-                                                        label = "part_bg"
+                                                        label = "part_label_color"
                                                     )
-                                                    val borderCol by animateColorAsState(
-                                                        if (isSelected) colors.accent else colors.border,
+                                                    val chipBg by animateColorAsState(
+                                                        if (isSelected) colors.accent.copy(alpha = 0.12f) else Color.Transparent,
                                                         tween(160),
-                                                        label = "part_border"
+                                                        label = "part_rail_bg"
                                                     )
-                                                    Surface(
-                                                        enabled = !isSearching,
-                                                        onClick = {
-                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                            selectedPart = part
-                                                            if (activeResult != null && activeResult?.sparePart != part) {
-                                                                activeResult = null
-                                                                activeSources = emptyList()
-                                                                errorBanner = null
-                                                                if (normalizedInput.length >= 2) {
-                                                                    submitSearch(normalizedInput, partOverride = part, forceLive = false)
+                                                    Column(
+                                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                                        modifier = Modifier
+                                                            .widthIn(min = 60.dp)
+                                                            .defaultMinSize(minHeight = 64.dp)
+                                                            .clip(RoundedCornerShape(12.dp))
+                                                            .background(chipBg)
+                                                            .clickable(enabled = !isSearching) {
+                                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                selectedPart = part
+                                                                if (activeResult != null && activeResult?.sparePart != part) {
+                                                                    activeResult = null
+                                                                    activeSources = emptyList()
+                                                                    errorBanner = null
+                                                                    if (normalizedInput.length >= 2) {
+                                                                        submitSearch(normalizedInput, partOverride = part, forceLive = false)
+                                                                    }
                                                                 }
                                                             }
-                                                        },
-                                                        shape = RoundedCornerShape(14.dp),
-                                                        color = cardBg,
-                                                        border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderCol),
-                                                        modifier = Modifier
-                                                            .size(width = 76.dp, height = 84.dp)
+                                                            .padding(horizontal = 8.dp, vertical = 6.dp)
                                                             .testTag("spare_part_card_${part.name}")
                                                     ) {
-                                                        Column(
+                                                        SparePartArtwork(
+                                                            partType = part,
+                                                            size = 34.dp,
+                                                            backingColor = if (colors.isDark) Color(0xFFF1F5F9) else Color(0xFFF4F6FB)
+                                                        )
+                                                        Text(
+                                                            text = part.label,
+                                                            style = partsTextStyle(
+                                                                10.5f,
+                                                                if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                                labelColor
+                                                            ),
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            textAlign = TextAlign.Center
+                                                        )
+                                                        Box(
                                                             modifier = Modifier
-                                                                .fillMaxSize()
-                                                                .padding(horizontal = 4.dp, vertical = 6.dp),
-                                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                                            verticalArrangement = Arrangement.SpaceBetween
-                                                        ) {
-                                                            SparePartArtwork(
-                                                                partType = part,
-                                                                size = 44.dp,
-                                                                backingColor = if (colors.isDark) Color(0xFFF1F5F9) else Color(0xFFF4F6FB)
-                                                            )
-                                                            Text(
-                                                                text = part.label,
-                                                                style = partsTextStyle(
-                                                                    10.5f,
-                                                                    if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                                                    if (isSelected) colors.accent else colors.textPrimary
-                                                                ),
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                                textAlign = TextAlign.Center
-                                                            )
-                                                        }
+                                                                .width(if (isSelected) 22.dp else 0.dp)
+                                                                .height(2.5.dp)
+                                                                .clip(CircleShape)
+                                                                .background(if (isSelected) colors.accent else Color.Transparent)
+                                                        )
                                                     }
                                                 }
                                             }
@@ -1357,16 +1419,15 @@ fun DisplayComboScreen(
 private fun DisplayComboSegmentedTabs(
     activeTab: DisplayComboTab,
     savedCount: Int,
-    onSelectTab: (DisplayComboTab) -> Unit
+    onSelectTab: (DisplayComboTab) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val colors = NeoTheme.colors
     Surface(
         shape = CircleShape,
         color = colors.secondaryCard,
         border = BorderStroke(0.5.dp, colors.border),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp)
+        modifier = modifier
     ) {
         Row(
             modifier = Modifier
@@ -1904,75 +1965,93 @@ private fun MasterCompatibilityCard(
                 }
             }
 
-            // Matching Compatible Device Cards with real GSMArena photos & honest fitment tags
+            // Matching Compatible Devices in a crisp 3-Column Phone-Photo Grid
             if (result.compatibleModels.isNotEmpty()) {
                 Text(
                     text = "Matching Models (${result.compatibleModels.size})",
                     style = partsTextStyle(13f, FontWeight.Bold, colors.textPrimary, tabular = true)
                 )
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    result.compatibleModels.forEachIndexed { idx, item ->
-                        val spec = deviceSpecs[DisplayComboEngine.normalizeModelKey(item.name)]
-                        val isConfirmedSameCode = item.confidence == ComboConfidence.SAME_CODE
-                        val badgeLabel = if (isConfirmedSameCode) "Same Code" else "Verify Flex"
-                        val confColor = if (isConfirmedSameCode) Color(0xFF22C55E) else colors.textSecondary
-                        val subLine = remember(spec, item.note) {
-                            buildList {
-                                if (spec != null && spec.displayInches > 0.0) {
-                                    add(String.format(Locale.US, "%.2f\"", spec.displayInches))
-                                }
-                                if (item.note.isNotBlank()) add(item.note)
-                            }.joinToString(" • ")
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = colors.secondaryCard,
-                            border = BorderStroke(0.5.dp, colors.border),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onCopySingle(item.name) }
+                val rows = remember(result.compatibleModels) {
+                    result.compatibleModels.chunked(3)
+                }
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.testTag("compatible_models_3col_grid")
+                ) {
+                    rows.forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                DevicePhotoThumbnail(
-                                    imageUrl = spec?.imageUrl,
-                                    contentDescription = item.name,
-                                    fallbackPart = result.sparePart,
-                                    width = 44.dp,
-                                    height = 54.dp
-                                )
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = "${idx + 1}. ${item.name}",
-                                        style = partsTextStyle(13.5f, FontWeight.SemiBold, colors.textPrimary, tabular = true),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    if (subLine.isNotBlank()) {
-                                        Text(
-                                            text = subLine,
-                                            style = partsTextStyle(11.5f, color = colors.textSecondary, tabular = true),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                            rowItems.forEach { item ->
+                                val spec = deviceSpecs[DisplayComboEngine.normalizeModelKey(item.name)]
+                                val isConfirmedSameCode = item.confidence == ComboConfidence.SAME_CODE
+                                val badgeLabel = if (isConfirmedSameCode) "Same Code" else "Verify Flex"
+                                val confColor = if (isConfirmedSameCode) Color(0xFF22C55E) else colors.textSecondary
+                                val sizeLabel = remember(spec) {
+                                    if (spec != null && spec.displayInches > 0.0) {
+                                        String.format(Locale.US, "%.2f\"", spec.displayInches)
+                                    } else {
+                                        null
                                     }
                                 }
+
                                 Surface(
-                                    shape = CircleShape,
-                                    color = confColor.copy(alpha = if (isConfirmedSameCode) 0.14f else 0.10f)
+                                    onClick = { onCopySingle(item.name) },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = colors.secondaryCard,
+                                    border = BorderStroke(
+                                        width = if (isConfirmedSameCode) 1.dp else 0.5.dp,
+                                        color = if (isConfirmedSameCode) Color(0xFF22C55E).copy(alpha = 0.45f) else colors.border
+                                    ),
+                                    modifier = Modifier.weight(1f)
                                 ) {
-                                    Text(
-                                        text = badgeLabel,
-                                        style = partsTextStyle(10f, FontWeight.Bold, confColor),
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 6.dp, vertical = 8.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        DevicePhotoThumbnail(
+                                            imageUrl = spec?.imageUrl,
+                                            contentDescription = item.name,
+                                            fallbackPart = result.sparePart,
+                                            width = 52.dp,
+                                            height = 66.dp
+                                        )
+                                        Text(
+                                            text = item.name,
+                                            style = partsTextStyle(11f, FontWeight.SemiBold, colors.textPrimary),
+                                            maxLines = 2,
+                                            minLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            textAlign = TextAlign.Center
+                                        )
+                                        if (sizeLabel != null) {
+                                            Text(
+                                                text = sizeLabel,
+                                                style = partsTextStyle(10f, FontWeight.Medium, colors.textSecondary, tabular = true),
+                                                maxLines = 1
+                                            )
+                                        }
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = confColor.copy(alpha = if (isConfirmedSameCode) 0.14f else 0.10f)
+                                        ) {
+                                            Text(
+                                                text = badgeLabel,
+                                                style = partsTextStyle(9.5f, FontWeight.Bold, confColor),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp)
+                                            )
+                                        }
+                                    }
                                 }
+                            }
+                            repeat(3 - rowItems.size) {
+                                Spacer(modifier = Modifier.weight(1f))
                             }
                         }
                     }

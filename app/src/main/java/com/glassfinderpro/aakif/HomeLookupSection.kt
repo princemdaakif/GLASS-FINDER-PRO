@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicNone
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -104,6 +105,7 @@ fun HomeLookupSearchScreen(
     isListening: Boolean = false,
     partialVoiceText: String = "",
     onVoiceClick: () -> Unit = {},
+    onScanClick: (() -> Unit)? = null,
     showAutocompleteDropdown: Boolean = false,
     autocompleteSuggestions: List<AutocompletePhoneItem> = emptyList(),
     isLiveAutocompleteLoading: Boolean = false,
@@ -316,6 +318,25 @@ fun HomeLookupSearchScreen(
                                         imageVector = Icons.Default.Close,
                                         contentDescription = "Clear search",
                                         tint = colors.textSecondary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+
+                            if (onScanClick != null && !isListening) {
+                                IconButton(
+                                    onClick = {
+                                        performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                        onScanClick()
+                                    },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("home_inline_scan_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.QrCodeScanner,
+                                        contentDescription = "Scan IMEI or phone model",
+                                        tint = colors.accent,
                                         modifier = Modifier.size(22.dp)
                                     )
                                 }
