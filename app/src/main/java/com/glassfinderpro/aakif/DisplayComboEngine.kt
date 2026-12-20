@@ -511,24 +511,51 @@ object DisplayComboEngine {
         alreadyPivoted: Set<String>,
         queryModel: String,
         partType: SparePartType? = null
-    ): String? {
-        val normQuery = normalizeModelKey(queryModel)
-        val candidates = codes
-            .map { it.trim().uppercase(Locale.US) }
-            .filter { code ->
-                code.length >= 4 &&
-                    code !in alreadyPivoted &&
-                    !code.equals(normQuery, ignoreCase = true) &&
-                    !DisplayComboParser.isIpRating(code)
+    ): String? = DisplayComboParser.prioritizePivotCodes(
+        codes = codes,
+        limit = 1,
+        isCoverPart = partType?.isCover == true,
+        queryModel = queryModel,
+        alreadyPivoted = alreadyPivoted
+    ).firstOrNull()
+
+    /**
+     * Feeds a single AI Mode sweep step through [DisplayComboParser.parseAndNormalize] and
+     * cumulatively merges it into [existing] without ever overwriting earlier hits when a
+     * later step returns empty or stalls.
+     */
+    fun parseAndMergeNormalizedStep(
+        existing: NormalizedPartSchema?,
+        masterModel: String,
+        payload: AiModeExtractionPayload,
+        roundSpec: SweepRoundSpec?,
+        isCoverPart: Boolean
+    ): NormalizedPartSchema {
+        val base = existing ?: NormalizedPartSchema(
+            masterModel = DisplayComboParser.normalizeModelKey(masterModel).ifBlank { masterModel.trim().uppercase(Locale.US) }
+        )
+        val rawLines = buildList {
+            if (payload.bulletItems.isNotEmpty()) {
+                payload.bulletItems.forEach { add(it.text) }
+            } else {
+                addAll(payload.bullets)
             }
-        if (partType?.isCover == true) {
-            return candidates.firstOrNull { DisplayComboParser.isRealHardwareOrModelSku(it) && DisplayComboParser.looksLikePartCode(it) }
-                ?: candidates.firstOrNull { DisplayComboParser.isRealHardwareOrModelSku(it) }
+            if (payload.text.isNotBlank()) {
+                addAll(payload.text.replace("\r\n", "\n").replace('\r', '\n').lines())
+            }
         }
-        return candidates.firstOrNull { DisplayComboParser.isKnownOemPartCode(it) }
-            ?: candidates.firstOrNull { DisplayComboParser.isRealHardwareOrModelSku(it) && DisplayComboParser.looksLikePartCode(it) }
-            ?: candidates.firstOrNull { DisplayComboParser.looksLikePartCode(it) }
-            ?: candidates.firstOrNull { DisplayComboParser.isRealHardwareOrModelSku(it) }
+        val defaultTier = FitmentTier.fromTierTag(roundSpec?.defaultTierTag, isCoverPart = isCoverPart)
+        val incoming = DisplayComboParser.parseAndNormalize(
+            masterModel = base.masterModel,
+            rawLines = rawLines,
+            rawSources = payload.sources,
+            defaultTier = defaultTier,
+            isCoverPart = isCoverPart
+        )
+        if (incoming.models.isEmpty() && incoming.partCodes.isEmpty() && incoming.sources.isEmpty() && incoming.notes.isEmpty()) {
+            return base
+        }
+        return DisplayComboParser.mergeNormalizedSchemas(base, incoming)
     }
 
     /**

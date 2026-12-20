@@ -256,9 +256,10 @@ fun DeviceSpecActionSheet(
             return@LaunchedEffect
         }
         isHydrating = true
+        val lookupSlug = DisplayComboParser.buildLookupSlug(model.name).ifBlank { model.name }
         val fetched = try {
             withContext(Dispatchers.IO) {
-                runCatching { gsmRepo.getOrFetchDeviceSpec(model.name) }.getOrNull()
+                runCatching { gsmRepo.getOrFetchDeviceSpec(lookupSlug) }.getOrNull()
             }
         } catch (ce: CancellationException) {
             throw ce

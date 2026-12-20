@@ -873,4 +873,72 @@ class DisplayComboEngineTest {
         assertTrue("Expected Realme C55 in $ccNames", ccNames.any { it.contains("Realme C55") })
         assertTrue("Expected OPPO A78 5G in $ccNames", ccNames.any { it.contains("OPPO A78 5G") })
     }
+
+    @Test
+    fun schemaNormalization_stripsCssAndScript_preservesVariants_prioritizesPivots_andMergesCumulatively() {
+        val round1 = DisplayComboParser.parseAndNormalize(
+            masterModel = "Vivo T3 5G",
+            rawLines = listOf(
+                "<style>.foo { background-color: #fff; font-size: 14px; border-radius: 8rem; -webkit-box-sizing: border-box; }</style>",
+                "<script>window.foo = function() { return document.querySelector('div'); };</script>",
+                "color: rgba(0, 0, 0, 0.5); padding-left: 12px; -moz-user-select: none;",
+                "Battery codes: IP68, V2407, B-X7, BLP923, CPH2725, EB-BA546ABY",
+                "Vivo Series: Vivo Y58 5G (India), Vivo Y58 5G (China), Vivo Y58 5G (2024), Vivo Y58 5G [G]",
+                "Moto G54 5G; Lenovo K12 (China); Vivo Y300 Pro Plus 5G",
+                "Back cover for Vivo T3 5G",
+                "Charging cable for Moto G54 5G"
+            ),
+            rawSources = listOf("universaldisplay.in"),
+            defaultTier = FitmentTier.DIRECT,
+            isCoverPart = false
+        )
+
+        // Strict OEM battery/board pivot ranking ahead of chassis SKUs & IP ratings rejected
+        assertEquals(listOf("B-X7", "BLP923"), DisplayComboParser.prioritizePivotCodes(round1.partCodes, limit = 2))
+        assertFalse(round1.partCodes.any { it.equals("IP68", ignoreCase = true) })
+
+        val displayNames = round1.models.map { it.displayModel }
+        assertTrue("Missing India variant in $displayNames", displayNames.contains("Vivo Y58 5G (India)"))
+        assertTrue("Missing China variant in $displayNames", displayNames.contains("Vivo Y58 5G (China)"))
+        assertTrue("Missing year variant in $displayNames", displayNames.contains("Vivo Y58 5G (2024)"))
+        assertTrue("Missing bracket variant in $displayNames", displayNames.contains("Vivo Y58 5G [G]"))
+        assertTrue("Missing semicolon-split Moto G54 5G in $displayNames", displayNames.contains("Moto G54 5G"))
+        assertTrue("Missing Lenovo K12 (China) in $displayNames", displayNames.contains("Lenovo K12 (China)"))
+        assertFalse("CSS/script leaked into $displayNames", displayNames.any { it.contains("px") || it.contains("script") || it.contains("style") || it.contains("{") })
+        assertFalse("Accessory leaked into $displayNames", displayNames.any { it.contains("cover", ignoreCase = true) || it.contains("cable", ignoreCase = true) })
+
+        // Moto -> Motorola canonicalization & lookupSlug
+        val motoMatch = round1.models.first { it.displayModel == "Moto G54 5G" }
+        assertEquals("motorola", motoMatch.canonicalBrand)
+        assertEquals("Motorola G54 5G", motoMatch.lookupSlug)
+        assertEquals(CrossBrandRelation.CROSS_BRAND, motoMatch.crossBrandRelation)
+        assertEquals("Vivo Y300 Pro Plus 5G", DisplayComboParser.buildLookupSlug("Vivo Y300 Pro+ 5G (India)"))
+
+        // Cumulative merge: Pro+ merges with Pro Plus, hitCount sums, empty step NEVER clobbers
+        val round2 = DisplayComboParser.parseAndNormalize(
+            masterModel = "Vivo T3 5G",
+            rawLines = listOf("Vivo Y300 Pro+ 5G", "iQOO Z9 5G"),
+            rawSources = listOf("combodekho.com"),
+            defaultTier = FitmentTier.UNIVERSAL,
+            isCoverPart = false
+        )
+        val emptyStep = DisplayComboParser.parseAndNormalize(
+            masterModel = "Vivo T3 5G",
+            rawLines = listOf("<style>.x{margin-top:2em;}</style>"),
+            rawSources = emptyList(),
+            defaultTier = FitmentTier.VERIFY,
+            isCoverPart = false
+        )
+        val merged = DisplayComboParser.mergeNormalizedSchemas(
+            DisplayComboParser.mergeNormalizedSchemas(round1, round2),
+            emptyStep
+        )
+        val proPlus = merged.models.first { it.displayModel.contains("Y300 Pro+") }
+        assertEquals(2, proPlus.hitCount)
+        assertEquals(FitmentTier.DIRECT, proPlus.tier)
+        assertEquals(listOf("universaldisplay.in", "combodekho.com"), proPlus.sources)
+        assertEquals(proPlus.displayModel, merged.models.first().displayModel) // hitCount DESC first
+        assertTrue(merged.models.any { it.displayModel == "iQOO Z9 5G" && it.crossBrandRelation == CrossBrandRelation.SIBLING_BRAND })
+        assertTrue(merged.models.size >= round1.models.size + 1)
+    }
 }

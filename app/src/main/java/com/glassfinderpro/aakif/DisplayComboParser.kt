@@ -17,6 +17,62 @@ import java.util.Locale
  * 5. Reject noise strictly on cleaned chunks and deduplicate variants safely (`Pro+` ↔ `Pro Plus`,
  *    bare ↔ `5G`, while keeping `V50` ≠ `V50e`, `A3` ≠ `A3x` ≠ `A3s`, `4G` ≠ `5G` separate).
  */
+@androidx.compose.runtime.Immutable
+enum class FitmentTier(val rank: Int, val label: String) {
+    DIRECT(3, "Direct"),
+    UNIVERSAL(2, "Universal"),
+    VERIFY(1, "Verify IC");
+
+    companion object {
+        fun fromTierTag(raw: String?, isCoverPart: Boolean = false): FitmentTier {
+            val lower = raw?.trim()?.lowercase(Locale.US).orEmpty()
+            return when {
+                lower.contains("direct") -> DIRECT
+                lower.contains("universal") -> UNIVERSAL
+                lower.contains("verify") -> VERIFY
+                isCoverPart -> VERIFY
+                else -> VERIFY
+            }
+        }
+    }
+}
+
+@androidx.compose.runtime.Immutable
+data class NormalizedDeviceMatch(
+    val displayModel: String,
+    val lookupSlug: String,
+    val dedupKey: String,
+    val brand: String,
+    val canonicalBrand: String,
+    val crossBrandRelation: CrossBrandRelation,
+    val tier: FitmentTier,
+    val hitCount: Int = 1,
+    val sources: List<String> = emptyList()
+) {
+    fun toCompatibleComboModel(isCoverPart: Boolean = false): CompatibleComboModel =
+        CompatibleComboModel(
+            name = displayModel,
+            confidence = if (tier == FitmentTier.DIRECT) ComboConfidence.SAME_CODE else ComboConfidence.VERIFY_FLEX,
+            tierTag = when (tier) {
+                FitmentTier.DIRECT -> "Direct"
+                FitmentTier.UNIVERSAL -> "Universal"
+                FitmentTier.VERIFY -> if (isCoverPart) "Verify Cutout" else "Verify IC"
+            },
+            hitCount = hitCount,
+            canonicalBrand = canonicalBrand,
+            crossBrandRelation = crossBrandRelation
+        )
+}
+
+@androidx.compose.runtime.Immutable
+data class NormalizedPartSchema(
+    val masterModel: String,
+    val models: List<NormalizedDeviceMatch> = emptyList(),
+    val partCodes: List<String> = emptyList(),
+    val sources: List<String> = emptyList(),
+    val notes: List<String> = emptyList()
+)
+
 object DisplayComboParser {
 
     // --- All Regex instances compiled ONCE at top level ---
@@ -374,10 +430,23 @@ object DisplayComboParser {
         "lcd", "display", "combo", "battery", "board", "original"
     )
 
+    private val HTML_BLOCK_TAG_REGEX = Regex(
+        """(?is)<(?:style|script|noscript|svg|template)\b[^>]*>.*?</(?:style|script|noscript|svg|template)>"""
+    )
+    private val HTML_TAG_NOISE_REGEX = Regex(
+        """(?i)(?:</?(?:style|script|noscript|svg|meta|link|div|span|iframe|object|embed)\b|function\s*\(|window\.|document\.|queryselector|getcomputedstyle)"""
+    )
     private val CSS_HARD_SYNTAX_REGEX = Regex(
-        """(?:[{};#]|rgba\s*\(|-webkit-|-moz-|font-size|font-weight|background-color|border-radius|margin-|padding-|line-height|\b\d+(?:\.\d+)?(?:px|rem|em)\b|\b(?:px|rem|em)\b)""",
+        """(?:[{};#]|rgba\s*\(|rgb\s*\(|hsl\s*\(|var\s*\(--|calc\s*\(|@media|@keyframes|-webkit-|-moz-|font-size|font-weight|background-color|border-radius|margin-|padding-|line-height|display\s*:|visibility\s*:|position\s*:|z-index\s*:|overflow\s*:|flex-direction\s*:|align-items\s*:|justify-content\s*:|\b\d+(?:\.\d+)?(?:px|rem|em)\b|\b(?:px|rem|em)\b)""",
         RegexOption.IGNORE_CASE
     )
+    // Line-level CSS check intentionally allows ";" alone so valid "Model1; Model2" lists split first.
+    private val CSS_LINE_NOISE_REGEX = Regex(
+        """(?:[{}#]|rgba\s*\(|rgb\s*\(|hsl\s*\(|var\s*\(--|calc\s*\(|@media|@keyframes|-webkit-|-moz-|font-size|font-weight|background-color|border-radius|margin-|padding-|line-height|display\s*:|visibility\s*:|position\s*:|z-index\s*:|overflow\s*:|flex-direction\s*:|align-items\s*:|justify-content\s*:|\b\d+(?:\.\d+)?(?:px|rem|em)\b|\b(?:px|rem|em)\b)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val LEADING_MOTO_SLUG_REGEX = Regex("""^moto\s+""", RegexOption.IGNORE_CASE)
+    private val ALL_PAREN_OR_BRACKET_REGEX = Regex("""\s*(?:\([^()]*\)|\[[^\[\]]*])""")
     private val ACCESSORY_WORDS_REGEX = Regex(
         """\b(?:back\s+cover|flip\s+cover|case|pouch|bumper|tempered\s+glass|screen\s+guard|combo|folder|display|battery|charger|cable|skin|film)\b""",
         RegexOption.IGNORE_CASE
@@ -593,13 +662,16 @@ object DisplayComboParser {
         val queryIsCode = looksLikePartCode(modelKey)
         val masterBrand = extractLeadingBrandAndSeries(displayModel).brand
 
-        val cleanedLines = rawText
+        val sanitizedRawText = stripHtmlAndScriptBlocks(rawText)
+
+        val cleanedLines = sanitizedRawText
             .replace("\r\n", "\n")
             .replace('\r', '\n')
             .lineSequence()
             .map { stripTrailingDomain(it.trim().replace(MULTI_SPACE, " ")) }
             .filter { line ->
                 line.length in 3..600 &&
+                    !containsScriptOrCssNoise(line) &&
                     !isPromptEcho(line) &&
                     !isUiNoiseLine(line) &&
                     !isReferenceDatabaseLine(line) &&
@@ -611,19 +683,20 @@ object DisplayComboParser {
         val effectiveStructuredBullets: List<ExtractedBulletItem> = if (bulletItems.isNotEmpty()) {
             bulletItems.map {
                 it.copy(
-                    text = stripTrailingDomain(it.text.trim().replace(MULTI_SPACE, " ")),
-                    sectionHeading = it.sectionHeading.trim().replace(MULTI_SPACE, " ")
+                    text = stripTrailingDomain(stripHtmlAndScriptBlocks(it.text).trim().replace(MULTI_SPACE, " ")),
+                    sectionHeading = stripHtmlAndScriptBlocks(it.sectionHeading).trim().replace(MULTI_SPACE, " ")
                 )
             }
         } else {
             bullets.map {
                 ExtractedBulletItem(
-                    text = stripTrailingDomain(it.trim().replace(MULTI_SPACE, " ")),
+                    text = stripTrailingDomain(stripHtmlAndScriptBlocks(it).trim().replace(MULTI_SPACE, " ")),
                     sectionHeading = ""
                 )
             }
         }.filter { b ->
             b.text.length in 3..600 &&
+                !containsScriptOrCssNoise(b.text) &&
                 !isPromptEcho(b.text) &&
                 !isUiNoiseLine(b.text) &&
                 !isReferenceDatabaseLine(b.text) &&
@@ -634,17 +707,22 @@ object DisplayComboParser {
 
         val cleanedBulletTexts = effectiveStructuredBullets.map { it.text }
 
-        val rawCodeLines = rawText
+        val rawCodeLines = sanitizedRawText
             .replace("\r\n", "\n")
             .replace('\r', '\n')
             .lineSequence()
             .map { stripTrailingDomain(it.trim().replace(MULTI_SPACE, " ")) }
-            .filter { it.length in 3..600 && !isPromptEcho(it) && !isUiNoiseLine(it) }
+            .filter { line ->
+                line.length in 3..600 &&
+                    !containsScriptOrCssNoise(line) &&
+                    !isPromptEcho(line) &&
+                    !isUiNoiseLine(line)
+            }
             .toList()
 
         // STAGE 1: Separate code-list bullets & OEM/chassis/battery/board codes BEFORE prose/junk rejection
         val extractedCodes = extractPartCodes(cleanedBulletTexts + cleanedLines + rawCodeLines)
-            .filter { !queryIsCode || !it.equals(modelKey, ignoreCase = true) }
+            .filter { (!queryIsCode || !it.equals(modelKey, ignoreCase = true)) && !isIpRating(it) }
 
         val joinedForPanel = (cleanedBulletTexts + cleanedLines).joinToString(" ")
         val panelMatch = PANEL_REGEX.find(joinedForPanel)?.value?.let { raw ->
@@ -805,9 +883,10 @@ object DisplayComboParser {
                 rawBodyForChecks
             }
 
-            // Reject shopping/price/refusal/release junk on the cleaned body
+            // Reject shopping/price/refusal/release/CSS/script junk on the cleaned body
+            // (allow ";" ONLY as a multi-model separator until splitMultiModelBullet splits it)
             if (bodyForChecks.length < 3 || bodyForChecks.endsWith('.')) return
-            if (containsJunk(bodyForChecks)) return
+            if (containsJunk(bodyForChecks, allowSemicolonSeparator = true)) return
             val hasPhoneBrandInLine = PHONE_BRAND_REGEX.containsMatchIn(bodyForChecks)
             if (parenResult.preservedTag == null && !hasPhoneBrandInLine && containsHardRejectMarker(lineAfterColon)) return
 
@@ -1667,15 +1746,33 @@ object DisplayComboParser {
         }
     }
 
+    fun stripHtmlAndScriptBlocks(raw: String): String {
+        if (raw.isEmpty() || !raw.contains('<')) return raw
+        return raw.replace(HTML_BLOCK_TAG_REGEX, " ")
+    }
+
+    fun containsScriptOrCssNoise(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return false
+        return HTML_TAG_NOISE_REGEX.containsMatchIn(trimmed) ||
+            CSS_LINE_NOISE_REGEX.containsMatchIn(trimmed)
+    }
+
     private fun containsCssSyntax(raw: String): Boolean {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return false
-        return CSS_HARD_SYNTAX_REGEX.containsMatchIn(trimmed)
+        return HTML_TAG_NOISE_REGEX.containsMatchIn(trimmed) ||
+            CSS_HARD_SYNTAX_REGEX.containsMatchIn(trimmed)
     }
 
-    private fun containsJunk(raw: String): Boolean {
+    private fun containsJunk(raw: String, allowSemicolonSeparator: Boolean = false): Boolean {
         val lower = raw.lowercase(Locale.US)
-        if (containsCssSyntax(raw)) return true
+        val hasCssOrScript = if (allowSemicolonSeparator) {
+            containsScriptOrCssNoise(raw)
+        } else {
+            containsCssSyntax(raw)
+        }
+        if (hasCssOrScript) return true
         if (RELEASED_YEAR_REGEX.containsMatchIn(raw)) return true
         if (RATING_PAREN_REGEX.containsMatchIn(raw)) return true
         if (MM_VALUE_REGEX.containsMatchIn(raw)) return true
@@ -2009,5 +2106,220 @@ object DisplayComboParser {
             return modelCode
         }
         return ""
+    }
+
+    /**
+     * Produces a clean GSMArena / Smartprix lookup slug for photo & spec hydration while
+     * preserving the richer display label (including `(China)`, `(V2321)`, `[G]`, `Moto`) in UI.
+     */
+    fun buildLookupSlug(model: String): String {
+        val stripped = model
+            .trim()
+            .replace(ALL_PAREN_OR_BRACKET_REGEX, " ")
+            .replace(MULTI_SPACE, " ")
+            .trim()
+        if (stripped.isEmpty()) return ""
+        val expandedMoto = if (LEADING_MOTO_SLUG_REGEX.containsMatchIn(stripped)) {
+            "Motorola " + stripped.replaceFirst(LEADING_MOTO_SLUG_REGEX, "")
+        } else {
+            stripped
+        }
+        return expandedMoto
+            .replace("+", " Plus ")
+            .replace(MULTI_SPACE, " ")
+            .trim()
+    }
+
+    /**
+     * Ranks extracted OEM hardware codes so genuine battery/board codes (`B-`, `BLP`, `EB-B`,
+     * `HQ-`, `BM`, `BN`, `BP`, `SB18`, `BA`, `BB`) ALWAYS precede chassis/phone SKUs
+     * (`V2407`, `I2214`, `CPH2725`, `RMX3890`, `SM-A546B`), while rejecting IP ratings.
+     */
+    fun prioritizePivotCodes(
+        codes: List<String>,
+        limit: Int = 2,
+        isCoverPart: Boolean = false,
+        queryModel: String = "",
+        alreadyPivoted: Set<String> = emptySet()
+    ): List<String> {
+        if (limit <= 0) return emptyList()
+        val normQuery = if (queryModel.isNotBlank()) normalizeModelKey(queryModel) else ""
+        val pivotedUpper = alreadyPivoted.map { it.trim().uppercase(Locale.US) }.toSet()
+        val filtered = codes
+            .map { it.trim().uppercase(Locale.US) }
+            .filter { code ->
+                code.length >= 4 &&
+                    code !in pivotedUpper &&
+                    (normQuery.isEmpty() || !code.equals(normQuery, ignoreCase = true)) &&
+                    !isIpRating(code) &&
+                    code !in EXCLUDED_PART_CODES
+            }
+            .distinct()
+
+        if (isCoverPart) {
+            return filtered
+                .filter { isRealHardwareOrModelSku(it) }
+                .sortedBy { if (looksLikePartCode(it)) 0 else 1 }
+                .take(limit)
+        }
+
+        return filtered
+            .filter { isKnownOemPartCode(it) || isRealHardwareOrModelSku(it) || looksLikePartCode(it) }
+            .sortedBy { code ->
+                when {
+                    isKnownOemPartCode(code) -> 0
+                    isRealHardwareOrModelSku(code) && looksLikePartCode(code) -> 1
+                    looksLikePartCode(code) -> 2
+                    else -> 3
+                }
+            }
+            .take(limit)
+    }
+
+    /**
+     * Strict schema-normalizing entry point that strips CSS/script/tag/prose noise, preserves
+     * `(China)`, `(India)`, `(Global)`, `(20xx)`, and `[G]` tags in `dedupKey`, maps `Moto` ↔
+     * `Motorola` canonically, classifies cross-brand relations, builds `lookupSlug` values, and
+     * sorts by `hitCount DESC`, `tier.rank DESC`, `crossBrandRelation.ordinal ASC`, `displayModel ASC`.
+     */
+    fun parseAndNormalize(
+        masterModel: String,
+        rawLines: List<String>,
+        rawSources: List<String> = emptyList(),
+        defaultTier: FitmentTier = FitmentTier.VERIFY,
+        isCoverPart: Boolean = false
+    ): NormalizedPartSchema {
+        val cleanMaster = normalizeModelKey(masterModel)
+        val displayMaster = cleanMaster.ifBlank { masterModel.trim().uppercase(Locale.US) }
+        val sanitizedLines = rawLines
+            .map { stripHtmlAndScriptBlocks(it).trim() }
+            .filter { it.isNotEmpty() && !containsScriptOrCssNoise(it) }
+        val cleanSources = rawSources
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !containsScriptOrCssNoise(it) }
+            .distinct()
+
+        val extracted = extractComboResult(
+            rawText = sanitizedLines.joinToString("\n"),
+            queryModel = displayMaster,
+            partType = ComboPartType.DISPLAY_COMBO,
+            sourceUrl = "",
+            bullets = sanitizedLines,
+            defaultTierTag = when (defaultTier) {
+                FitmentTier.DIRECT -> "Direct"
+                FitmentTier.UNIVERSAL -> "Universal"
+                FitmentTier.VERIFY -> if (isCoverPart) "Verify Cutout" else "Verify IC"
+            },
+            isCoverPart = isCoverPart
+        )
+
+        val normalizedModels = extracted.compatibleModels
+            .map { item ->
+                val canonBrand = item.canonicalBrand.ifBlank { canonicalBrandKey(item.name) }
+                val readableBrand = extractLeadingBrandAndSeries(item.name).brand
+                    ?: BRAND_CANONICAL_MAP[canonBrand]
+                    ?: canonBrand.replaceFirstChar { it.titlecase(Locale.US) }
+                val tier = if (item.tierTag.isNullOrBlank()) {
+                    defaultTier
+                } else {
+                    FitmentTier.fromTierTag(item.tierTag, isCoverPart = isCoverPart)
+                }
+                val relation = resolveCrossBrandRelation(displayMaster, item.name)
+                NormalizedDeviceMatch(
+                    displayModel = item.name,
+                    lookupSlug = buildLookupSlug(item.name),
+                    dedupKey = dedupComparisonKey(item.name),
+                    brand = readableBrand,
+                    canonicalBrand = canonBrand,
+                    crossBrandRelation = relation,
+                    tier = tier,
+                    hitCount = item.hitCount.coerceAtLeast(1),
+                    sources = cleanSources
+                )
+            }
+
+        val fresh = NormalizedPartSchema(
+            masterModel = displayMaster,
+            models = normalizedModels,
+            partCodes = extracted.partCodes.filter { !isIpRating(it) }.distinctBy { it.uppercase(Locale.US) },
+            sources = cleanSources,
+            notes = extracted.notes.lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !containsScriptOrCssNoise(it) }
+                .distinct()
+                .take(4)
+                .toList()
+        )
+        return mergeNormalizedSchemas(NormalizedPartSchema(masterModel = displayMaster), fresh)
+    }
+
+    /**
+     * Cumulatively unions two [NormalizedPartSchema] snapshots by `dedupKey`, summing `hitCount`,
+     * keeping the highest [FitmentTier], preserving the richer `displayModel`, unioning `sources`,
+     * `partCodes`, and `notes`, and sorting strictly by `hitCount DESC`, `tier.rank DESC`,
+     * `crossBrandRelation.ordinal ASC`, `displayModel ASC`.
+     */
+    fun mergeNormalizedSchemas(
+        existing: NormalizedPartSchema,
+        incoming: NormalizedPartSchema
+    ): NormalizedPartSchema {
+        val byKey = linkedMapOf<String, NormalizedDeviceMatch>()
+
+        fun absorb(item: NormalizedDeviceMatch, sumHits: Boolean) {
+            val key = item.dedupKey.ifBlank { dedupComparisonKey(item.displayModel) }
+            val prev = byKey[key]
+            if (prev == null) {
+                byKey[key] = item.copy(dedupKey = key, sources = item.sources.distinct())
+            } else {
+                val bestDisplay = when {
+                    prev.displayModel.contains("Pro+", ignoreCase = true) -> prev.displayModel
+                    item.displayModel.contains("Pro+", ignoreCase = true) -> item.displayModel
+                    item.displayModel.length > prev.displayModel.length -> item.displayModel
+                    else -> prev.displayModel
+                }
+                val bestTier = if (item.tier.rank > prev.tier.rank) item.tier else prev.tier
+                val bestRelation = if (prev.crossBrandRelation.ordinal <= item.crossBrandRelation.ordinal) {
+                    prev.crossBrandRelation
+                } else {
+                    item.crossBrandRelation
+                }
+                byKey[key] = prev.copy(
+                    displayModel = bestDisplay,
+                    lookupSlug = buildLookupSlug(bestDisplay).ifBlank { prev.lookupSlug },
+                    brand = prev.brand.ifBlank { item.brand },
+                    canonicalBrand = prev.canonicalBrand.ifBlank { item.canonicalBrand },
+                    crossBrandRelation = bestRelation,
+                    tier = bestTier,
+                    hitCount = if (sumHits) prev.hitCount + item.hitCount.coerceAtLeast(1) else maxOf(prev.hitCount, item.hitCount),
+                    sources = (prev.sources + item.sources).distinct()
+                )
+            }
+        }
+
+        existing.models.forEach { absorb(it, sumHits = false) }
+        val seenIncomingKeys = mutableSetOf<String>()
+        incoming.models.forEach { item ->
+            val key = item.dedupKey.ifBlank { dedupComparisonKey(item.displayModel) }
+            val shouldSum = seenIncomingKeys.add(key)
+            absorb(item, sumHits = shouldSum)
+        }
+
+        val sortedModels = byKey.values.sortedWith(
+            compareByDescending<NormalizedDeviceMatch> { it.hitCount }
+                .thenByDescending { it.tier.rank }
+                .thenBy { it.crossBrandRelation.ordinal }
+                .thenBy { it.displayModel.lowercase(Locale.US) }
+        )
+
+        return NormalizedPartSchema(
+            masterModel = existing.masterModel.ifBlank { incoming.masterModel },
+            models = sortedModels,
+            partCodes = (existing.partCodes + incoming.partCodes)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !isIpRating(it) }
+                .distinctBy { it.uppercase(Locale.US) },
+            sources = (existing.sources + incoming.sources).distinct(),
+            notes = (existing.notes + incoming.notes).distinct().take(4)
+        )
     }
 }

@@ -524,6 +524,7 @@ fun DisplayComboScreen(
     var accumulatedNotes by remember { mutableStateOf<List<String>>(emptyList()) }
     var accumulatedPanelSummary by remember { mutableStateOf("") }
     var accumulatedExcerpt by remember { mutableStateOf("") }
+    var accumulatedSchema by remember(partGroup) { mutableStateOf<NormalizedPartSchema?>(null) }
 
     var isSearching by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("Step 1/5 • Finding models…") }
@@ -641,8 +642,9 @@ fun DisplayComboScreen(
                 semaphore.withPermit {
                     try {
                         if (!isActive || isDisposed.get()) return@withPermit
+                        val lookupSlug = DisplayComboParser.buildLookupSlug(modelName).ifBlank { modelName }
                         val spec = try {
-                            gsmRepo.getOrFetchDeviceSpec(modelName)
+                            gsmRepo.getOrFetchDeviceSpec(lookupSlug)
                         } catch (ce: CancellationException) {
                             throw ce
                         } catch (_: Throwable) {
@@ -763,7 +765,10 @@ fun DisplayComboScreen(
                 .take(16)
         }
         if (payloadSources.isNotEmpty()) {
-            accumulatedSources = (accumulatedSources + payloadSources).distinct().take(30)
+            val cleanSources = payloadSources.filter { !DisplayComboParser.containsScriptOrCssNoise(it) }
+            if (cleanSources.isNotEmpty()) {
+                accumulatedSources = (accumulatedSources + cleanSources).distinct().take(30)
+            }
         }
         if (parsed.notes.isNotBlank()) {
             val newNotes = parsed.notes.lineSequence()
@@ -812,9 +817,19 @@ fun DisplayComboScreen(
                 defaultTierTag = roundSpec?.defaultTierTag
             )
         }
+        val mergedSchema = withContext(Dispatchers.Default) {
+            DisplayComboEngine.parseAndMergeNormalizedStep(
+                existing = accumulatedSchema,
+                masterModel = targetModel,
+                payload = payload,
+                roundSpec = roundSpec,
+                isCoverPart = targetPart.isCover
+            )
+        }
+        accumulatedSchema = mergedSchema
         return mergeExtractedResultIntoAccumulator(
             parsed = parsed,
-            payloadSources = payload.sources,
+            payloadSources = mergedSchema.sources.ifEmpty { payload.sources },
             roundSpec = roundSpec
         )
     }
@@ -1271,6 +1286,7 @@ fun DisplayComboScreen(
         accumulatedNotes = emptyList()
         accumulatedPanelSummary = ""
         accumulatedExcerpt = ""
+        accumulatedSchema = null
 
         sweepQueue = plan
         sweepCompletedRounds = 0
