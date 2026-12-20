@@ -232,8 +232,8 @@ object DisplayComboEngine {
         "pagead"
     )
 
-    const val PROBE_INTERVAL_MS = 400L
-    const val POLL_INTERVAL_MS = 400L
+    const val PROBE_INTERVAL_MS = 350L
+    const val POLL_INTERVAL_MS = 350L
     const val HARD_TIMEOUT_MS = 12_000L
     const val PER_PROMPT_TIMEOUT_MS = 12_000L
     const val LANE_STAGGER_DELAY_MS = 900L
@@ -821,10 +821,28 @@ object DisplayComboEngine {
                 var countBadgeRegex = /^\+\d+$/;
                 var trailingDomainRegex = /\s+[a-z0-9.-]+\.(?:in|com|net|org|co\.in)(?:\s*\+\d+)?\s*$/i;
                 var leadingBulletRegex = /^[•\-*▪▸→·]\s*/;
-                var phoneBrandHint = /\b(oppo|vivo|realme|redmi|xiaomi|poco|samsung|galaxy|oneplus|iqoo|motorola|moto|infinix|tecno|itel|honor|huawei|nokia|nothing|cmf|lava|pixel|asus|zte|nubia|lenovo|sony|meizu)\b/i;
+                var phoneBrandHint = /\b(oppo|vivo|realme|redmi|xiaomi|poco|samsung|galaxy|oneplus|iqoo|motorola|moto|infinix|tecno|itel|honor|huawei|nokia|nothing|cmf|lava|pixel|asus|rog|zte|nubia|lenovo|sony|meizu|ipad|iphone|apple|hmd|micromax|tcl|alcatel|lg|htc|sharp)\b/i;
                 var proseVerbRegex = /(?:\s+(?:uses|has|have|is|are|was|were|can|could|will|would|should|shares|features|comes|fits|works|listed|means|differs|requires)\s+|\b(?:database|databases|reference|references)\b)/i;
                 var referenceDbRegex = /(?:full reference database|reference databases|universal display and combodekho|combodekho and universal display)/i;
                 var inlineDomainRegex = /\b([a-z0-9.-]+\.(?:in|com|net|org|co\.in))\b/gi;
+                var cssHardTokenRegex = /(?:[{}]|rgba\s*\(|-webkit-|-moz-|font-size|font-weight|background-color|border-radius|margin-|padding-|line-height|#[0-9a-f]{3,8}\b)/i;
+                var cssUnitRegex = /\b\d+(?:\.\d+)?(?:px|rem|em)\b/i;
+                var cssPropPairRegex = /(?:^|[\s;])[a-z-]{2,}\s*:\s*[^;]{1,}(?:;|$)/i;
+                var cssTagSet = { style: 1, script: 1, noscript: 1, template: 1, svg: 1, meta: 1, link: 1 };
+
+                function isCssLine(s) {
+                    if (!s) return false;
+                    if (cssHardTokenRegex.test(s)) return true;
+                    if (cssUnitRegex.test(s)) return true;
+                    if (s.indexOf(';') !== -1 && (s.indexOf(':') !== -1 || /color|font|margin|padding|border|display|position|width|height/i.test(s))) {
+                        return true;
+                    }
+                    if (s.indexOf('#') !== -1) return true;
+                    if (cssPropPairRegex.test(s) && /color|font|margin|padding|border|display|position|align|flex|grid|width|height|background|opacity|z-index|overflow/i.test(s)) {
+                        return true;
+                    }
+                    return false;
+                }
 
                 function isEcho(s) {
                     var l = (s || '').toLowerCase();
@@ -848,22 +866,29 @@ object DisplayComboEngine {
                     while (cur) {
                         if (cur.nodeType === 1) {
                             var tag = (cur.tagName || '').toLowerCase();
-                            if (tag === 'header' || tag === 'nav' || tag === 'footer' ||
+                            if (cssTagSet[tag] || tag === 'header' || tag === 'nav' || tag === 'footer' ||
                                 tag === 'form' || tag === 'input' || tag === 'textarea') {
+                                return true;
+                            }
+                            if (cur.hasAttribute && cur.hasAttribute('hidden')) {
                                 return true;
                             }
                             var role = (cur.getAttribute('role') || '').toLowerCase();
                             if (role === 'search' || role === 'navigation' || role === 'complementary' || role === 'banner') {
                                 return true;
                             }
-                            if (tag !== 'body' && tag !== 'html' && tag !== 'main') {
-                                try {
-                                    var cs = window.getComputedStyle(cur);
-                                    if (cs && (cs.overflowX === 'auto' || cs.overflowX === 'scroll')) {
+                            try {
+                                var cs = window.getComputedStyle(cur);
+                                if (cs) {
+                                    if (cs.display === 'none' || cs.visibility === 'hidden') {
                                         return true;
                                     }
-                                } catch (_csErr) {}
-                            }
+                                    if (tag !== 'body' && tag !== 'html' && tag !== 'main' &&
+                                        (cs.overflowX === 'auto' || cs.overflowX === 'scroll')) {
+                                        return true;
+                                    }
+                                }
+                            } catch (_csErr) {}
                         }
                         if (cur.parentNode) {
                             cur = cur.parentNode;
@@ -1061,13 +1086,20 @@ object DisplayComboEngine {
                 function cleanCandidateText(li) {
                     var clone = li.cloneNode(true);
 
-                    // 1. Remove ONLY <sup/> citation superscripts and vector <svg/> icons
-                    var alwaysNoise = clone.querySelectorAll('sup, svg');
+                    // 1. Remove style/script/noscript/template/svg/meta/link tags, superscripts, and hidden nodes
+                    var alwaysNoise = clone.querySelectorAll('style, script, noscript, template, svg, meta, link, sup');
                     for (var n = alwaysNoise.length - 1; n >= 0; n--) {
                         var ne = alwaysNoise[n];
-                        var neText = (ne.textContent || '').trim();
-                        if (isDomainOrCountBadge(neText)) pushSource(neText);
+                        var neTag = (ne.tagName || '').toLowerCase();
+                        if (neTag === 'sup') {
+                            var neText = (ne.textContent || '').trim();
+                            if (isDomainOrCountBadge(neText)) pushSource(neText);
+                        }
                         if (ne.parentNode) ne.parentNode.removeChild(ne);
+                    }
+                    var hiddenInline = clone.querySelectorAll('[hidden], [style*="display:none"], [style*="display: none"], [style*="visibility:hidden"], [style*="visibility: hidden"]');
+                    for (var h = hiddenInline.length - 1; h >= 0; h--) {
+                        if (hiddenInline[h].parentNode) hiddenInline[h].parentNode.removeChild(hiddenInline[h]);
                     }
 
                     // 2. Remove source-badge elements that wrap <img> AND contain only site name / +N / empty text
@@ -1169,6 +1201,7 @@ object DisplayComboEngine {
                     if (isSkippedHeading(heading)) continue;
                     var text = cleanCandidateText(li);
                     if (text.length < 3 || text.length > 600) continue;
+                    if (isCssLine(text)) continue;
                     if (referenceDbRegex.test(text)) {
                         harvestReferenceSources(text, li);
                         continue;
@@ -1202,7 +1235,7 @@ object DisplayComboEngine {
                     var rowParts = [];
                     for (var cIdx = 0; cIdx < cells.length; cIdx++) {
                         var cellText = cleanCandidateText(cells[cIdx]);
-                        if (cellText && !isEcho(cellText) && !shoppingCardRegex.test(cellText)) {
+                        if (cellText && !isEcho(cellText) && !isCssLine(cellText) && !shoppingCardRegex.test(cellText)) {
                             rowParts.push(cellText);
                         }
                     }
@@ -1245,7 +1278,7 @@ object DisplayComboEngine {
                     var isSlashModelRun = blkRaw.indexOf('/') !== -1 && phoneBrandHint.test(blkRaw);
                     if (!isBulletBlock && !isColonSeriesBlock && !isSlashModelRun) continue;
                     var blkClean = cleanCandidateText(blk);
-                    if (blkClean.length < 4 || blkClean.length > 600 || isEcho(blkClean) || referenceDbRegex.test(blkClean)) continue;
+                    if (blkClean.length < 4 || blkClean.length > 600 || isEcho(blkClean) || isCssLine(blkClean) || referenceDbRegex.test(blkClean)) continue;
                     var blkHeading = findSectionHeadingForListItem(blk);
                     if (isSkippedHeading(blkHeading)) continue;
                     var bkKey = blkHeading.toLowerCase() + '||' + blkClean.toLowerCase();
@@ -1270,7 +1303,7 @@ object DisplayComboEngine {
                 var activeTextHeading = '';
                 for (var l = 0; l < mainLines.length; l++) {
                     var ln = (mainLines[l] || '').replace(/[\u00A0\s]+/g, ' ').trim();
-                    if (ln.length < 3 || isEcho(ln) || shoppingCardRegex.test(ln)) continue;
+                    if (ln.length < 3 || isEcho(ln) || isCssLine(ln) || shoppingCardRegex.test(ln)) continue;
                     if (referenceDbRegex.test(ln)) {
                         harvestReferenceSources(ln, null);
                         continue;
@@ -1288,7 +1321,7 @@ object DisplayComboEngine {
                         }
                         candidate = candidate.replace(/\s+\+\d+\s*$/, '').trim();
                         var normCandKey = candidate.toLowerCase();
-                        if (candidate.length >= 3 && candidate.length <= 600 && !isEcho(candidate) && !shoppingCardRegex.test(candidate) && !referenceDbRegex.test(candidate)) {
+                        if (candidate.length >= 3 && candidate.length <= 600 && !isEcho(candidate) && !isCssLine(candidate) && !shoppingCardRegex.test(candidate) && !referenceDbRegex.test(candidate)) {
                             var ck = (activeTextHeading.toLowerCase() + '||' + normCandKey);
                             if (!seenItems[ck] && !seenItemTexts[normCandKey]) {
                                 seenItems[ck] = true;
@@ -1598,7 +1631,7 @@ object DisplayComboEngine {
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
                 val name = o.optString("name").trim()
-                if (name.isEmpty()) continue
+                if (name.isEmpty() || !DisplayComboParser.isValidDeviceModelName(name)) continue
                 val confName = o.optString("confidence")
                 val conf = ComboConfidence.entries.firstOrNull { it.name == confName } ?: ComboConfidence.VERIFY_FLEX
                 val marketTag = o.optString("marketTag").trim().takeIf { it.isNotEmpty() }

@@ -18,7 +18,10 @@ fun CoversScreen(
     embeddedInShell: Boolean = false,
     initialQuery: String? = null,
     initialPart: SparePartType = SparePartType.BACK_COVER,
-    initialLookupNonce: Int = 0
+    initialLookupNonce: Int = 0,
+    onFindTemperedGlass: (String) -> Unit = {},
+    onFindSpareParts: (String, SparePartType) -> Unit = { _, _ -> },
+    onFindCover: (String, SparePartType) -> Unit = { _, _ -> }
 ) {
     DisplayComboScreen(
         showSnackbar = showSnackbar,
@@ -27,6 +30,9 @@ fun CoversScreen(
         initialQuery = initialQuery,
         initialPart = if (initialPart.isCover) initialPart else SparePartType.BACK_COVER,
         initialLookupNonce = initialLookupNonce,
-        partGroup = PartGroup.COVER
+        partGroup = PartGroup.COVER,
+        onFindTemperedGlass = onFindTemperedGlass,
+        onFindSpareParts = onFindSpareParts,
+        onFindCover = onFindCover
     )
 }

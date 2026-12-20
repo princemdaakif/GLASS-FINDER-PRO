@@ -294,6 +294,9 @@ class MainActivity : ComponentActivity() {
                 var sparePartsInitialQuery by remember { mutableStateOf<String?>(null) }
                 var sparePartsInitialPart by remember { mutableStateOf(SparePartType.DISPLAY) }
                 var sparePartsLookupNonce by remember { mutableIntStateOf(0) }
+                var coversInitialQuery by remember { mutableStateOf<String?>(null) }
+                var coversInitialPart by remember { mutableStateOf(SparePartType.BACK_COVER) }
+                var coversLookupNonce by remember { mutableIntStateOf(0) }
                 var activeTool by remember { mutableStateOf<AppToolId?>(null) }
                 var activeToolArg by remember { mutableStateOf<String?>(null) }
                 var openedToolFromHub by remember { mutableStateOf(false) }
@@ -320,6 +323,16 @@ class MainActivity : ComponentActivity() {
                     activeToolArg = null
                     openedToolFromHub = false
                     selectSection(AppSection.SPARE_PARTS)
+                }
+
+                val openCoverLookup: (String, SparePartType) -> Unit = { modelName, part ->
+                    coversInitialQuery = modelName.trim()
+                    coversInitialPart = if (part.isCover) part else SparePartType.BACK_COVER
+                    coversLookupNonce++
+                    activeTool = null
+                    activeToolArg = null
+                    openedToolFromHub = false
+                    selectSection(AppSection.COVERS)
                 }
 
                 // Launchers for tapping the "Update ready, tap to install" notification directly from foreground Activity
@@ -1197,7 +1210,17 @@ class MainActivity : ComponentActivity() {
                                                         embeddedInShell = true,
                                                         initialQuery = sparePartsInitialQuery,
                                                         initialPart = sparePartsInitialPart,
-                                                        initialLookupNonce = sparePartsLookupNonce
+                                                        initialLookupNonce = sparePartsLookupNonce,
+                                                        onFindTemperedGlass = { modelName ->
+                                                            selectSection(AppSection.GLASS_FINDER)
+                                                            executeUnifiedSearch(modelName)
+                                                        },
+                                                        onFindSpareParts = { modelName, part ->
+                                                            openSparePart(modelName, part)
+                                                        },
+                                                        onFindCover = { modelName, part ->
+                                                            openCoverLookup(modelName, part)
+                                                        }
                                                     )
                                                 }
                                             }
@@ -1208,7 +1231,20 @@ class MainActivity : ComponentActivity() {
                                                             scope.launch { snackbarHostState.showSnackbar(msg) }
                                                         },
                                                         onBackClick = { selectSection(AppSection.GLASS_FINDER) },
-                                                        embeddedInShell = true
+                                                        embeddedInShell = true,
+                                                        initialQuery = coversInitialQuery,
+                                                        initialPart = coversInitialPart,
+                                                        initialLookupNonce = coversLookupNonce,
+                                                        onFindTemperedGlass = { modelName ->
+                                                            selectSection(AppSection.GLASS_FINDER)
+                                                            executeUnifiedSearch(modelName)
+                                                        },
+                                                        onFindSpareParts = { modelName, part ->
+                                                            openSparePart(modelName, part)
+                                                        },
+                                                        onFindCover = { modelName, part ->
+                                                            openCoverLookup(modelName, part)
+                                                        }
                                                     )
                                                 }
                                             }

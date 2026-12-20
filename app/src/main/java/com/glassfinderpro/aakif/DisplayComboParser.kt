@@ -122,6 +122,7 @@ object DisplayComboParser {
         "realme" to "Realme",
         "google" to "Google",
         "iphone" to "iPhone",
+        "ipad" to "iPad",
         "apple" to "Apple",
         "honor" to "Honor",
         "tecno" to "Tecno",
@@ -355,8 +356,21 @@ object DisplayComboParser {
         "lcd", "display", "combo", "battery", "board", "original"
     )
 
+    private val CSS_HARD_SYNTAX_REGEX = Regex(
+        """(?:[{};#]|rgba\s*\(|-webkit-|-moz-|font-size|font-weight|background-color|border-radius|margin-|padding-|line-height|\b\d+(?:\.\d+)?(?:px|rem|em)\b|\b(?:px|rem|em)\b)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val ACCESSORY_WORDS_REGEX = Regex(
+        """\b(?:back\s+cover|flip\s+cover|case|pouch|bumper|tempered\s+glass|screen\s+guard|combo|folder|display|battery|charger|cable|skin|film)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val RECOGNIZED_TABLET_SERIES_REGEX = Regex(
+        """\b(?:galaxy\s+tab|ipad\s+(?:pro|air|mini)|redmi\s+pad|oneplus\s+pad|realme\s+pad|lenovo\s+tab|xiaomi\s+pad|oppo\s+pad|vivo\s+pad|poco\s+pad|honor\s+pad|matepad)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
     private val PHONE_BRAND_REGEX = Regex(
-        """\b(OPPO|VIVO|REALME|REDMI|XIAOMI|MI|POCO|SAMSUNG|GALAXY|ONEPLUS|ONE\s+PLUS|IQOO|MOTOROLA|MOTO|INFINIX|TECNO|ITEL|HONOR|HUAWEI|NOKIA|HMD|NOTHING|CMF|LAVA|GOOGLE|PIXEL|ASUS|ROG|ZTE|NUBIA|REDMAGIC|LENOVO|LEGION|BLADE|SONY|XPERIA|MEIZU|MICROMAX|KARBONN|ALCATEL|TCL|APPLE|IPHONE|LG|HTC|SHARP|WIKO|GIONEE|COOLPAD|LEECO|BENCO|VSMART|ACER|BLACKVIEW|DOOGEE|UMIDIGI|OUKITEL|CUBOT|SYMPHONY|WALTON|CAT|FAIRPHONE|NARZO|NORD|RENO|FIND|SPARK|POVA|CAMON)\b""",
+        """\b(OPPO|VIVO|REALME|REDMI|XIAOMI|MI|POCO|SAMSUNG|GALAXY|ONEPLUS|ONE\s+PLUS|IQOO|MOTOROLA|MOTO|INFINIX|TECNO|ITEL|HONOR|HUAWEI|NOKIA|HMD|NOTHING|CMF|LAVA|GOOGLE|PIXEL|ASUS|ROG|ZTE|NUBIA|REDMAGIC|LENOVO|LEGION|BLADE|SONY|XPERIA|MEIZU|MICROMAX|KARBONN|ALCATEL|TCL|APPLE|IPHONE|IPAD|LG|HTC|SHARP|WIKO|GIONEE|COOLPAD|LEECO|BENCO|VSMART|ACER|BLACKVIEW|DOOGEE|UMIDIGI|OUKITEL|CUBOT|SYMPHONY|WALTON|CAT|FAIRPHONE|NARZO|NORD|RENO|FIND|SPARK|POVA|CAMON)\b""",
         RegexOption.IGNORE_CASE
     )
 
@@ -1184,7 +1198,7 @@ object DisplayComboParser {
             "rog", "asus" -> "asus"
             "redmagic", "nubia" -> "nubia"
             "xperia", "sony" -> "sony"
-            "iphone", "apple" -> "apple"
+            "iphone", "ipad", "apple" -> "apple"
             "pixel", "google" -> "google"
             "galaxy", "samsung" -> "samsung"
             "narzo", "realme" -> "realme"
@@ -1503,14 +1517,31 @@ object DisplayComboParser {
         }
     }
 
+    private fun containsCssSyntax(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return false
+        return CSS_HARD_SYNTAX_REGEX.containsMatchIn(trimmed)
+    }
+
     private fun containsJunk(raw: String): Boolean {
         val lower = raw.lowercase(Locale.US)
+        if (containsCssSyntax(raw)) return true
         if (RELEASED_YEAR_REGEX.containsMatchIn(raw)) return true
         if (RATING_PAREN_REGEX.containsMatchIn(raw)) return true
         if (MAH_VALUE_REGEX.containsMatchIn(raw)) return true
         if (MM_VALUE_REGEX.containsMatchIn(raw)) return true
         if (isReferenceDatabaseLine(raw)) return true
         return JUNK_SUBSTRINGS.any { lower.contains(it) }
+    }
+
+    fun isValidDeviceModelName(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return false
+        if (trimmed.startsWith('-') || trimmed.startsWith('.')) return false
+        if (trimmed.contains(':')) return false
+        if (containsCssSyntax(trimmed)) return false
+        if (ACCESSORY_WORDS_REGEX.containsMatchIn(trimmed)) return false
+        return normalizeCandidateModel(trimmed) != null
     }
 
     fun isGenuineTechnicianNote(line: String, isCoverPart: Boolean = false): Boolean {
@@ -1664,7 +1695,10 @@ object DisplayComboParser {
     private fun normalizeCandidateModel(chunk: String): String? {
         val rawTrimmed = chunk.trim()
         if (rawTrimmed.isEmpty() || rawTrimmed.endsWith('.')) return null
+        if (rawTrimmed.startsWith('-') || rawTrimmed.startsWith('.')) return null
+        if (rawTrimmed.contains(':')) return null
         if (containsJunk(rawTrimmed)) return null
+        if (ACCESSORY_WORDS_REGEX.containsMatchIn(rawTrimmed)) return null
         if (BARE_NUMBER_REGEX.matches(rawTrimmed)) return null
 
         var working = stripTrailingDomain(rawTrimmed.replace("**", ""))
@@ -1674,7 +1708,9 @@ object DisplayComboParser {
             .trim()
 
         if (working.length > 60 || working.endsWith('.')) return null
+        if (working.startsWith('-') || working.startsWith('.') || working.contains(':')) return null
         if (containsJunk(working)) return null
+        if (ACCESSORY_WORDS_REGEX.containsMatchIn(working)) return null
 
         // Reject prose sentences on the cleaned chunk before stripping tags
         if (INNER_PROSE_WORDS_REGEX.containsMatchIn(working)) return null
@@ -1693,7 +1729,7 @@ object DisplayComboParser {
             if (pMatch != null && preservedParen == null) {
                 val inner = pMatch.groupValues[1].trim()
                 working = working.removeRange(pMatch.range).trim()
-                if (isPreservedParenTag(inner)) {
+                if (isPreservedParenTag(inner) && !isIpRating(inner)) {
                     preservedParen = "($inner)"
                 }
             }
@@ -1706,8 +1742,10 @@ object DisplayComboParser {
         working = stripTrailingDomain(working)
 
         if (working.length !in 3..42) return null
+        if (working.startsWith('-') || working.startsWith('.') || working.contains(':')) return null
         if (BARE_NUMBER_REGEX.matches(working)) return null
         if (containsJunk(working)) return null
+        if (ACCESSORY_WORDS_REGEX.containsMatchIn(working)) return null
         if (INNER_PROSE_WORDS_REGEX.containsMatchIn(working)) return null
 
         val words = working.split(' ').filter { it.isNotBlank() }
@@ -1717,7 +1755,7 @@ object DisplayComboParser {
         if (firstLower in LEADING_PROSE_WORDS) return null
         if (words.last().lowercase(Locale.US) in DANGLING_STOP_WORDS) return null
 
-        // Require every final parsed model to start with a recognized brand name
+        // Require every final parsed model to start with a recognized phone/tablet brand name
         // (promoting known sub-series like "Narzo" / "Galaxy" only if needed).
         val twoWordLower = if (words.size >= 2) "$firstLower ${words[1].lowercase(Locale.US)}" else ""
         val brandTwoWord = BRAND_CANONICAL_MAP[twoWordLower]
@@ -1733,14 +1771,21 @@ object DisplayComboParser {
         }
         if (normalizedWords.size < 2 || normalizedWords.size > 6) return null
 
-        if (working.count { it.isDigit() } == 0 &&
-            !working.contains("Lite", ignoreCase = true) &&
-            !working.contains("Pro", ignoreCase = true) &&
-            !working.contains("Note", ignoreCase = true) &&
-            !working.contains("Plus", ignoreCase = true) &&
-            !working.contains("Ultra", ignoreCase = true) &&
-            !working.contains("Max", ignoreCase = true)
-        ) {
+        // Reject standalone IP ratings or hardware/SKU codes disguised as "Brand <SKU>" (e.g. "Vivo V2502", "OPPO CPH2725")
+        val modelTokens = normalizedWords.drop(1)
+        if (modelTokens.any { isIpRating(it) }) return null
+        if (modelTokens.size == 1) {
+            val soleToken = modelTokens[0].uppercase(Locale.US)
+            if (isRealHardwareOrModelSku(soleToken) || PHONE_MODEL_NUMBER_CODE.matches(soleToken)) {
+                return null
+            }
+        }
+
+        // Require at least one alphanumeric model identifier (letter+digit/digit) OR recognized tablet series
+        val coreJoined = normalizedWords.joinToString(" ")
+        val hasDigit = coreJoined.any { it.isDigit() }
+        val isRecognizedTabletSeries = RECOGNIZED_TABLET_SERIES_REGEX.containsMatchIn(coreJoined)
+        if (!hasDigit && !isRecognizedTabletSeries) {
             return null
         }
 
@@ -1752,7 +1797,7 @@ object DisplayComboParser {
 
         // NEVER title-case model suffixes (preserve Y20A, Y20i, Y20G, Y20s, Y20T, U1x, V50e, etc. verbatim!)
         val finalCandidate = buildString {
-            append(normalizedWords.joinToString(" "))
+            append(coreJoined)
             if (!preservedParen.isNullOrBlank()) {
                 append(' ')
                 append(preservedParen)
@@ -1762,7 +1807,7 @@ object DisplayComboParser {
                 append(preservedBracket)
             }
         }.trim()
-        if (finalCandidate.length > 64 || finalCandidate.endsWith('.')) return null
+        if (finalCandidate.length > 64 || finalCandidate.endsWith('.') || finalCandidate.contains(':')) return null
         return finalCandidate
     }
 

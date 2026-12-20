@@ -285,7 +285,7 @@ internal fun parseDimensionsMm(raw: String?): BodyDimensionsMm? {
     return null
 }
 
-private fun DeviceSpecEntity.extractBodyDimensionsMm(): BodyDimensionsMm? {
+internal fun DeviceSpecEntity.extractBodyDimensionsMm(): BodyDimensionsMm? {
     val h = verifiedHeightMm?.toDouble() ?: heightMm
     val w = verifiedWidthMm?.toDouble() ?: widthMm
     if (h !in 100.0..360.0 || w !in 45.0..260.0) return null
@@ -419,7 +419,10 @@ fun DisplayComboScreen(
     initialQuery: String? = null,
     initialPart: SparePartType = SparePartType.DISPLAY,
     initialLookupNonce: Int = 0,
-    partGroup: PartGroup = PartGroup.SPARE_PART
+    partGroup: PartGroup = PartGroup.SPARE_PART,
+    onFindTemperedGlass: (String) -> Unit = {},
+    onFindSpareParts: (String, SparePartType) -> Unit = { _, _ -> },
+    onFindCover: (String, SparePartType) -> Unit = { _, _ -> }
 ) {
     val isCoverMode = partGroup == PartGroup.COVER
     val ownerTag = partGroup.name
@@ -500,6 +503,7 @@ fun DisplayComboScreen(
         }
     }
     val fetchingSpecs = remember { mutableStateMapOf<String, Boolean>() }
+    var selectedModelForSheet by remember(partGroup) { mutableStateOf<CompatibleComboModel?>(null) }
 
     // Always-on 5-prompt parallel sweep state
     var sweepJob by remember { mutableStateOf<Job?>(null) }
@@ -975,6 +979,7 @@ fun DisplayComboScreen(
                     var lastLen = -1
                     var lenStableTicks = 0
                     var barStableTicks = 0
+                    var lastExtractSig = ""
                     var lastPayload: AiModeExtractionPayload? = null
                     var hitBlock = false
                     var blockReason = ""
@@ -985,7 +990,7 @@ fun DisplayComboScreen(
                         lane0Progress = (12 + ((elapsed * 82L) / DisplayComboEngine.PER_PROMPT_TIMEOUT_MS).toInt()).coerceIn(12, 95)
                         if (elapsed >= DisplayComboEngine.PER_PROMPT_TIMEOUT_MS) break
 
-                        // Phase A: lightweight 400ms probe
+                        // Phase A: lightweight 350ms probe
                         val rawProbe = evaluateJsSuspended(wv, DisplayComboEngine.buildLightProbeJs())
                         if (!isActive || sweepGeneration != gen) break
                         val probe = withContext(Dispatchers.Default) {
@@ -1022,9 +1027,14 @@ fun DisplayComboScreen(
                             if (payload.bullets.isNotEmpty() || payload.noDataMessage || payload.hasFeedbackBar || payload.text.length >= 40) {
                                 lastPayload = payload
                             }
-                            if ((probe.hasBar && barStableTicks >= 1) || payload.noDataMessage) {
+                            val hasStableExtraction = (payload.bullets.isNotEmpty() || payload.text.length >= 80) &&
+                                lenStableTicks >= 3 &&
+                                payload.bodySignature.isNotBlank() &&
+                                payload.bodySignature == lastExtractSig
+                            if ((probe.hasBar && barStableTicks >= 1) || payload.noDataMessage || hasStableExtraction) {
                                 break
                             }
+                            lastExtractSig = payload.bodySignature
                         }
 
                         delay(DisplayComboEngine.PROBE_INTERVAL_MS)
@@ -2101,7 +2111,8 @@ fun DisplayComboScreen(
                                                 onRecheckLive = { submitSearch(res.displayModel, res.sparePart, forceLive = true) },
                                                 onSearchCode = { code -> submitCodeLookup(code, res.sparePart, mergeIntoCurrent = true) },
                                                 onSearchAllCodes = { codes -> searchAllPartCodes(codes, res.sparePart) },
-                                                onSearchModel = { modelName -> submitSearch(modelName, res.sparePart) }
+                                                onSearchModel = { modelName -> submitSearch(modelName, res.sparePart) },
+                                                onSelectModel = { model -> selectedModelForSheet = model }
                                             )
                                         }
                                     }
@@ -2211,6 +2222,54 @@ fun DisplayComboScreen(
                     Text("Cancel", style = partsTextStyle(13.5f, FontWeight.SemiBold, colors.textSecondary))
                 }
             }
+        )
+    }
+
+    val sheetModel = selectedModelForSheet
+    if (sheetModel != null) {
+        val currentResult = activeResult
+        val masterName = currentResult?.displayModel?.takeIf { it.isNotBlank() } ?: queryText.trim()
+        val masterKey = DisplayComboEngine.normalizeModelKey(masterName)
+        val masterSpec = deviceSpecs[masterKey]
+        val sheetKey = DisplayComboEngine.normalizeModelKey(sheetModel.name)
+        val sheetPart = currentResult?.sparePart ?: selectedPart
+        DeviceSpecActionSheet(
+            model = sheetModel,
+            masterModel = masterName,
+            masterSpec = masterSpec,
+            initialSpec = deviceSpecs[sheetKey],
+            sparePart = sheetPart,
+            gsmRepo = gsmRepo,
+            onSpecHydrated = { key, spec ->
+                deviceSpecs[key] = spec
+                comboVm.cachedDeviceSpecs[key] = spec
+                comboVm.cachedMissingSpecKeys.remove(key)
+            },
+            onCopyName = { name ->
+                clipboard.setText(AnnotatedString(name))
+                showSnackbar("Copied: $name")
+            },
+            onFindTemperedGlass = { name ->
+                selectedModelForSheet = null
+                onFindTemperedGlass(name)
+            },
+            onFindSpareParts = { name ->
+                selectedModelForSheet = null
+                if (!isCoverMode) {
+                    submitSearch(name, partOverride = SparePartType.DISPLAY, forceLive = false)
+                } else {
+                    onFindSpareParts(name, SparePartType.DISPLAY)
+                }
+            },
+            onFindCover = { name ->
+                selectedModelForSheet = null
+                if (isCoverMode) {
+                    submitSearch(name, partOverride = selectedPart.takeIf { it.isCover } ?: SparePartType.BACK_COVER, forceLive = false)
+                } else {
+                    onFindCover(name, SparePartType.BACK_COVER)
+                }
+            },
+            onDismiss = { selectedModelForSheet = null }
         )
     }
 }
@@ -2859,7 +2918,8 @@ private fun MasterCompatibilityCard(
     onRecheckLive: () -> Unit,
     onSearchCode: (String) -> Unit,
     onSearchAllCodes: (List<String>) -> Unit,
-    onSearchModel: (String) -> Unit
+    onSearchModel: (String) -> Unit,
+    onSelectModel: (CompatibleComboModel) -> Unit
 ) {
     val colors = NeoTheme.colors
     val hasLiveModels = !result.fromCache && result.compatibleModels.isNotEmpty()
@@ -3313,7 +3373,7 @@ private fun MasterCompatibilityCard(
                                                     .clickable(
                                                         interactionSource = interactionSource,
                                                         indication = ripple(color = colors.accent.copy(alpha = 0.2f)),
-                                                        onClick = { onCopySingle(item.name) }
+                                                        onClick = { onSelectModel(item) }
                                                     )
                                                     .padding(horizontal = 10.dp, vertical = 10.dp)
                                             ) {
@@ -3473,7 +3533,7 @@ private fun MasterCompatibilityCard(
                                                     .clickable(
                                                         interactionSource = interactionSource,
                                                         indication = ripple(color = colors.accent.copy(alpha = 0.2f)),
-                                                        onClick = { onCopySingle(item.name) }
+                                                        onClick = { onSelectModel(item) }
                                                     )
                                                     .padding(horizontal = 12.dp, vertical = 14.dp)
                                             ) {
