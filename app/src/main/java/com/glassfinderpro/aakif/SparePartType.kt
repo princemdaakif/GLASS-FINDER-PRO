@@ -160,7 +160,7 @@ enum class SparePartType(
     fun buildQueryPrompt(model: String): String = "\"$model\" $promptPhrase"
 
     fun buildCodeLookupPrompt(code: String): String =
-        "\"$code\" $label compatible OEM and aftermarket phone models list India and global"
+        "${code.trim()} $shortQueryTerm compatible phone models list"
 
     fun buildCodePivotPrompt(code: String): String =
         "${code.trim()} $shortQueryTerm compatible phone models list"
@@ -200,11 +200,11 @@ enum class SparePartType(
                     prompt = "$clean $term",
                     defaultTierTag = "Direct"
                 ),
-                // Step 2 (Clean bulleted list without prose)
+                // Step 2 (Exact Chrome-style clean list without prose)
                 PromptStep(
                     index = 1,
                     label = "Clean List",
-                    prompt = "$clean Matching $term list without extra message",
+                    prompt = "$clean $term list without extra message",
                     defaultTierTag = "Direct"
                 ),
                 // Step 3 (Exact OEM part code discovery)

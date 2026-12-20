@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -44,7 +45,6 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicNone
-import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -334,25 +334,6 @@ fun HomeLookupSearchScreen(
                                 }
                             }
 
-                            if (onScanClick != null && !isListening) {
-                                IconButton(
-                                    onClick = {
-                                        performConfiguredHaptic(view, uiConfig.hapticStrength)
-                                        onScanClick()
-                                    },
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .testTag("home_inline_scan_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.QrCodeScanner,
-                                        contentDescription = "Scan IMEI or phone model",
-                                        tint = colors.accent,
-                                        modifier = Modifier.size(21.dp)
-                                    )
-                                }
-                            }
-
                             if (voiceSearchEnabled) {
                                 Box(
                                     modifier = Modifier
@@ -480,11 +461,11 @@ fun HomeLookupSearchScreen(
                             }
                             Spacer(modifier = Modifier.height(10.dp))
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(
+                                itemsIndexed(
                                     items = didYouMeanSuggestions,
-                                    key = { it },
-                                    contentType = { "did_you_mean_chip" }
-                                ) { suggestion ->
+                                    key = { index, suggestion -> "${index}_$suggestion" },
+                                    contentType = { _, _ -> "did_you_mean_chip" }
+                                ) { _, suggestion ->
                                     NeoChip(
                                         label = suggestion,
                                         selected = false,

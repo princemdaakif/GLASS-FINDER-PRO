@@ -813,7 +813,8 @@ object DisplayComboEngine {
                     'tell me',
                     'share your',
                     'follow-up',
-                    'sources',
+                    'sources & citations',
+                    'web sources',
                     'related searches',
                     'people also ask'
                 ];
@@ -853,8 +854,9 @@ object DisplayComboEngine {
                 }
 
                 function isSkippedHeading(h) {
-                    var l = (h || '').toLowerCase();
+                    var l = (h || '').replace(/\s+/g, ' ').trim().toLowerCase();
                     if (!l) return false;
+                    if (l === 'sources' || l === 'sources:' || l.indexOf('sources:') === 0) return true;
                     for (var k = 0; k < skippedHeadingMarkers.length; k++) {
                         if (l.indexOf(skippedHeadingMarkers[k]) !== -1) return true;
                     }
@@ -863,6 +865,16 @@ object DisplayComboEngine {
 
                 function isInsideExcludedContainer(el) {
                     var cur = el;
+                    var isInTable = false;
+                    var checkTable = el;
+                    while (checkTable && checkTable.nodeType === 1) {
+                        var ct = (checkTable.tagName || '').toLowerCase();
+                        if (ct === 'table' || ct === 'tr' || ct === 'td' || ct === 'th') {
+                            isInTable = true;
+                            break;
+                        }
+                        checkTable = checkTable.parentNode;
+                    }
                     while (cur) {
                         if (cur.nodeType === 1) {
                             var tag = (cur.tagName || '').toLowerCase();
@@ -883,7 +895,7 @@ object DisplayComboEngine {
                                     if (cs.display === 'none' || cs.visibility === 'hidden') {
                                         return true;
                                     }
-                                    if (tag !== 'body' && tag !== 'html' && tag !== 'main' &&
+                                    if (!isInTable && tag !== 'body' && tag !== 'html' && tag !== 'main' &&
                                         (cs.overflowX === 'auto' || cs.overflowX === 'scroll')) {
                                         return true;
                                     }
@@ -1274,7 +1286,7 @@ object DisplayComboEngine {
                     var blkLower = blkRaw.toLowerCase();
                     if (blkLower.indexOf('let me know') !== -1 || blkLower.indexOf('ask anything') !== -1 || blkLower.indexOf('if you need') !== -1) continue;
                     var isBulletBlock = /^(?:[•\-*▪▸→·]|\d{1,2}[.)])\s+/.test(blkRaw);
-                    var isColonSeriesBlock = /^[A-Za-z0-9 &()\/-]{2,42}:\s+\S+/.test(blkRaw) && phoneBrandHint.test(blkRaw);
+                    var isColonSeriesBlock = /^[A-Za-z0-9 +,&()\/-]{2,68}:\s+\S+/.test(blkRaw) && phoneBrandHint.test(blkRaw);
                     var isSlashModelRun = blkRaw.indexOf('/') !== -1 && phoneBrandHint.test(blkRaw);
                     var isCommaModelRun = blkRaw.indexOf(',') !== -1 && phoneBrandHint.test(blkRaw) && !proseVerbRegex.test(blkRaw);
                     var isShortSingleModel = blkRaw.length >= 5 && blkRaw.length <= 48 &&
@@ -1916,13 +1928,21 @@ object AiModeWebViewPool {
         }
     }
 
+    fun isPoolDestroyed(): Boolean = isDestroyed
+
     fun getLane(laneIndex: Int): WebView? = if (isDestroyed) null else lanes.getOrNull(laneIndex)
+
+    fun getLaneUrlSafe(laneIndex: Int): String? {
+        if (isDestroyed || Looper.myLooper() != Looper.getMainLooper()) return null
+        return runCatching { lanes.getOrNull(laneIndex)?.url }.getOrNull()
+    }
 
     /**
      * Safely attaches a lane to an external container (e.g. the full-width CAPTCHA verification
      * dialog), always detaching it from any previous parent first.
      */
     fun attachLaneSafely(context: Context, laneIndex: Int, targetParent: ViewGroup): WebView? {
+        if (isDestroyed || Looper.myLooper() != Looper.getMainLooper()) return null
         val wv = acquireOrCreate(context, laneIndex) ?: return null
         runCatching {
             if (wv.parent !== targetParent) {
@@ -1948,7 +1968,7 @@ object AiModeWebViewPool {
     fun preWarm(context: Context) {
         val appCtx = context.applicationContext
         runOnMain {
-            isDestroyed = false
+            if (isDestroyed && rootHostContainer == null) return@runOnMain
             runCatching { CookieManager.getInstance().setAcceptCookie(true) }
             acquireOrCreate(appCtx, 0)
         }
@@ -1957,9 +1977,9 @@ object AiModeWebViewPool {
     @SuppressLint("SetJavaScriptEnabled")
     fun acquireOrCreate(context: Context, laneIndex: Int): WebView? {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            return lanes.getOrNull(laneIndex.coerceIn(0, 1))
+            return if (isDestroyed) null else lanes.getOrNull(laneIndex.coerceIn(0, 1))
         }
-        if (isDestroyed) isDestroyed = false
+        if (isDestroyed) return null
         val idx = laneIndex.coerceIn(0, 1)
         lanes[idx]?.let { existing ->
             if (!interactiveFlags[idx]) {
@@ -2048,15 +2068,17 @@ object AiModeWebViewPool {
                         detail: RenderProcessGoneDetail?
                     ): Boolean {
                         // Recover gracefully without crashing the host app process
-                        runCatching {
-                            (view?.parent as? ViewGroup)?.removeView(view)
+                        runOnMain {
+                            runCatching {
+                                (view?.parent as? ViewGroup)?.removeView(view)
+                            }
+                            if (lanes[idx] === view) {
+                                lanes[idx] = null
+                                interactiveFlags[idx] = false
+                            }
+                            runCatching { view?.destroy() }
+                            runCatching { renderCrashCallback?.invoke(idx) }
                         }
-                        if (lanes[idx] === view) {
-                            lanes[idx] = null
-                            interactiveFlags[idx] = false
-                        }
-                        runCatching { view?.destroy() }
-                        runCatching { renderCrashCallback?.invoke(idx) }
                         return true
                     }
                 }

@@ -24,6 +24,9 @@ object DisplayComboParser {
     private val MULTI_SPACE = Regex("\\s+")
     private val LEADING_BULLET_REGEX = Regex("""^(?:[•\-*▪▸→·]\s*|\d{1,2}[.)]\s+)+""")
     private val TEXT_BULLET_PREFIX_REGEX = Regex("""^(?:[•\-*▪▸→·]|\d{1,2}[.)])\s+""")
+    private val LEADING_COMPAT_PHRASE_REGEX = Regex(
+        """(?i)^(?:compatible\s+with|also\s+fits|fits|same\s+as|shares\s+with|matches|works\s+with|direct\s+fit\s+for)\s+"""
+    )
     private val BOLD_WRAP_REGEX = Regex("""^\*\*(.*?)\*\*$""")
     private val TRAILING_DOMAIN_REGEX = Regex("""\s+[a-z0-9.-]+\.(?:in|com|net|org|co\.in)(?:\s*\+\d+)?\s*$""", RegexOption.IGNORE_CASE)
     private val BARE_DOMAIN_REGEX = Regex("""^[a-z0-9.-]+\.(?:in|com|net|org|co\.in)$""", RegexOption.IGNORE_CASE)
@@ -316,7 +319,8 @@ object DisplayComboParser {
         "tell me",
         "share your",
         "follow-up",
-        "sources",
+        "sources & citations",
+        "web sources",
         "related searches",
         "people also ask"
     )
@@ -518,6 +522,7 @@ object DisplayComboParser {
     private fun isSkippedHeading(heading: String): Boolean {
         val lower = heading.trim().lowercase(Locale.US)
         if (lower.isEmpty()) return false
+        if (lower == "sources" || lower == "sources:" || lower.startsWith("sources:")) return true
         return SKIPPED_HEADING_MARKERS.any { lower.contains(it) }
     }
 
@@ -629,8 +634,16 @@ object DisplayComboParser {
 
         val cleanedBulletTexts = effectiveStructuredBullets.map { it.text }
 
+        val rawCodeLines = rawText
+            .replace("\r\n", "\n")
+            .replace('\r', '\n')
+            .lineSequence()
+            .map { stripTrailingDomain(it.trim().replace(MULTI_SPACE, " ")) }
+            .filter { it.length in 3..600 && !isPromptEcho(it) && !isUiNoiseLine(it) }
+            .toList()
+
         // STAGE 1: Separate code-list bullets & OEM/chassis/battery/board codes BEFORE prose/junk rejection
-        val extractedCodes = extractPartCodes(cleanedBulletTexts + cleanedLines)
+        val extractedCodes = extractPartCodes(cleanedBulletTexts + cleanedLines + rawCodeLines)
             .filter { !queryIsCode || !it.equals(modelKey, ignoreCase = true) }
 
         val joinedForPanel = (cleanedBulletTexts + cleanedLines).joinToString(" ")
@@ -772,13 +785,25 @@ object DisplayComboParser {
 
             // STAGE 2: Strip ONLY long prose parentheticals FIRST (preserving (V2029), (China V2034A), (2021), [G], etc.)
             val parenResult = stripProseParentheticals(lineAfterColon)
-            val bodyForChecks = buildString {
+            val rawBodyForChecks = buildString {
                 append(parenResult.cleanedBody)
                 if (!parenResult.preservedTag.isNullOrBlank()) {
                     append(' ')
                     append(parenResult.preservedTag)
                 }
             }.trim()
+
+            // Trim a single trailing period on short, non-prose model lists (e.g. "Vivo T3 5G, iQOO Z9 5G.")
+            val bodyForChecks = if (rawBodyForChecks.endsWith('.') &&
+                !rawBodyForChecks.endsWith("...") &&
+                rawBodyForChecks.length <= 160 &&
+                !INNER_PROSE_WORDS_REGEX.containsMatchIn(rawBodyForChecks) &&
+                PHONE_BRAND_REGEX.containsMatchIn(rawBodyForChecks)
+            ) {
+                rawBodyForChecks.trimEnd('.').trim()
+            } else {
+                rawBodyForChecks
+            }
 
             // Reject shopping/price/refusal/release junk on the cleaned body
             if (bodyForChecks.length < 3 || bodyForChecks.endsWith('.')) return
@@ -816,6 +841,12 @@ object DisplayComboParser {
                         rawChunk = rawChunk.substring(2).trim()
                     }
                     if (rawChunk.isEmpty()) continue
+                } else {
+                    // Strip harmless leading phrase before a recognized phone brand (e.g. "Compatible with Vivo T3 5G")
+                    val leadStrip = rawChunk.replace(LEADING_COMPAT_PHRASE_REGEX, "").trim()
+                    if (leadStrip != rawChunk && extractLeadingBrandAndSeries(leadStrip).brand != null) {
+                        rawChunk = leadStrip
+                    }
                 }
 
                 // Reject raw chunk starting with prose word or containing prose verb BEFORE prepending any brand
@@ -1768,9 +1799,10 @@ object DisplayComboParser {
 
     private fun cleanBulletPrefix(line: String): String {
         return line
+            .replace("**", "")
+            .replace("__", "")
             .replace(BOLD_WRAP_REGEX, "$1")
             .replace(LEADING_BULLET_REGEX, "")
-            .replace(BOLD_WRAP_REGEX, "$1")
             .trim()
     }
 

@@ -101,7 +101,7 @@ fun SearchAutocompleteDropdown(
                 ) {
                     itemsIndexed(
                         items = matchingSuggestions,
-                        key = { _, item -> "${item.modelKey}_${item.model}" },
+                        key = { index, item -> "${index}_${item.modelKey}_${item.model}" },
                         contentType = { _, _ -> "autocomplete_device_row" }
                     ) { index, item ->
                         Row(

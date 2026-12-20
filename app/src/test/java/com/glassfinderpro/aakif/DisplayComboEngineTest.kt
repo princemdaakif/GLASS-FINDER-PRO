@@ -28,11 +28,11 @@ class DisplayComboEngineTest {
             DisplayComboEngine.buildPartPrompt("vivo t5 pro", SparePartType.BATTERY)
         )
         assertEquals(
-            "\"BB50\" Battery compatible OEM and aftermarket phone models list India and global",
+            "BB50 battery compatible phone models list",
             DisplayComboEngine.buildCodePrompt("bb50", SparePartType.BATTERY)
         )
         assertEquals(
-            "\"BB50\" Battery compatible OEM and aftermarket phone models list India and global",
+            "BB50 battery compatible phone models list",
             DisplayComboEngine.buildPartPrompt("BB50", SparePartType.BATTERY)
         )
     }
@@ -787,12 +787,14 @@ class DisplayComboEngineTest {
     @Test
     fun batteryAndNonDisplayParts_extractFullOemCodes_keepCleanModels_andUseShortLadder() {
         val bullets = listOf(
+            "Model: B-X7 / B-Z5",
             "Battery code: B-X7, B-Z5, BLP923, BLP-923, EB-BA546ABY, HQ-50, BM5T, BN57, BP4K, JK50, SB18C86452, IP68, 66W, 4600MAH, 5G, 4G, 120HZ",
             "Vivo T3 5G, iQOO Z9 5G, and Vivo Y200 5G (Battery code: B-X7)",
-            "Vivo V30e: Uses B-X7 / B-Z5 battery (5000mAh)",
+            "**Vivo V30e**: Uses B-X7 / B-Z5 battery (5000mAh)",
             "Vivo T3 Pro 5G — 5500mAh battery (B-Z5)",
             "Vivo Y200e 5G battery",
             "iQOO Z9s 5G (verified direct fit)",
+            "Compatible with **Vivo Y58 5G**, **Y58s**, and **Vivo T3 Lite 5G**.",
             "Back cover for Vivo T3 5G",
             "Vivo V2502"
         )
@@ -818,6 +820,9 @@ class DisplayComboEngineTest {
         assertTrue("Expected Vivo T3 Pro 5G in $names", names.any { it.contains("Vivo T3 Pro 5G") })
         assertTrue("Expected Vivo Y200e 5G in $names", names.any { it.contains("Vivo Y200e 5G") })
         assertTrue("Expected iQOO Z9s 5G in $names", names.any { it.contains("iQOO Z9s 5G") })
+        assertTrue("Expected Vivo Y58 5G in $names", names.any { it.contains("Vivo Y58 5G") })
+        assertTrue("Expected Vivo Y58s in $names", names.any { it.contains("Vivo Y58s") })
+        assertTrue("Expected Vivo T3 Lite 5G in $names", names.any { it.contains("Vivo T3 Lite 5G") })
         assertFalse("Accessory line must be excluded: $names", names.any { it.contains("Back cover", ignoreCase = true) })
         assertFalse("Standalone SKU must be excluded: $names", names.any { it.equals("Vivo V2502", ignoreCase = true) })
 
@@ -836,10 +841,25 @@ class DisplayComboEngineTest {
             val plan = DisplayComboEngine.buildMaxRecallSweepPlan("Vivo T3x", part)
             assertEquals("Expected 8 core steps for ${part.name}", 8, plan.size)
             assertEquals("VIVO T3X ${part.shortQueryTerm}", plan[0].prompt)
+            assertEquals("VIVO T3X ${part.shortQueryTerm} list without extra message", plan[1].prompt)
             assertTrue("Step 8 must be site fallback for ${part.name}", plan[7].isSiteFallback)
             val pivot = DisplayComboEngine.buildCodePivotRoundSpec("B-X7", part, 8)
             assertEquals("B-X7 ${part.shortQueryTerm} compatible phone models list", pivot.prompt)
+            assertEquals("B-X7 ${part.shortQueryTerm} compatible phone models list", part.buildCodeLookupPrompt("B-X7"))
         }
+
+        // Heading mentioning "sources" as context must NOT wipe out real model lists
+        val sourcedHeadingResult = DisplayComboParser.extractComboResultForPart(
+            rawText = "Compatible Models from Repair Sources:\n• Vivo T3 5G\n• iQOO Z9 5G",
+            queryModel = "Vivo T3x",
+            sparePart = SparePartType.BATTERY,
+            sourceUrl = "https://www.google.com/search?q=test&udm=50",
+            bulletItems = listOf(
+                ExtractedBulletItem("Vivo T3 5G", "Compatible Models from Repair Sources:"),
+                ExtractedBulletItem("iQOO Z9 5G", "Compatible Models from Repair Sources:")
+            )
+        )
+        assertEquals(2, sourcedHeadingResult.compatibleModels.size)
 
         // Verify CC_BOARD real answer is NOT dropped as prompt echo
         val ccResult = DisplayComboParser.extractComboResultForPart(

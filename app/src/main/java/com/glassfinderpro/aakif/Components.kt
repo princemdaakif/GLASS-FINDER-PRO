@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -733,11 +734,11 @@ fun PillSearchBar(
                 }
                 Spacer(modifier = Modifier.height(10.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(
+                    itemsIndexed(
                         items = didYouMeanSuggestions,
-                        key = { it },
-                        contentType = { "did_you_mean_chip" }
-                    ) { suggestion ->
+                        key = { index, suggestion -> "${index}_$suggestion" },
+                        contentType = { _, _ -> "did_you_mean_chip" }
+                    ) { _, suggestion ->
                         NeoChip(
                             label = suggestion,
                             selected = false,
@@ -1798,11 +1799,11 @@ fun RecentSearchesRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             contentPadding = PaddingValues(vertical = 2.dp)
         ) {
-            items(
+            itemsIndexed(
                 items = searches,
-                key = { it.query },
-                contentType = { "recent_search_chip" }
-            ) { search ->
+                key = { index, search -> "${index}_${search.query}" },
+                contentType = { _, _ -> "recent_search_chip" }
+            ) { _, search ->
                 NeoChip(
                     label = search.query,
                     selected = false,

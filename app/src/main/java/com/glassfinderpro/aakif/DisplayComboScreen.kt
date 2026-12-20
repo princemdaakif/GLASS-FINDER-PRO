@@ -153,6 +153,7 @@ import com.glassfinderpro.aakif.ui.theme.PremiumCardBorder
 import com.glassfinderpro.aakif.ui.theme.PremiumTileBottom
 import com.glassfinderpro.aakif.ui.theme.PremiumTileTop
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -168,6 +169,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 
@@ -386,14 +388,17 @@ private fun partsTextStyle(
 
 private suspend fun evaluateJsSuspended(webView: WebView, script: String): String? =
     withContext(Dispatchers.Main.immediate) {
+        if (AiModeWebViewPool.isPoolDestroyed()) return@withContext null
         withTimeoutOrNull(900L) {
             suspendCancellableCoroutine { cont ->
                 try {
                     webView.evaluateJavascript(script) { raw ->
-                        if (cont.isActive) cont.resume(raw)
+                        if (cont.isActive) runCatching { cont.resume(raw) }
                     }
-                } catch (_: Exception) {
-                    if (cont.isActive) cont.resume(null)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    if (cont.isActive) runCatching { cont.resume(null) }
                 }
             }
         }
@@ -532,39 +537,49 @@ fun DisplayComboScreen(
     var lookupElapsedSec by remember { mutableIntStateOf(0) }
     var errorBanner by remember { mutableStateOf<String?>(null) }
 
+    val isDisposed = remember { AtomicBoolean(false) }
+    val sweepExceptionHandler = remember { CoroutineExceptionHandler { _, _ -> } }
+
     // Idle WebView pre-warm into the root MainActivity hidden host (never on app cold start)
     LaunchedEffect(Unit) {
         delay(180L)
-        AiModeWebViewPool.preWarm(context)
+        if (isActive && !isDisposed.get()) {
+            runCatching { AiModeWebViewPool.preWarm(context) }
+        }
     }
 
     // Wire lane callbacks safely; pooled WebViews stay permanently owned by root AiModeWebViewHost
     DisposableEffect(ownerTag) {
+        isDisposed.set(false)
         for (lane in 0..1) {
             AiModeWebViewPool.updateLaneCallbacks(
                 laneIndex = lane,
                 onProgressChanged = { p ->
-                    if (lane == 0) lane0Progress = p else lane1Progress = p
+                    if (!isDisposed.get()) {
+                        if (lane == 0) lane0Progress = p else lane1Progress = p
+                    }
                 },
                 onPageStarted = { _ -> },
                 onPageFinished = { _ -> }
             )
         }
         AiModeWebViewPool.setRenderCrashListener { crashedLane ->
-            if (isSearching && AiModeWebViewPool.isOwnedBy(ownerTag)) {
-                showSnackbar("Browser lane ${crashedLane + 1} restarted safely.")
+            if (!isDisposed.get() && isSearching && AiModeWebViewPool.isOwnedBy(ownerTag)) {
+                runCatching { showSnackbar("Browser lane ${crashedLane + 1} restarted safely.") }
             }
         }
         onDispose {
+            isDisposed.set(true)
+            sweepGeneration++
             sweepJob?.cancel()
             sweepJob = null
             if (showCaptchaSheet) {
-                AiModeWebViewPool.returnLaneToRootHost(captchaLaneIndex)
+                runCatching { AiModeWebViewPool.returnLaneToRootHost(captchaLaneIndex) }
                 showCaptchaSheet = false
             }
             if (AiModeWebViewPool.isOwnedBy(ownerTag)) {
-                AiModeWebViewPool.releaseSweep(ownerTag)
-                AiModeWebViewPool.stopAll()
+                runCatching { AiModeWebViewPool.releaseSweep(ownerTag) }
+                runCatching { AiModeWebViewPool.stopAll() }
             }
             AiModeWebViewPool.setRenderCrashListener(null)
         }
@@ -597,7 +612,14 @@ fun DisplayComboScreen(
         }
         if (uncachedTargets.isEmpty()) return@LaunchedEffect
 
-        val batchLocal = runCatching { gsmRepo.getLocalSpecsBatch(uncachedTargets) }.getOrDefault(emptyMap())
+        val batchLocal = try {
+            withContext(Dispatchers.IO) { gsmRepo.getLocalSpecsBatch(uncachedTargets) }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            emptyMap()
+        }
+        if (!isActive || isDisposed.get()) return@LaunchedEffect
         if (batchLocal.isNotEmpty()) {
             batchLocal.forEach { (k, spec) ->
                 deviceSpecs[k] = spec
@@ -615,16 +637,18 @@ fun DisplayComboScreen(
         stillMissing.forEach { modelName ->
             val key = DisplayComboEngine.normalizeModelKey(modelName)
             fetchingSpecs[key] = true
-            launch(Dispatchers.IO) {
+            launch(Dispatchers.IO + sweepExceptionHandler) {
                 semaphore.withPermit {
                     try {
+                        if (!isActive || isDisposed.get()) return@withPermit
                         val spec = try {
-                            runCatching { gsmRepo.getOrFetchDeviceSpec(modelName) }.getOrNull()
+                            gsmRepo.getOrFetchDeviceSpec(modelName)
                         } catch (ce: CancellationException) {
                             throw ce
-                        } catch (_: Exception) {
+                        } catch (_: Throwable) {
                             null
                         }
+                        if (!isActive || isDisposed.get()) return@withPermit
                         if (spec != null) {
                             comboVm.cachedDeviceSpecs[key] = spec
                             comboVm.cachedMissingSpecKeys.remove(key)
@@ -632,11 +656,19 @@ fun DisplayComboScreen(
                             comboVm.cachedMissingSpecKeys.add(key)
                         }
                         withContext(Dispatchers.Main.immediate) {
-                            deviceSpecs[key] = spec
+                            if (isActive && !isDisposed.get()) {
+                                deviceSpecs[key] = spec
+                            }
                         }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        // Never let background hydration crash after sweep completion
                     } finally {
                         withContext(NonCancellable + Dispatchers.Main.immediate) {
-                            fetchingSpecs.remove(key)
+                            if (!isDisposed.get()) {
+                                fetchingSpecs.remove(key)
+                            }
                         }
                     }
                 }
@@ -816,55 +848,68 @@ fun DisplayComboScreen(
         isPartialStop: Boolean,
         customToast: String? = null
     ) {
+        if (isDisposed.get()) return
         val model = activeLookupModel.ifBlank { DisplayComboEngine.normalizeModelKey(queryText) }
         val targetPart = activeLookupPart
         val completed = sweepCompletedRounds.coerceAtLeast(
             if (accumulatedModels.isNotEmpty() || accumulatedCodes.isNotEmpty()) 1 else 0
         )
         val total = sweepQueue.size.coerceAtLeast(1)
+        val safeUrl = AiModeWebViewPool.getLaneUrlSafe(captchaLaneIndex) ?: activeLookupUrl.orEmpty()
         val finalResult = buildLiveResultSnapshot(
             model = model,
             targetPart = targetPart,
             completed = completed,
             total = total,
-            sourceUrl = AiModeWebViewPool.getLane(captchaLaneIndex)?.url ?: activeLookupUrl.orEmpty()
+            sourceUrl = safeUrl
         )
 
         sweepGeneration++
         sweepJob?.cancel()
         sweepJob = null
         if (showCaptchaSheet) {
-            AiModeWebViewPool.returnLaneToRootHost(captchaLaneIndex)
+            runCatching { AiModeWebViewPool.returnLaneToRootHost(captchaLaneIndex) }
             showCaptchaSheet = false
         }
-        AiModeWebViewPool.releaseSweep(ownerTag)
-        AiModeWebViewPool.stopAll()
+        runCatching { AiModeWebViewPool.releaseSweep(ownerTag) }
+        runCatching { AiModeWebViewPool.stopAll() }
         isSearching = false
         isSweepPaused = false
         needsUserAction = false
         userActionBanner = ""
         activeTab = DisplayComboTab.SEARCH
         errorBanner = null
-        activeResult = finalResult
-        activeSources = accumulatedSources
-        focusManager.clearFocus()
-        keyboard?.hide()
+        if (finalResult.compatibleModels.isNotEmpty() || finalResult.partCodes.isNotEmpty() || activeResult == null) {
+            activeResult = finalResult
+            activeSources = accumulatedSources
+        }
+        runCatching { focusManager.clearFocus() }
+        runCatching { keyboard?.hide() }
 
         val hasRealModels = finalResult.compatibleModels.isNotEmpty()
         val hasPartCodes = finalResult.partCodes.isNotEmpty()
         if (hasRealModels || hasPartCodes) {
-            scope.launch {
-                // Never overwrite a good cached model list with a 0-model result
-                if (hasRealModels) {
-                    repository.savePartResult(finalResult)
-                } else {
-                    val existing = repository.getCachedForPart(model, targetPart)
-                    if (existing == null || existing.compatibleModels.isEmpty()) {
-                        repository.savePartResult(finalResult)
+            scope.launch(sweepExceptionHandler) {
+                try {
+                    withContext(Dispatchers.IO) {
+                        val existing = repository.getCachedForPart(model, targetPart)
+                        val shouldSave = when {
+                            isPartialStop && existing != null && existing.compatibleModels.size > finalResult.compatibleModels.size -> false
+                            hasRealModels -> true
+                            existing == null || existing.compatibleModels.isEmpty() -> true
+                            else -> false
+                        }
+                        if (shouldSave) {
+                            repository.savePartResult(finalResult)
+                        }
                     }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    // Protect post-sweep Room persistence from crashing UI
                 }
             }
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
         }
 
         val toastMsg = customToast ?: when {
@@ -879,7 +924,9 @@ fun DisplayComboScreen(
             else ->
                 "No verified cross-compatible ${targetPart.label.lowercase(Locale.US)} models found yet"
         }
-        showSnackbar(toastMsg)
+        if (!isDisposed.get()) {
+            runCatching { showSnackbar(toastMsg) }
+        }
     }
 
     /**
@@ -906,11 +953,11 @@ fun DisplayComboScreen(
         val isSingleCodeOnlyPlan = dynamicPlan.size == 1 && dynamicPlan.first().isCodePivot
 
         sweepJob?.cancel()
-        sweepJob = scope.launch {
+        sweepJob = scope.launch(sweepExceptionHandler) {
             try {
                 var handledCount = 0
                 val laneIdx = 0
-                while (isActive && sweepGeneration == gen && pendingQueue.isNotEmpty()) {
+                while (isActive && !isDisposed.get() && sweepGeneration == gen && pendingQueue.isNotEmpty()) {
                     val roundIdx = pendingQueue.removeFirst()
                     if (roundIdx !in dynamicPlan.indices) continue
                     val roundSpec = dynamicPlan[roundIdx]
@@ -928,14 +975,15 @@ fun DisplayComboScreen(
                     }
 
                     val wv = withContext(Dispatchers.Main.immediate) {
-                        AiModeWebViewPool.acquireOrCreate(context, laneIdx)
+                        if (isDisposed.get() || AiModeWebViewPool.isPoolDestroyed()) null
+                        else runCatching { AiModeWebViewPool.acquireOrCreate(context, laneIdx) }.getOrNull()
                     } ?: break
 
                     val shouldReuseCurrentPage = reuseCurrentPageFirstForRound == roundIdx && handledCount == 0
                     if (handledCount > 0) {
                         val jitterDelay = DisplayComboEngine.nextJitteredPacingDelayMs()
                         delay(jitterDelay)
-                        if (!isActive || sweepGeneration != gen) break
+                        if (!isActive || isDisposed.get() || sweepGeneration != gen) break
                     }
                     handledCount++
 
@@ -960,7 +1008,7 @@ fun DisplayComboScreen(
                             DisplayComboEngine.parseProbePayload(rawReuse)
                         }
                         val currentHref = withContext(Dispatchers.Main.immediate) {
-                            wv.url.orEmpty().lowercase(Locale.US)
+                            runCatching { wv.url.orEmpty().lowercase(Locale.US) }.getOrDefault("")
                         }
                         if (!reuseProbe.blocked && currentHref.contains("/search?") && !currentHref.contains("/sorry/")) {
                             needsLoadUrl = false
@@ -968,9 +1016,8 @@ fun DisplayComboScreen(
                     }
                     if (needsLoadUrl) {
                         withContext(Dispatchers.Main.immediate) {
-                            try {
-                                wv.loadUrl(url)
-                            } catch (_: Exception) {
+                            if (!isDisposed.get() && !AiModeWebViewPool.isPoolDestroyed()) {
+                                runCatching { wv.loadUrl(url) }
                             }
                         }
                     }
@@ -985,14 +1032,14 @@ fun DisplayComboScreen(
                     var blockReason = ""
 
                     delay(DisplayComboEngine.PROBE_INTERVAL_MS)
-                    while (isActive && sweepGeneration == gen) {
+                    while (isActive && !isDisposed.get() && sweepGeneration == gen) {
                         val elapsed = (System.currentTimeMillis() - roundStart).coerceAtLeast(0L)
                         lane0Progress = (12 + ((elapsed * 82L) / DisplayComboEngine.PER_PROMPT_TIMEOUT_MS).toInt()).coerceIn(12, 95)
                         if (elapsed >= DisplayComboEngine.PER_PROMPT_TIMEOUT_MS) break
 
                         // Phase A: lightweight 350ms probe
                         val rawProbe = evaluateJsSuspended(wv, DisplayComboEngine.buildLightProbeJs())
-                        if (!isActive || sweepGeneration != gen) break
+                        if (!isActive || isDisposed.get() || sweepGeneration != gen) break
                         val probe = withContext(Dispatchers.Default) {
                             DisplayComboEngine.parseProbePayload(rawProbe)
                         }
@@ -1015,7 +1062,7 @@ fun DisplayComboScreen(
                         if (shouldExtractNow) {
                             // Phase B: full multi-format DOM parse on Dispatchers.Default
                             val rawExtract = evaluateJsSuspended(wv, DisplayComboEngine.buildExtractionJs())
-                            if (!isActive || sweepGeneration != gen) break
+                            if (!isActive || isDisposed.get() || sweepGeneration != gen) break
                             val payload = withContext(Dispatchers.Default) {
                                 DisplayComboEngine.parseJsPayloadDetailed(rawExtract)
                             }
@@ -1024,7 +1071,13 @@ fun DisplayComboScreen(
                                 blockReason = payload.blockReason
                                 break
                             }
-                            if (payload.bullets.isNotEmpty() || payload.noDataMessage || payload.hasFeedbackBar || payload.text.length >= 40) {
+                            val prevPayload = lastPayload
+                            val hasUsefulContent = payload.bullets.isNotEmpty() || payload.noDataMessage || payload.hasFeedbackBar || payload.text.length >= 40
+                            val isStrictlyWeaker = prevPayload != null &&
+                                prevPayload.bullets.isNotEmpty() &&
+                                payload.bullets.isEmpty() &&
+                                payload.text.length < prevPayload.text.length
+                            if (hasUsefulContent && !isStrictlyWeaker) {
                                 lastPayload = payload
                             }
                             val hasStableExtraction = (payload.bullets.isNotEmpty() || payload.text.length >= 80) &&
@@ -1041,6 +1094,7 @@ fun DisplayComboScreen(
                     }
 
                     if (hitBlock) {
+                        if (isDisposed.get() || !isActive || sweepGeneration != gen) return@launch
                         AiModeWebViewPool.markCaptchaTriggered()
                         sweepPausedAtIndex = roundIdx
                         isSweepPaused = true
@@ -1059,7 +1113,7 @@ fun DisplayComboScreen(
                         return@launch
                     }
 
-                    if (!isActive || sweepGeneration != gen) return@launch
+                    if (!isActive || isDisposed.get() || sweepGeneration != gen) return@launch
 
                     // Final extraction safety pass if probe timed out before Phase B completed
                     if (lastPayload == null) {
@@ -1073,9 +1127,11 @@ fun DisplayComboScreen(
                     }
 
                     // Persist session cookies after every successful prompt
-                    AiModeWebViewPool.flushCookies()
+                    runCatching { AiModeWebViewPool.flushCookies() }
 
-                    val currentUrl = withContext(Dispatchers.Main.immediate) { wv.url ?: url }
+                    val currentUrl = withContext(Dispatchers.Main.immediate) {
+                        runCatching { wv.url ?: url }.getOrDefault(url)
+                    }
                     var gainedInRound = false
                     val prevModels = accumulatedModels.size
                     val roundPayload = lastPayload
@@ -1090,7 +1146,7 @@ fun DisplayComboScreen(
                         gainedInRound = (accumulatedModels.size > prevModels) || (rm > 0 || rc > 0)
                     }
 
-                    // Dynamic Code-Pivot #1 & #2 (Prompts 9–10 max) when unique hardware codes are found
+                    // Trigger dynamic OEM/battery/board Code-Pivot #1 & #2 IMMEDIATELY once extracted
                     if (!isSingleCodeOnlyPlan && dynamicPivotsAdded < DisplayComboEngine.MAX_DYNAMIC_CODE_PIVOTS && dynamicPlan.size < 10) {
                         val nextCode = DisplayComboEngine.selectTopCodePivot(
                             codes = accumulatedCodes,
@@ -1106,7 +1162,7 @@ fun DisplayComboScreen(
                                 index = dynamicPlan.size
                             )
                             dynamicPlan.add(newSpec)
-                            pendingQueue.addLast(newSpec.index)
+                            pendingQueue.addFirst(newSpec.index)
                             sweepQueue = dynamicPlan.toList()
                             sweepStatuses = sweepStatuses + SweepRoundStatus.PENDING
                             dynamicPivotsAdded++
@@ -1139,11 +1195,28 @@ fun DisplayComboScreen(
                     }
                 }
 
-                if (sweepGeneration == gen && isActive && !isSweepPaused) {
-                    commitSweepResults(isPartialStop = false)
+                if (sweepGeneration == gen && isActive && !isDisposed.get() && !isSweepPaused) {
+                    withContext(Dispatchers.Main.immediate) {
+                        if (sweepGeneration == gen && isActive && !isDisposed.get() && !isSweepPaused) {
+                            runCatching { commitSweepResults(isPartialStop = false) }
+                        }
+                    }
                 }
             } catch (ce: CancellationException) {
                 throw ce
+            } catch (_: Throwable) {
+                if (sweepGeneration == gen && isActive && !isDisposed.get()) {
+                    withContext(Dispatchers.Main.immediate) {
+                        if (accumulatedModels.isNotEmpty() || accumulatedCodes.isNotEmpty()) {
+                            runCatching { commitSweepResults(isPartialStop = true) }
+                        } else {
+                            isSearching = false
+                            isSweepPaused = false
+                            runCatching { AiModeWebViewPool.releaseSweep(ownerTag) }
+                            runCatching { showSnackbar("Lookup interrupted — tap Re-check to retry.") }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1398,9 +1471,16 @@ fun DisplayComboScreen(
         errorBanner = null
         activeTab = DisplayComboTab.SEARCH
 
-        scope.launch {
+        scope.launch(sweepExceptionHandler) {
             if (!forceLive) {
-                val cached = repository.getCachedForPart(normalized, partOverride)
+                val cached = try {
+                    withContext(Dispatchers.IO) { repository.getCachedForPart(normalized, partOverride) }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    null
+                }
+                if (!isActive || isDisposed.get()) return@launch
                 if (cached != null) {
                     stopActiveLookup()
                     activeResult = cached
@@ -1408,11 +1488,13 @@ fun DisplayComboScreen(
                     activeLookupUrl = cached.sourceUrl.ifBlank {
                         DisplayComboEngine.buildPartAiModeUrl(normalized, partOverride)
                     }
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
                     return@launch
                 }
             }
-            triggerLiveLookup(normalized, partOverride)
+            if (isActive && !isDisposed.get()) {
+                triggerLiveLookup(normalized, partOverride)
+            }
         }
     }
 
@@ -2665,14 +2747,16 @@ private fun DisplayComboHistoryTab(
     val colors = NeoTheme.colors
     val filteredEntities = remember(entities, filterQuery, activeFilter) {
         val q = filterQuery.trim().lowercase(Locale.US)
-        entities.filter { entity ->
-            if (!activeFilter.matches(entity)) return@filter false
-            if (q.isEmpty()) return@filter true
-            val partLabel = historyPartBadgeLabel(entity).lowercase(Locale.US)
-            entity.displayModel.lowercase(Locale.US).contains(q) ||
-                entity.modelKey.lowercase(Locale.US).contains(q) ||
-                partLabel.contains(q)
-        }
+        entities
+            .filter { entity ->
+                if (!activeFilter.matches(entity)) return@filter false
+                if (q.isEmpty()) return@filter true
+                val partLabel = historyPartBadgeLabel(entity).lowercase(Locale.US)
+                entity.displayModel.lowercase(Locale.US).contains(q) ||
+                    entity.modelKey.lowercase(Locale.US).contains(q) ||
+                    partLabel.contains(q)
+            }
+            .distinctBy { it.cacheKey }
     }
 
     LazyColumn(
@@ -3818,8 +3902,11 @@ private fun CaptchaVerificationSheet(
         var sawChallenge = true
         while (isActive) {
             delay(1_200L)
+            if (AiModeWebViewPool.isPoolDestroyed()) break
             val wv = AiModeWebViewPool.getLane(laneIndex) ?: continue
-            val currentUrl = withContext(Dispatchers.Main.immediate) { wv.url.orEmpty().lowercase(Locale.US) }
+            val currentUrl = withContext(Dispatchers.Main.immediate) {
+                runCatching { wv.url.orEmpty().lowercase(Locale.US) }.getOrDefault("")
+            }
             if (currentUrl.contains("/sorry/")) {
                 sawChallenge = true
                 continue
@@ -3829,9 +3916,9 @@ private fun CaptchaVerificationSheet(
                 val probe = withContext(Dispatchers.Default) {
                     DisplayComboEngine.parseProbePayload(rawProbe)
                 }
-                if (!probe.blocked) {
-                    AiModeWebViewPool.flushCookies()
-                    onContinue()
+                if (!probe.blocked && isActive) {
+                    runCatching { AiModeWebViewPool.flushCookies() }
+                    runCatching { onContinue() }
                     break
                 }
             }
