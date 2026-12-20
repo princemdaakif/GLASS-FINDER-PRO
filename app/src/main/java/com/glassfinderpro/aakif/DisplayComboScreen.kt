@@ -8,6 +8,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -17,8 +18,10 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,6 +52,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.CompareArrows
@@ -99,9 +103,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -134,7 +141,13 @@ import coil.compose.SubcomposeAsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.glassfinderpro.aakif.ui.NeoDivider
+import com.glassfinderpro.aakif.ui.PremiumGradientCard
+import com.glassfinderpro.aakif.ui.PremiumPrimaryButton
+import com.glassfinderpro.aakif.ui.theme.InterFontFamily
 import com.glassfinderpro.aakif.ui.theme.NeoTheme
+import com.glassfinderpro.aakif.ui.theme.PremiumCardBorder
+import com.glassfinderpro.aakif.ui.theme.PremiumTileBottom
+import com.glassfinderpro.aakif.ui.theme.PremiumTileTop
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -378,7 +391,7 @@ private fun partsTextStyle(
     tabular: Boolean = false,
     letterSpacingSp: Float = 0f
 ) = TextStyle(
-    fontFamily = FontFamily.SansSerif,
+    fontFamily = InterFontFamily,
     fontSize = sizeSp.sp,
     fontWeight = weight,
     letterSpacing = letterSpacingSp.sp,
@@ -1462,11 +1475,11 @@ fun DisplayComboScreen(
     val primaryGradient = remember(accentStart, accentEnd) {
         Brush.horizontalGradient(listOf(accentStart, accentEnd))
     }
-    val cardBorderColor = if (colors.isDark) Color(0xFF1E293B) else colors.border
-    val searchFieldBg = if (colors.isDark) Color(0xFF0B1222) else colors.background
-    val searchFieldBorder = if (colors.isDark) Color(0xFF26344D) else colors.border
-    val inactiveTileBg = if (colors.isDark) Color(0xFF0C1426) else colors.secondaryCard
-    val microLabelColor = if (colors.isDark) Color(0xFF8FA8D6) else colors.textSecondary
+    val cardBorderColor = if (colors.isDark && !colors.isAmoled) PremiumCardBorder else colors.border
+    val searchFieldBg = if (colors.isDark) Color(0xFF0A101E) else colors.background
+    val searchFieldBorder = if (colors.isDark) Color(0xFF222E48) else colors.border
+    val inactiveTileBg = if (colors.isDark) Color(0xFF0C1322) else colors.secondaryCard
+    val microLabelColor = colors.textSecondary
     val masterSpec = activeResult?.let { deviceSpecs[DisplayComboEngine.normalizeModelKey(it.displayModel)] }
     val normalizedInput = remember(queryText) { DisplayComboEngine.normalizeModelKey(queryText) }
     // Stream results live onto screen as soon as Prompt 1 finishes (even while Prompts 2–5 continue!)
@@ -1477,7 +1490,7 @@ fun DisplayComboScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.background)
+            .background(if (embeddedInShell && colors.isDark && !colors.isAmoled) Color.Transparent else colors.background)
             .then(if (embeddedInShell) Modifier else Modifier.statusBarsPadding())
             .navigationBarsPadding()
             .imePadding()
@@ -1546,11 +1559,13 @@ fun DisplayComboScreen(
             NeoDivider()
         }
 
-        // 2. Full-Width Search | History ({count}) Segmented Pill (NO Eye button!)
-        Box(
+        // 2. Compact Left-Aligned Search / History Switch (~34.dp pill height, >=48.dp touch target)
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .padding(horizontal = 18.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.Start,
+            verticalAlignment = Alignment.CenterVertically
         ) {
             DisplayComboSegmentedTabs(
                 activeTab = activeTab,
@@ -1562,8 +1577,7 @@ fun DisplayComboScreen(
                         keyboard?.hide()
                     }
                     activeTab = tab
-                },
-                modifier = Modifier.fillMaxWidth()
+                }
             )
         }
 
@@ -1572,46 +1586,43 @@ fun DisplayComboScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .background(colors.background)
         ) {
             AnimatedContent(
                 targetState = activeTab,
-                transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
+                transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(160)) },
                 label = "display_combo_tab_content"
             ) { tab ->
                 when (tab) {
                         DisplayComboTab.SEARCH -> {
                             LazyColumn(
                                 modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(16.dp)
                             ) {
-                                // 3. Elevated SEARCH SPARE PART Card
+                                // 3. Premium Gradient Main Card (radius 26.dp, 1.dp #1C2740 border, soft shadow)
                                 item(key = "search_card") {
-                                    Surface(
-                                        shape = RoundedCornerShape(22.dp),
-                                        color = colors.card,
-                                        border = BorderStroke(1.dp, cardBorderColor),
+                                    PremiumGradientCard(
+                                        cornerRadius = 26.dp,
+                                        contentPadding = PaddingValues(18.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .widthIn(max = 600.dp)
                                             .testTag("spare_part_search_card")
                                     ) {
                                         Column(
-                                            modifier = Modifier.padding(16.dp),
-                                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                                            verticalArrangement = Arrangement.spacedBy(16.dp)
                                         ) {
                                             Text(
-                                                text = if (isCoverMode) "SEARCH COVER" else "SEARCH SPARE PART",
+                                                text = if (isCoverMode) "Search cover" else "Search spare part",
                                                 style = partsTextStyle(
-                                                    sizeSp = 11f,
+                                                    sizeSp = 13f,
                                                     weight = FontWeight.SemiBold,
                                                     color = microLabelColor,
-                                                    letterSpacingSp = 0.8f
+                                                    letterSpacingSp = 0f
                                                 )
                                             )
 
-                                            // Search Input Box (50.dp height, #0B1222 fill, 1.dp #26344D border)
+                                            // Search Input Box (56.dp height, radius 16.dp)
                                             OutlinedTextField(
                                                 value = queryText,
                                                 onValueChange = { next ->
@@ -1626,8 +1637,12 @@ fun DisplayComboScreen(
                                                 },
                                                 placeholder = {
                                                     Text(
-                                                        text = selectedPart.placeholderText(),
-                                                        style = partsTextStyle(14f, color = colors.textSecondary),
+                                                        text = if (isCoverMode) {
+                                                            "Search any phone model"
+                                                        } else {
+                                                            "Search ${selectedPart.label.lowercase(Locale.US)} by phone model"
+                                                        },
+                                                        style = partsTextStyle(14.5f, color = colors.textSecondary.copy(alpha = 0.8f)),
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis
                                                     )
@@ -1669,7 +1684,7 @@ fun DisplayComboScreen(
                                                 keyboardActions = KeyboardActions(
                                                     onSearch = { submitSearch(queryText, selectedPart, forceLive = false) }
                                                 ),
-                                                shape = RoundedCornerShape(14.dp),
+                                                shape = RoundedCornerShape(16.dp),
                                                 colors = OutlinedTextFieldDefaults.colors(
                                                     focusedBorderColor = colors.accent,
                                                     unfocusedBorderColor = searchFieldBorder,
@@ -1680,7 +1695,7 @@ fun DisplayComboScreen(
                                                 ),
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .heightIn(min = 50.dp)
+                                                    .heightIn(min = 56.dp)
                                                     .onFocusChanged { focusState ->
                                                         val gainedFocus = focusState.isFocused
                                                         isInputFocused = gainedFocus
@@ -1694,7 +1709,7 @@ fun DisplayComboScreen(
                                             )
 
                                             if (isCoverMode) {
-                                                // 2-Column Equal-Width Visual Cover Selector (Back Cover | Flip Cover)
+                                                // Two equal-width large Hero Cover Cards (Back Cover | Flip Cover) with ~150.dp illustration
                                                 Row(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
@@ -1703,14 +1718,11 @@ fun DisplayComboScreen(
                                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                                 ) {
                                                     COVER_PARTS.forEach { part ->
-                                                        SparePartGridTile(
+                                                        CoverHeroOptionCard(
                                                             part = part,
                                                             selected = part == selectedPart,
                                                             enabled = !isSearching,
-                                                            inactiveBg = inactiveTileBg,
                                                             inactiveBorder = cardBorderColor,
-                                                            tileHeight = 92.dp,
-                                                            artworkSize = 44.dp,
                                                             onClick = {
                                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                                 selectedPart = part
@@ -1728,7 +1740,7 @@ fun DisplayComboScreen(
                                                     }
                                                 }
                                             } else {
-                                                // 3×2 Primary Visual Spare-Part Tile Grid
+                                                // 3-column grid: Display, Battery, CC Board, Middle Frame, SIM Tray, Ringer
                                                 Column(
                                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                                     modifier = Modifier
@@ -1748,6 +1760,8 @@ fun DisplayComboScreen(
                                                                     enabled = !isSearching,
                                                                     inactiveBg = inactiveTileBg,
                                                                     inactiveBorder = cardBorderColor,
+                                                                    tileHeight = 104.dp,
+                                                                    artworkSize = 50.dp,
                                                                     onClick = {
                                                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                                         selectedPart = part
@@ -1766,7 +1780,7 @@ fun DisplayComboScreen(
                                                         }
                                                     }
 
-                                                    // Subtle collapsed "More parts" 1-line pill toggle
+                                                    // Centered small pill button: "Fewer parts / More parts" with chevron
                                                     Box(
                                                         modifier = Modifier.fillMaxWidth(),
                                                         contentAlignment = Alignment.Center
@@ -1777,20 +1791,20 @@ fun DisplayComboScreen(
                                                                 showMoreParts = !showMoreParts
                                                             },
                                                             shape = CircleShape,
-                                                            color = inactiveTileBg,
+                                                            color = if (colors.isDark) Color(0xFF151E33) else colors.secondaryCard,
                                                             border = BorderStroke(1.dp, cardBorderColor),
                                                             modifier = Modifier
                                                                 .minimumInteractiveComponentSize()
                                                                 .testTag("spare_part_more_toggle")
                                                         ) {
                                                             Row(
-                                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                                                                 verticalAlignment = Alignment.CenterVertically,
                                                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                                                             ) {
                                                                 Text(
                                                                     text = if (showMoreParts) "Fewer parts" else "More parts",
-                                                                    style = partsTextStyle(11.5f, FontWeight.SemiBold, colors.textSecondary)
+                                                                    style = partsTextStyle(12f, FontWeight.SemiBold, colors.textSecondary)
                                                                 )
                                                                 Icon(
                                                                     imageVector = if (showMoreParts) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
@@ -1802,11 +1816,11 @@ fun DisplayComboScreen(
                                                         }
                                                     }
 
-                                                    // Expandable extra parts row (Speaker | Back Panel | Cam Glass | Flex)
+                                                    // 4-column grid below: Speaker, Back Panel, Cam Glass, Flex (42.dp icons)
                                                     AnimatedVisibility(
                                                         visible = showMoreParts,
-                                                        enter = fadeIn(tween(180)) + expandVertically(tween(200)),
-                                                        exit = fadeOut(tween(140)) + shrinkVertically(tween(180))
+                                                        enter = fadeIn(tween(200)) + expandVertically(tween(200)),
+                                                        exit = fadeOut(tween(150)) + shrinkVertically(tween(180))
                                                     ) {
                                                         Row(
                                                             modifier = Modifier
@@ -1822,6 +1836,8 @@ fun DisplayComboScreen(
                                                                     inactiveBg = inactiveTileBg,
                                                                     inactiveBorder = cardBorderColor,
                                                                     compact = true,
+                                                                    tileHeight = 88.dp,
+                                                                    artworkSize = 42.dp,
                                                                     onClick = {
                                                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                                         selectedPart = part
@@ -1842,54 +1858,18 @@ fun DisplayComboScreen(
                                                 }
                                             }
 
-                                            // Full-Width Primary Gradient Action Button (52.dp)
+                                            // Full-Width Primary Gradient Action Button (56.dp, soft blue glow)
                                             val buttonEnabled = normalizedInput.length >= 2 && !isSearching
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(52.dp)
-                                                    .clip(RoundedCornerShape(16.dp))
-                                                    .background(
-                                                        brush = if (buttonEnabled) primaryGradient
-                                                        else Brush.horizontalGradient(
-                                                            listOf(
-                                                                colors.accent.copy(alpha = 0.45f),
-                                                                accentEnd.copy(alpha = 0.45f)
-                                                            )
-                                                        )
-                                                    )
-                                                    .clickable(
-                                                        enabled = buttonEnabled,
-                                                        interactionSource = remember { MutableInteractionSource() },
-                                                        indication = ripple(color = Color.White)
-                                                    ) {
-                                                        submitSearch(queryText, selectedPart, forceLive = false)
-                                                    }
-                                                    .testTag("display_combo_search_btn"),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Search,
-                                                        contentDescription = null,
-                                                        tint = Color.White.copy(alpha = if (buttonEnabled) 1f else 0.72f),
-                                                        modifier = Modifier.size(19.dp)
-                                                    )
-                                                    Text(
-                                                        text = (if (isSearching) activeLookupPart else selectedPart).actionButtonText(),
-                                                        style = partsTextStyle(
-                                                            15f,
-                                                            FontWeight.Bold,
-                                                            Color.White.copy(alpha = if (buttonEnabled) 1f else 0.72f)
-                                                        ),
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                }
-                                            }
+                                            val activeLabel = (if (isSearching) activeLookupPart else selectedPart).label.lowercase(Locale.US)
+                                            PremiumPrimaryButton(
+                                                text = "Find compatible $activeLabel",
+                                                leadingIcon = Icons.Default.Search,
+                                                enabled = buttonEnabled,
+                                                height = 56.dp,
+                                                cornerRadius = 16.dp,
+                                                onClick = { submitSearch(queryText, selectedPart, forceLive = false) },
+                                                modifier = Modifier.testTag("display_combo_search_btn")
+                                            )
                                         }
                                     }
                                 }
@@ -2033,62 +2013,6 @@ fun DisplayComboScreen(
                                                     ) {
                                                         Text("Cancel", style = partsTextStyle(12f, FontWeight.SemiBold, colors.error), maxLines = 1)
                                                     }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // 5. Clean Amber "Before fitting" / "Before ordering" Notice Card (idle screen only!)
-                                item(key = "before_fitting_notice") {
-                                    androidx.compose.animation.AnimatedVisibility(
-                                        visible = !isSearching && activeResult == null,
-                                        enter = fadeIn(tween(180)) + expandVertically(tween(200)),
-                                        exit = fadeOut(tween(130)) + shrinkVertically(tween(160))
-                                    ) {
-                                        Surface(
-                                            shape = RoundedCornerShape(14.dp),
-                                            color = if (colors.isDark) Color(0xFF261D06) else Color(0xFFF59E0B).copy(alpha = 0.08f),
-                                            border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.35f)),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .testTag("before_fitting_notice")
-                                        ) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(28.dp)
-                                                        .clip(CircleShape)
-                                                        .background(Color(0xFFFBBF24)),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Text(
-                                                        text = "!",
-                                                        style = partsTextStyle(16f, FontWeight.ExtraBold, Color(0xFF1A1200))
-                                                    )
-                                                }
-                                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                    Text(
-                                                        text = if (isCoverMode) "Before ordering" else "Before fitting",
-                                                        style = partsTextStyle(13f, FontWeight.SemiBold, Color(0xFFFBBF24))
-                                                    )
-                                                    Text(
-                                                        text = if (isCoverMode) {
-                                                            "Verify camera island cutout, button placement & body size."
-                                                        } else {
-                                                            "Verify flex connector, IC revision and screw mounts."
-                                                        },
-                                                        style = partsTextStyle(
-                                                            12f,
-                                                            color = if (colors.isDark) Color(0xFFCBD5E1) else colors.textSecondary
-                                                        )
-                                                    )
                                                 }
                                             }
                                         }
@@ -2297,6 +2221,125 @@ fun DisplayComboScreen(
 }
 
 @Composable
+private fun CoverHeroOptionCard(
+    part: SparePartType,
+    selected: Boolean,
+    enabled: Boolean,
+    inactiveBorder: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = NeoTheme.colors
+    val uiConfig = NeoTheme.uiConfig
+    val shape = RoundedCornerShape(20.dp)
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (enabled && isPressed && !uiConfig.animationsDisabled) 0.97f else 1f,
+        animationSpec = tween(durationMillis = if (uiConfig.animationsDisabled) 0 else 200),
+        label = "cover_hero_scale"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) colors.accent else inactiveBorder,
+        animationSpec = tween(200),
+        label = "cover_hero_border"
+    )
+    val labelColor by animateColorAsState(
+        targetValue = if (selected) colors.textPrimary else colors.textSecondary,
+        animationSpec = tween(200),
+        label = "cover_hero_label"
+    )
+    val cardBg = when {
+        selected && colors.isDark -> Brush.radialGradient(
+            colors = listOf(colors.accent.copy(alpha = 0.24f), Color(0xFF0E182D), Color(0xFF0A1120))
+        )
+        selected -> Brush.verticalGradient(
+            colors = listOf(colors.accent.copy(alpha = 0.14f), colors.card)
+        )
+        colors.isDark -> Brush.verticalGradient(
+            colors = listOf(PremiumTileTop, PremiumTileBottom)
+        )
+        else -> Brush.verticalGradient(
+            colors = listOf(colors.secondaryCard, colors.secondaryCard)
+        )
+    }
+    val glowModifier = if (selected && colors.isDark) {
+        Modifier.shadow(
+            elevation = 16.dp,
+            shape = shape,
+            clip = false,
+            ambientColor = colors.accent.copy(alpha = 0.30f),
+            spotColor = colors.accent.copy(alpha = 0.35f)
+        )
+    } else {
+        Modifier
+    }
+
+    Box(
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .then(glowModifier)
+            .clip(shape)
+            .background(cardBg)
+            .border(if (selected) 1.5.dp else 1.dp, borderColor, shape)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = ripple(color = colors.accent.copy(alpha = 0.2f)),
+                onClick = onClick
+            )
+            .padding(horizontal = 10.dp, vertical = 14.dp)
+            .testTag("spare_part_card_${part.name}")
+    ) {
+        // Check badge top-right when selected
+        if (selected) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(colors.accent)
+                    .border(1.5.dp, Color(0xFF0F1626), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Check,
+                    contentDescription = "Selected",
+                    tint = Color.White,
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            SparePartArtwork(
+                partType = part,
+                size = 150.dp,
+                innerPaddingFraction = 0.02f
+            )
+            Text(
+                text = part.label,
+                style = partsTextStyle(
+                    sizeSp = 14f,
+                    weight = FontWeight.SemiBold,
+                    color = labelColor
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
 private fun SparePartGridTile(
     part: SparePartType,
     selected: Boolean,
@@ -2304,55 +2347,108 @@ private fun SparePartGridTile(
     inactiveBg: Color,
     inactiveBorder: Color,
     compact: Boolean = false,
-    tileHeight: Dp = if (compact) 70.dp else 76.dp,
-    artworkSize: Dp = if (compact) 30.dp else 34.dp,
+    tileHeight: Dp = if (compact) 88.dp else 104.dp,
+    artworkSize: Dp = if (compact) 42.dp else 50.dp,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = NeoTheme.colors
-    val activeBorder = lerp(colors.accent, Color.White, if (colors.isDark) 0.22f else 0f)
-    val bg by animateColorAsState(
-        targetValue = if (selected) colors.accent.copy(alpha = 0.16f) else inactiveBg,
-        animationSpec = tween(160),
-        label = "part_tile_bg"
+    val uiConfig = NeoTheme.uiConfig
+    val shape = RoundedCornerShape(18.dp)
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (enabled && isPressed && !uiConfig.animationsDisabled) 0.97f else 1f,
+        animationSpec = tween(durationMillis = if (uiConfig.animationsDisabled) 0 else 200),
+        label = "part_tile_scale"
     )
     val border by animateColorAsState(
-        targetValue = if (selected) activeBorder else inactiveBorder,
-        animationSpec = tween(160),
+        targetValue = if (selected) colors.accent else inactiveBorder,
+        animationSpec = tween(200),
         label = "part_tile_border"
     )
     val labelColor by animateColorAsState(
-        targetValue = if (selected) (if (colors.isDark) Color(0xFF93C5FD) else colors.accent) else colors.textPrimary,
-        animationSpec = tween(160),
+        targetValue = if (selected) (if (colors.isDark) Color(0xFFF1F5FB) else colors.accent) else colors.textSecondary,
+        animationSpec = tween(200),
         label = "part_tile_fg"
     )
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        shape = RoundedCornerShape(14.dp),
-        color = bg,
-        border = BorderStroke(if (selected) 1.5.dp else 1.dp, border),
+    val tileBrush = when {
+        selected && colors.isDark -> Brush.radialGradient(
+            colors = listOf(colors.accent.copy(alpha = 0.24f), Color(0xFF101C36), Color(0xFF0C1426))
+        )
+        selected -> Brush.verticalGradient(
+            colors = listOf(colors.accent.copy(alpha = 0.14f), colors.card)
+        )
+        colors.isDark -> Brush.radialGradient(
+            colors = listOf(Color(0xFF17223B), inactiveBg)
+        )
+        else -> Brush.verticalGradient(listOf(inactiveBg, inactiveBg))
+    }
+    val glowModifier = if (selected && colors.isDark) {
+        Modifier.shadow(
+            elevation = 12.dp,
+            shape = shape,
+            clip = false,
+            ambientColor = colors.accent.copy(alpha = 0.30f),
+            spotColor = colors.accent.copy(alpha = 0.35f)
+        )
+    } else {
+        Modifier
+    }
+
+    Box(
         modifier = modifier
             .height(tileHeight)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .then(glowModifier)
+            .clip(shape)
+            .background(tileBrush)
+            .border(if (selected) 1.5.dp else 1.dp, border, shape)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = ripple(color = colors.accent.copy(alpha = 0.2f)),
+                onClick = onClick
+            )
             .testTag("spare_part_card_${part.name}")
     ) {
+        if (selected) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(if (compact) 16.dp else 19.dp)
+                    .clip(CircleShape)
+                    .background(colors.accent),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Check,
+                    contentDescription = "Selected",
+                    tint = Color.White,
+                    modifier = Modifier.size(if (compact) 10.dp else 12.dp)
+                )
+            }
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 6.dp, vertical = 8.dp),
+                .padding(horizontal = 4.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)
+            verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp, Alignment.CenterVertically)
         ) {
             SparePartArtwork(
                 partType = part,
-                size = artworkSize,
-                backingColor = if (colors.isDark) Color(0xFFF1F5F9) else Color(0xFFF4F6FB),
-                cornerRadius = if (artworkSize >= 42.dp) 12.dp else 10.dp
+                size = artworkSize
             )
             Text(
                 text = part.label,
                 style = partsTextStyle(
-                    sizeSp = if (compact) 11f else 12f,
+                    sizeSp = if (compact) 10.5f else 12f,
                     weight = FontWeight.SemiBold,
                     color = labelColor
                 ),
@@ -2373,35 +2469,30 @@ private fun DisplayComboSegmentedTabs(
     modifier: Modifier = Modifier
 ) {
     val colors = NeoTheme.colors
-    Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = colors.secondaryCard,
-        border = BorderStroke(1.dp, borderColor),
+    Box(
         modifier = modifier
+            .clip(RoundedCornerShape(11.dp))
+            .background(if (colors.isDark) Color(0xFF0F1626) else colors.secondaryCard)
+            .border(1.dp, borderColor, RoundedCornerShape(11.dp))
+            .padding(3.dp)
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             SegmentedTabPill(
                 label = "Search",
                 countBadge = null,
                 selected = activeTab == DisplayComboTab.SEARCH,
                 onClick = { onSelectTab(DisplayComboTab.SEARCH) },
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("display_combo_tab_search")
+                modifier = Modifier.testTag("display_combo_tab_search")
             )
             SegmentedTabPill(
                 label = "History",
                 countBadge = savedCount,
                 selected = activeTab == DisplayComboTab.HISTORY,
                 onClick = { onSelectTab(DisplayComboTab.HISTORY) },
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("display_combo_tab_history")
+                modifier = Modifier.testTag("display_combo_tab_history")
             )
         }
     }
@@ -2418,50 +2509,53 @@ private fun SegmentedTabPill(
     val colors = NeoTheme.colors
     val bg by animateColorAsState(
         targetValue = if (selected) colors.accent else Color.Transparent,
-        animationSpec = tween(180),
+        animationSpec = tween(200),
         label = "tab_bg"
     )
     val fg by animateColorAsState(
         targetValue = if (selected) Color.White else colors.textSecondary,
-        animationSpec = tween(180),
+        animationSpec = tween(200),
         label = "tab_fg"
     )
-    Surface(
-        onClick = onClick,
-        shape = CircleShape,
-        color = bg,
-        modifier = modifier.defaultMinSize(minHeight = 40.dp)
+    Box(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .height(34.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(bg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = label,
                 style = partsTextStyle(
-                    sizeSp = 13f,
+                    sizeSp = 12.5f,
                     weight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
                     color = fg
                 ),
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                softWrap = false
             )
             if (countBadge != null) {
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
                         .background(
-                            if (selected) Color.White.copy(alpha = 0.22f)
-                            else colors.border.copy(alpha = 0.55f)
+                            if (selected) Color.White.copy(alpha = 0.24f)
+                            else colors.border.copy(alpha = 0.7f)
                         )
-                        .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                        .padding(horizontal = 5.5.dp, vertical = 1.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = countBadge.toString(),
                         style = partsTextStyle(
-                            sizeSp = 10.5f,
+                            sizeSp = 10f,
                             weight = FontWeight.Bold,
                             color = if (selected) Color.White else colors.textSecondary,
                             tabular = true

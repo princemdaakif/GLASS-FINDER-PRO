@@ -3,6 +3,7 @@ package com.glassfinderpro.aakif
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -11,27 +12,31 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material3.DropdownMenu
@@ -40,6 +45,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
@@ -49,7 +55,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -57,13 +67,15 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.glassfinderpro.aakif.ui.NeoDivider
+import com.glassfinderpro.aakif.ui.theme.InterFontFamily
 import com.glassfinderpro.aakif.ui.theme.NeoTheme
+import com.glassfinderpro.aakif.ui.theme.PremiumCardBottom
+import com.glassfinderpro.aakif.ui.theme.PremiumCardTop
 
 /**
  * Top-level 3-Section Shell destinations for **Glass Finder** (*Developed by Mohammed Aakif*).
@@ -78,19 +90,19 @@ enum class AppSection(
 ) {
     GLASS_FINDER(
         label = "Glass Finder",
-        headerSubtitle = "",
-        icon = Icons.Default.Search,
+        headerSubtitle = "Tempered glass finder",
+        icon = Icons.Rounded.Search,
         testTag = "mode_tile_glass_finder"
     ),
     SPARE_PARTS(
         label = "Spare Parts",
-        headerSubtitle = "SPARE PARTS",
-        icon = Icons.Default.Build,
+        headerSubtitle = "Spare parts finder",
+        icon = Icons.Rounded.Build,
         testTag = "mode_tile_spare_parts"
     ),
     COVERS(
         label = "Covers",
-        headerSubtitle = "BACK & FLIP COVER",
+        headerSubtitle = "Back & flip cover finder",
         icon = Icons.Rounded.Smartphone,
         testTag = "mode_tile_covers"
     )
@@ -103,7 +115,7 @@ private fun shellTextStyle(
     tabular: Boolean = false,
     letterSpacingSp: Float = 0f
 ) = TextStyle(
-    fontFamily = FontFamily.SansSerif,
+    fontFamily = InterFontFamily,
     fontSize = sizeSp.sp,
     fontWeight = weight,
     letterSpacing = letterSpacingSp.sp,
@@ -112,12 +124,9 @@ private fun shellTextStyle(
 )
 
 /**
- * Pinned compact header housing the quiet brand identity bar (`Glass Finder` + active section
- * micro-subtitle) + circular `⋮` (3-dot) menu (`Settings` + `AI Photo Shop Tools`) + equal-width
- * 3-tile mode switcher row (`Glass Finder`, `Spare Parts`, `Covers`).
- *
- * Collapses smoothly with [AnimatedVisibility] whenever a full-screen overlay
- * (`AI Photo Shop Tools` / `Settings` / `Deal Details` / `Feed View All`) is active.
+ * Sleek transparent top header featuring the glowing rounded-square app logo, `"Glass Finder"`
+ * (`19.sp` bold) with active tab subtitle, rounded-tile `⋮` overflow menu (`Settings` +
+ * `AI Photo Shop Tools`), and clean underline tabs with a smooth `200ms` sliding `3.dp` blue bar.
  */
 @Composable
 fun AppModeHeader(
@@ -131,17 +140,22 @@ fun AppModeHeader(
     modifier: Modifier = Modifier
 ) {
     val colors = NeoTheme.colors
+    val uiConfig = NeoTheme.uiConfig
     val haptic = LocalHapticFeedback.current
     var menuExpanded by remember { mutableStateOf(false) }
 
+    val logoStart = lerp(colors.accent, Color(0xFF1D4ED8), 0.35f)
+    val logoEnd = lerp(colors.accent, Color(0xFF60A5FA), 0.18f)
+    val headerBg = if (colors.isDark && !colors.isAmoled) Color.Transparent else colors.background
+
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(160)) + expandVertically(tween(180), expandFrom = Alignment.Top),
-        exit = fadeOut(tween(130)) + shrinkVertically(tween(150), shrinkTowards = Alignment.Top),
+        enter = fadeIn(tween(200)) + expandVertically(tween(200), expandFrom = Alignment.Top),
+        exit = fadeOut(tween(150)) + shrinkVertically(tween(160), shrinkTowards = Alignment.Top),
         modifier = modifier
     ) {
         Surface(
-            color = colors.background,
+            color = headerBg,
             tonalElevation = 0.dp,
             modifier = Modifier
                 .fillMaxWidth()
@@ -152,59 +166,82 @@ fun AppModeHeader(
                     .fillMaxWidth()
                     .then(if (applyStatusBarPadding) Modifier.statusBarsPadding() else Modifier)
             ) {
-                // Clean, quiet top identity bar (NO PRO badge, NO Scan pill)
+                // Top Brand Row
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
-                        .padding(start = 12.dp, end = 6.dp),
+                        .padding(start = 18.dp, end = 10.dp, top = 12.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(14.dp))
                             .clickable(onClick = onTitleClick)
-                            .padding(vertical = 4.dp, horizontal = 2.dp)
+                            .padding(vertical = 2.dp, horizontal = 2.dp)
                             .testTag("app_mode_brand_title"),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(9.dp)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.app_logo),
-                            contentDescription = "Glass Finder logo",
-                            contentScale = ContentScale.Crop,
+                        Box(
                             modifier = Modifier
-                                .size(30.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                        )
+                                .size(42.dp)
+                                .shadow(
+                                    elevation = if (colors.isDark) 14.dp else 6.dp,
+                                    shape = RoundedCornerShape(13.dp),
+                                    clip = false,
+                                    ambientColor = colors.accent.copy(alpha = 0.45f),
+                                    spotColor = colors.accent.copy(alpha = 0.55f)
+                                )
+                                .clip(RoundedCornerShape(13.dp))
+                                .background(Brush.linearGradient(listOf(logoStart, logoEnd)))
+                                .border(
+                                    width = 1.dp,
+                                    color = Color.White.copy(alpha = 0.18f),
+                                    shape = RoundedCornerShape(13.dp)
+                                )
+                                .padding(2.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.app_logo),
+                                contentDescription = "Glass Finder logo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(RoundedCornerShape(11.dp))
+                            )
+                        }
+
                         Column(
                             verticalArrangement = Arrangement.spacedBy(1.dp),
                             modifier = Modifier.weight(1f, fill = false)
                         ) {
                             Text(
                                 text = "Glass Finder",
-                                style = shellTextStyle(16f, FontWeight.SemiBold, colors.textPrimary),
+                                style = shellTextStyle(
+                                    sizeSp = 19f,
+                                    weight = FontWeight.Bold,
+                                    color = colors.textPrimary,
+                                    letterSpacingSp = -0.3f
+                                ),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (activeSection.headerSubtitle.isNotEmpty()) {
-                                Text(
-                                    text = activeSection.headerSubtitle,
-                                    style = shellTextStyle(
-                                        sizeSp = 9.5f,
-                                        weight = FontWeight.SemiBold,
-                                        color = colors.accent,
-                                        letterSpacingSp = 0.7f
-                                    ),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                            Text(
+                                text = activeSection.headerSubtitle,
+                                style = shellTextStyle(
+                                    sizeSp = 12f,
+                                    weight = FontWeight.Normal,
+                                    color = colors.textSecondary
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
 
-                    // Top-right circular tonal ⋮ (3-dot) menu button (48.dp touch target)
+                    // Top-right 3-dot overflow menu button inside a rounded surface tile (48.dp touch target)
                     Box {
                         IconButton(
                             onClick = {
@@ -213,20 +250,26 @@ fun AppModeHeader(
                             },
                             modifier = Modifier.testTag("app_mode_overflow_menu_button")
                         ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = colors.secondaryCard,
-                                border = BorderStroke(1.dp, colors.border.copy(alpha = 0.85f)),
-                                modifier = Modifier.size(38.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.MoreVert,
-                                        contentDescription = "More options",
-                                        tint = colors.textPrimary,
-                                        modifier = Modifier.size(20.dp)
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (colors.isDark && !colors.isAmoled) {
+                                            Brush.verticalGradient(listOf(PremiumCardTop, PremiumCardBottom))
+                                        } else {
+                                            Brush.verticalGradient(listOf(colors.secondaryCard, colors.secondaryCard))
+                                        }
                                     )
-                                }
+                                    .border(1.dp, colors.border, RoundedCornerShape(12.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = "More options",
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
                         }
 
@@ -320,118 +363,143 @@ fun AppModeHeader(
                     }
                 }
 
-                // 3-Tile Equal-Width Mode Switcher Row: Glass Finder | Spare Parts | Covers
-                Row(
+                // Clean Underline Tabs: Icon above Label + thin divider + animated 3.dp blue bar
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 18.dp)
                 ) {
-                    AppSection.entries.forEach { section ->
-                        ModeSwitcherTile(
-                            section = section,
-                            selected = section == activeSection,
-                            onClick = {
-                                if (section != activeSection) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSelectSection(section)
-                                }
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
+                    val tabCount = AppSection.entries.size
+                    val tabWidth = maxWidth / tabCount
+                    val activeIndex = AppSection.entries.indexOf(activeSection).coerceAtLeast(0)
+                    val indicatorWidth = (tabWidth * 0.62f).coerceIn(48.dp, 88.dp)
+                    val indicatorOffset by animateDpAsState(
+                        targetValue = tabWidth * activeIndex + (tabWidth - indicatorWidth) / 2,
+                        animationSpec = tween(durationMillis = if (uiConfig.animationsDisabled) 0 else 200),
+                        label = "shell_tab_indicator_offset"
+                    )
+
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AppSection.entries.forEach { section ->
+                                UnderlineModeTab(
+                                    section = section,
+                                    selected = section == activeSection,
+                                    onClick = {
+                                        if (section != activeSection) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onSelectSection(section)
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+
+                        // Thin divider + sliding 3.dp rounded blue underline
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .fillMaxWidth()
+                                    .height(1.dp)
+                                    .background(colors.divider.copy(alpha = 0.85f))
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .offset(x = indicatorOffset)
+                                    .width(indicatorWidth)
+                                    .height(3.dp)
+                                    .shadow(
+                                        elevation = 8.dp,
+                                        shape = RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp),
+                                        clip = false,
+                                        ambientColor = colors.accent.copy(alpha = 0.6f),
+                                        spotColor = colors.accent.copy(alpha = 0.6f)
+                                    )
+                                    .clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            listOf(
+                                                lerp(colors.accent, Color(0xFF1D4ED8), 0.2f),
+                                                colors.accent
+                                            )
+                                        )
+                                    )
+                            )
+                        }
                     }
                 }
-
-                NeoDivider()
             }
         }
     }
 }
 
 @Composable
-private fun ModeSwitcherTile(
+private fun UnderlineModeTab(
     section: AppSection,
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = NeoTheme.colors
-    val tileShape = RoundedCornerShape(14.dp)
-
-    val containerColor by animateColorAsState(
-        targetValue = if (selected) colors.accent.copy(alpha = 0.16f) else colors.secondaryCard,
-        animationSpec = tween(durationMillis = 160),
-        label = "mode_tile_bg"
+    val uiConfig = NeoTheme.uiConfig
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed && !uiConfig.animationsDisabled) 0.97f else 1f,
+        animationSpec = tween(durationMillis = if (uiConfig.animationsDisabled) 0 else 200),
+        label = "tab_press_scale"
     )
-    val borderColor by animateColorAsState(
-        targetValue = if (selected) colors.accent else colors.border.copy(alpha = 0.55f),
-        animationSpec = tween(durationMillis = 160),
-        label = "mode_tile_border"
-    )
-    val contentColor by animateColorAsState(
+    val iconColor by animateColorAsState(
         targetValue = if (selected) colors.accent else colors.textSecondary,
-        animationSpec = tween(durationMillis = 160),
-        label = "mode_tile_fg"
+        animationSpec = tween(durationMillis = if (uiConfig.animationsDisabled) 0 else 200),
+        label = "tab_icon_color"
     )
-    val borderWidth by animateDpAsState(
-        targetValue = if (selected) 1.5.dp else 1.dp,
-        animationSpec = tween(durationMillis = 160),
-        label = "mode_tile_border_width"
-    )
-    val indicatorWidth by animateDpAsState(
-        targetValue = if (selected) 24.dp else 0.dp,
-        animationSpec = tween(durationMillis = 160),
-        label = "mode_tile_indicator_width"
+    val labelColor by animateColorAsState(
+        targetValue = if (selected) colors.textPrimary else colors.textSecondary,
+        animationSpec = tween(durationMillis = if (uiConfig.animationsDisabled) 0 else 200),
+        label = "tab_label_color"
     )
 
-    Surface(
-        onClick = onClick,
-        shape = tileShape,
-        color = containerColor,
-        border = BorderStroke(borderWidth, borderColor),
+    Column(
         modifier = modifier
-            .height(60.dp)
-            .testTag(section.testTag)
+            .height(58.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(bounded = true, color = colors.accent.copy(alpha = 0.2f)),
+                onClick = onClick
+            )
+            .padding(horizontal = 4.dp, vertical = 6.dp)
+            .testTag(section.testTag),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Icon(
-                    imageVector = section.icon,
-                    contentDescription = section.label,
-                    tint = contentColor,
-                    modifier = Modifier.size(22.dp)
-                )
-                Spacer(modifier = Modifier.height(3.dp))
-                Text(
-                    text = section.label,
-                    style = shellTextStyle(
-                        sizeSp = 11.5f,
-                        weight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (selected) colors.accent else colors.textSecondary
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            if (indicatorWidth > 0.dp) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 3.dp)
-                        .width(indicatorWidth)
-                        .height(3.dp)
-                        .clip(CircleShape)
-                        .background(colors.accent)
-                )
-            }
-        }
+        Icon(
+            imageVector = section.icon,
+            contentDescription = section.label,
+            tint = iconColor,
+            modifier = Modifier.size(21.dp)
+        )
+        Spacer(modifier = Modifier.height(5.dp))
+        Text(
+            text = section.label,
+            style = shellTextStyle(
+                sizeSp = 12f,
+                weight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = labelColor
+            ),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

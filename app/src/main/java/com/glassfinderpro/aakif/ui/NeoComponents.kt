@@ -40,6 +40,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
@@ -50,12 +51,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -94,7 +97,8 @@ fun rememberNeoPressProgress(isPressed: Boolean): State<Float> {
 }
 
 /**
- * Clean Material 3 surface canvas with zero procedural noise or extra bitmap overdraw.
+ * Deep Midnight surface canvas with a soft top-left blue radial glow in dark themes
+ * (zero per-frame allocations via drawWithCache).
  */
 @Composable
 fun NeoGrainBackground(
@@ -102,12 +106,177 @@ fun NeoGrainBackground(
     backgroundColor: Color = NeoTheme.colors.background,
     content: @Composable BoxScope.() -> Unit
 ) {
+    val colors = NeoTheme.colors
+    val showGlow = colors.isDark && !colors.isAmoled
+    val glowColor = if (showGlow) colors.accent.copy(alpha = 0.22f) else Color.Transparent
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(backgroundColor)
+            .drawWithCache {
+                val glowRadius = size.maxDimension * 0.62f
+                val glowBrush = if (showGlow && glowRadius > 0f) {
+                    Brush.radialGradient(
+                        colors = listOf(glowColor, Color.Transparent),
+                        center = Offset(size.width * 0.06f, size.height * 0.02f),
+                        radius = glowRadius
+                    )
+                } else null
+                onDrawBehind {
+                    if (glowBrush != null) {
+                        drawRect(brush = glowBrush)
+                    }
+                }
+            }
     ) {
         content()
+    }
+}
+
+/**
+ * Premium main card container: vertical dark gradient (#10182A -> #0C1322),
+ * 1.dp hairline border (#1C2740), 26.dp radius, and soft drop shadow.
+ */
+@Composable
+fun PremiumGradientCard(
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 26.dp,
+    contentPadding: PaddingValues = PaddingValues(18.dp),
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val colors = NeoTheme.colors
+    val shape = RoundedCornerShape(cornerRadius)
+    val cardBrush = if (colors.isDark && !colors.isAmoled) {
+        Brush.verticalGradient(listOf(PremiumCardTop, PremiumCardBottom))
+    } else {
+        Brush.verticalGradient(listOf(colors.card, colors.card))
+    }
+    val borderColor = if (colors.isDark && !colors.isAmoled) PremiumCardBorder else colors.border
+    val shadowModifier = if (colors.isDark && !colors.isAmoled) {
+        Modifier.shadow(
+            elevation = 22.dp,
+            shape = shape,
+            clip = false,
+            ambientColor = Color.Black.copy(alpha = 0.45f),
+            spotColor = Color.Black.copy(alpha = 0.35f)
+        )
+    } else {
+        Modifier.shadow(
+            elevation = 4.dp,
+            shape = shape,
+            clip = false,
+            ambientColor = Color.Black.copy(alpha = 0.06f),
+            spotColor = Color.Black.copy(alpha = 0.08f)
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .then(shadowModifier)
+            .clip(shape)
+            .background(cardBrush)
+            .border(1.dp, borderColor, shape)
+            .padding(contentPadding)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            content = content
+        )
+    }
+}
+
+/**
+ * Full-width primary action button with horizontal blue gradient (#2563EB -> #3B82F6),
+ * 56.dp height, 16.dp radius, soft blue glow shadow, and smooth 200ms scale(0.97f) press motion.
+ */
+@Composable
+fun PremiumPrimaryButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    leadingIcon: ImageVector? = null,
+    height: Dp = 56.dp,
+    cornerRadius: Dp = 16.dp
+) {
+    val colors = NeoTheme.colors
+    val uiConfig = NeoTheme.uiConfig
+    val view = LocalView.current
+    val shape = RoundedCornerShape(cornerRadius)
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (enabled && isPressed && !uiConfig.animationsDisabled) 0.97f else 1f,
+        animationSpec = tween(durationMillis = if (uiConfig.animationsDisabled) 0 else 200),
+        label = "premium_btn_scale"
+    )
+
+    val startColor = lerp(colors.accent, Color(0xFF1D4ED8), 0.35f)
+    val endColor = lerp(colors.accent, Color(0xFF60A5FA), 0.10f)
+    val gradient = if (enabled) {
+        Brush.horizontalGradient(listOf(startColor, endColor))
+    } else {
+        Brush.horizontalGradient(listOf(startColor.copy(alpha = 0.42f), endColor.copy(alpha = 0.42f)))
+    }
+    val glowModifier = if (enabled) {
+        Modifier.shadow(
+            elevation = if (colors.isDark) 16.dp else 8.dp,
+            shape = shape,
+            clip = false,
+            ambientColor = colors.accent.copy(alpha = 0.42f),
+            spotColor = colors.accent.copy(alpha = 0.48f)
+        )
+    } else {
+        Modifier
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = height)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .then(glowModifier)
+            .clip(shape)
+            .background(gradient)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = ripple(color = Color.White),
+                onClick = {
+                    performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
+                    onClick()
+                }
+            )
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+        ) {
+            if (leadingIcon != null) {
+                Icon(
+                    imageVector = leadingIcon,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = if (enabled) 1f else 0.72f),
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+            Text(
+                text = text,
+                style = NeoTextStyles.Button.copy(
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Bold
+                ),
+                color = Color.White.copy(alpha = if (enabled) 1f else 0.72f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 

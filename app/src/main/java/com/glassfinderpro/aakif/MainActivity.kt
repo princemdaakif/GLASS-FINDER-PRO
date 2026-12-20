@@ -1172,7 +1172,8 @@ class MainActivity : ComponentActivity() {
                                             if (reduceAnimations) {
                                                 EnterTransition.None togetherWith ExitTransition.None
                                             } else {
-                                                fadeIn(tween(160)) togetherWith fadeOut(tween(120))
+                                                (fadeIn(tween(200)) + slideInVertically(tween(200)) { it / 28 }) togetherWith
+                                                    fadeOut(tween(150))
                                             }
                                         },
                                         label = "shell_secondary_section_transition"

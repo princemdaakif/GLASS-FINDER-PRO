@@ -7,6 +7,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,6 +50,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -58,6 +61,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
@@ -66,6 +71,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -75,24 +81,22 @@ import com.glassfinderpro.aakif.ui.NeoChip
 import com.glassfinderpro.aakif.ui.NeoDashedChip
 import com.glassfinderpro.aakif.ui.NeoIconButton
 import com.glassfinderpro.aakif.ui.NeoStickerLabel
-import com.glassfinderpro.aakif.ui.theme.NeoDimens
+import com.glassfinderpro.aakif.ui.PremiumPrimaryButton
+import com.glassfinderpro.aakif.ui.theme.InterFontFamily
 import com.glassfinderpro.aakif.ui.theme.NeoTextStyles
 import com.glassfinderpro.aakif.ui.theme.NeoTheme
+import com.glassfinderpro.aakif.ui.theme.PremiumCardBottom
+import com.glassfinderpro.aakif.ui.theme.PremiumCardTop
 import com.glassfinderpro.aakif.ui.theme.performConfiguredHaptic
 
 /**
- * Search-first Home Screen for Glass Finder:
- * 1. Main focus search area with clear space above & below:
- *    - Large heading: "Find Tempered Glass"
- *    - ~68dp search box with 18sp text + larger mic and clear buttons
- *    - Autocomplete & Did-you-mean suggestions (unchanged behavior)
- *    - Full-width ~64dp "Find Glass" CTA button with 18sp bold text
- *    - Last 4 searches as quick chips below it (hidden when empty)
- * 2. Compact extras under a small "Phone updates" label:
- *    - Single rounded card with 3 tabs: Launches, Deals, By price
- *    - Only selected tab shown (4 compact 56dp items in 2 cols, 36dp photo, 13sp name)
- *    - Smaller price chips visible only inside "By price"
- *    - One small "View all" link for the selected tab
+ * Search-first Home Screen for **Glass Finder** (*Developed by Mohammed Aakif*):
+ * - Heading: "Find tempered glass" (25.sp bold)
+ * - 58.dp search bar (radius 18.dp) with search icon, blue scanner icon & 42.dp rounded mic tile
+ * - Full-width 56.dp gradient "Find glass" primary button with soft blue glow
+ * - Recent searches (up to 4 quick chips, hidden when empty)
+ * - "Phone updates" panel card with Launches | Deals | By price switch & full-width phone rows
+ * - Quiet footer: "Developed by Mohammed Aakif"
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -180,6 +184,11 @@ fun HomeLookupSearchScreen(
         isActive -> colors.accent
         else -> colors.textSecondary
     }
+    val searchBgBrush = if (colors.isDark && !colors.isAmoled) {
+        Brush.verticalGradient(listOf(PremiumCardTop, PremiumCardBottom))
+    } else {
+        Brush.verticalGradient(listOf(colors.card, colors.card))
+    }
 
     Box(
         modifier = modifier
@@ -194,14 +203,14 @@ fun HomeLookupSearchScreen(
                 .widthIn(max = 600.dp)
                 .testTag("home_lookup_list"),
             contentPadding = PaddingValues(
-                start = NeoDimens.ScreenPadding,
-                end = NeoDimens.ScreenPadding,
-                top = 28.dp,
+                start = 18.dp,
+                end = 18.dp,
+                top = 22.dp,
                 bottom = navBarBottomPadding + 28.dp
             ),
             verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
-            // 1. BIG SEARCH HERO: Heading + ~68dp Input (18sp, large Mic & Clear) + ~64dp "Find Glass" + 4 Recent Chips
+            // 1. SEARCH HERO: Title + 58dp Search Bar + 56dp Gradient "Find glass" Button + Recent Chips
             item(key = "home_lookup_form", contentType = "lookup_form") {
                 Column(
                     modifier = Modifier
@@ -209,12 +218,13 @@ fun HomeLookupSearchScreen(
                         .testTag("home_search_hero")
                 ) {
                     Text(
-                        text = "Find Tempered Glass",
+                        text = "Find tempered glass",
                         style = NeoTextStyles.ScreenTitle.copy(
-                            fontSize = 24.sp,
-                            lineHeight = 30.sp,
+                            fontFamily = InterFontFamily,
+                            fontSize = 25.sp,
+                            lineHeight = 31.sp,
                             fontWeight = FontWeight.Bold,
-                            letterSpacing = (-0.3).sp
+                            letterSpacing = (-0.5).sp
                         ),
                         color = colors.textPrimary,
                         maxLines = 2,
@@ -226,28 +236,27 @@ fun HomeLookupSearchScreen(
 
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    // Search box ~68dp high with 18sp text and larger mic & clear buttons
-                    Surface(
+                    // Search bar: height 58.dp, radius 18.dp, search icon, blue scanner icon, 42.dp rounded mic tile
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 68.dp)
-                            .testTag("home_search_input_card"),
-                        shape = inputShape,
-                        color = colors.card,
-                        border = BorderStroke(borderWidth, borderColor),
-                        shadowElevation = if (isFocused && !colors.isAmoled) 2.dp else 0.dp
+                            .heightIn(min = 58.dp)
+                            .clip(inputShape)
+                            .background(searchBgBrush)
+                            .border(borderWidth, borderColor, inputShape)
+                            .testTag("home_search_input_card")
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                                .padding(start = 16.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
                                 imageVector = if (isListening) Icons.Default.GraphicEq else Icons.Default.Search,
                                 contentDescription = if (isListening) "Listening" else "Phone model search",
                                 tint = leadingIconTint,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(21.dp)
                             )
 
                             Spacer(modifier = Modifier.width(12.dp))
@@ -266,10 +275,11 @@ fun HomeLookupSearchScreen(
                                             placeholderText
                                         },
                                         style = NeoTextStyles.Body.copy(
-                                            fontSize = 18.sp,
-                                            lineHeight = 22.sp
+                                            fontFamily = InterFontFamily,
+                                            fontSize = 15.sp,
+                                            lineHeight = 20.sp
                                         ),
-                                        color = if (isListening) colors.accent else colors.textSecondary.copy(alpha = 0.72f),
+                                        color = if (isListening) colors.accent else colors.textSecondary.copy(alpha = 0.78f),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -283,10 +293,11 @@ fun HomeLookupSearchScreen(
                                     },
                                     singleLine = true,
                                     textStyle = NeoTextStyles.Body.copy(
+                                        fontFamily = InterFontFamily,
                                         color = colors.textPrimary,
                                         fontWeight = FontWeight.SemiBold,
-                                        fontSize = 18.sp,
-                                        lineHeight = 22.sp
+                                        fontSize = 15.5.sp,
+                                        lineHeight = 20.sp
                                     ),
                                     cursorBrush = SolidColor(colors.accent),
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -318,7 +329,7 @@ fun HomeLookupSearchScreen(
                                         imageVector = Icons.Default.Close,
                                         contentDescription = "Clear search",
                                         tint = colors.textSecondary,
-                                        modifier = Modifier.size(22.dp)
+                                        modifier = Modifier.size(20.dp)
                                     )
                                 }
                             }
@@ -337,35 +348,40 @@ fun HomeLookupSearchScreen(
                                         imageVector = Icons.Default.QrCodeScanner,
                                         contentDescription = "Scan IMEI or phone model",
                                         tint = colors.accent,
-                                        modifier = Modifier.size(22.dp)
+                                        modifier = Modifier.size(21.dp)
                                     )
                                 }
                             }
 
                             if (voiceSearchEnabled) {
-                                Surface(
-                                    onClick = {
-                                        performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
-                                        onVoiceClick()
-                                    },
-                                    shape = RoundedCornerShape(13.dp),
-                                    color = if (isListening) {
-                                        colors.error.copy(alpha = 0.16f)
-                                    } else {
-                                        colors.secondaryCard
-                                    },
+                                Box(
                                     modifier = Modifier
-                                        .size(50.dp)
-                                        .testTag("voice_search_button")
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = if (isListening) Icons.Default.Mic else Icons.Default.MicNone,
-                                            contentDescription = if (isListening) "Stop voice search" else "Voice search",
-                                            tint = if (isListening) colors.error else colors.textPrimary,
-                                            modifier = Modifier.size(25.dp)
+                                        .minimumInteractiveComponentSize()
+                                        .size(42.dp)
+                                        .clip(RoundedCornerShape(13.dp))
+                                        .background(
+                                            if (isListening) colors.error.copy(alpha = 0.16f)
+                                            else colors.secondaryCard
                                         )
-                                    }
+                                        .border(
+                                            width = 1.dp,
+                                            color = if (isListening) colors.error.copy(alpha = 0.45f)
+                                            else colors.border.copy(alpha = 0.7f),
+                                            shape = RoundedCornerShape(13.dp)
+                                        )
+                                        .clickable {
+                                            performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
+                                            onVoiceClick()
+                                        }
+                                        .testTag("voice_search_button"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (isListening) Icons.Default.Mic else Icons.Default.MicNone,
+                                        contentDescription = if (isListening) "Stop voice search" else "Voice search",
+                                        tint = if (isListening) colors.error else colors.textPrimary,
+                                        modifier = Modifier.size(21.dp)
+                                    )
                                 }
                             }
                         }
@@ -378,7 +394,7 @@ fun HomeLookupSearchScreen(
                         LazyRow(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 8.dp),
+                                .padding(top = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -419,49 +435,18 @@ fun HomeLookupSearchScreen(
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    // Full-width ~64dp "Find Glass" button with 18sp bold text
-                    Surface(
+                    // Full-width 56.dp gradient "Find glass" button with soft blue glow
+                    PremiumPrimaryButton(
+                        text = "Find glass",
+                        leadingIcon = Icons.Default.Search,
                         onClick = {
                             focusManager.clearFocus()
-                            performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
                             onSearch()
                         },
-                        shape = RoundedCornerShape(18.dp),
-                        color = colors.accent,
-                        contentColor = colors.onAccent,
-                        shadowElevation = if (colors.isAmoled) 0.dp else 2.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 64.dp)
-                            .testTag("search_button")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Search,
-                                contentDescription = null,
-                                tint = colors.onAccent,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Text(
-                                text = "Find Glass",
-                                style = NeoTextStyles.Button.copy(
-                                    fontSize = 18.sp,
-                                    lineHeight = 22.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = 0.2.sp
-                                ),
-                                color = colors.onAccent,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
+                        height = 56.dp,
+                        cornerRadius = 16.dp,
+                        modifier = Modifier.testTag("search_button")
+                    )
 
                     if (didYouMeanSuggestions.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(14.dp))
@@ -469,7 +454,7 @@ fun HomeLookupSearchScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("did_you_mean_card"),
-                            cornerRadius = 16.dp,
+                            cornerRadius = 18.dp,
                             backgroundColor = colors.secondaryCard,
                             contentPadding = PaddingValues(12.dp)
                         ) {
@@ -519,7 +504,7 @@ fun HomeLookupSearchScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 18.dp)
+                                .padding(top = 20.dp)
                                 .testTag("recent_searches_section")
                         ) {
                             Row(
@@ -532,8 +517,8 @@ fun HomeLookupSearchScreen(
                                 Text(
                                     text = "Recent",
                                     style = NeoTextStyles.MonoSmall.copy(
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold
                                     ),
                                     color = colors.textSecondary
                                 )
@@ -545,7 +530,7 @@ fun HomeLookupSearchScreen(
                                             performConfiguredHaptic(view, uiConfig.hapticStrength)
                                             onClearAllRecentSearches()
                                         }
-                                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
                                         .testTag("clear_recent_searches_button"),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -581,16 +566,16 @@ fun HomeLookupSearchScreen(
                                             onRecentSearchClick(item.query)
                                         },
                                         shape = RoundedCornerShape(12.dp),
-                                        color = colors.card,
+                                        color = colors.secondaryCard,
                                         border = BorderStroke(1.dp, colors.border),
                                         modifier = Modifier
-                                            .heightIn(min = 38.dp)
+                                            .heightIn(min = 40.dp)
                                             .testTag("recent_search_chip_$index")
                                     ) {
                                         Row(
                                             modifier = Modifier.padding(
-                                                horizontal = 11.dp,
-                                                vertical = 7.dp
+                                                horizontal = 12.dp,
+                                                vertical = 8.dp
                                             ),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
@@ -621,7 +606,7 @@ fun HomeLookupSearchScreen(
                 }
             }
 
-            // 2. COMPACT EXTRAS: Single "Phone updates" card with Launches | Deals | By price tabs
+            // 2. PHONE UPDATES PANEL: Launches | Deals | By price switch + full-width list rows
             if (showPhoneUpdatesSection) {
                 item(key = "home_phone_updates", contentType = "phone_updates") {
                     PhoneUpdatesHomeCard(
@@ -679,9 +664,26 @@ fun HomeLookupSearchScreen(
                                 }
                             }
                         },
-                        modifier = Modifier.padding(top = 28.dp)
+                        modifier = Modifier.padding(top = 24.dp)
                     )
                 }
+            }
+
+            // 3. Quiet brand footer
+            item(key = "home_footer", contentType = "footer") {
+                Text(
+                    text = "Developed by Mohammed Aakif",
+                    style = NeoTextStyles.Subtitle.copy(
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = colors.textSecondary.copy(alpha = 0.7f),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 22.dp, bottom = 6.dp)
+                        .testTag("home_footer_brand")
+                )
             }
         }
     }
