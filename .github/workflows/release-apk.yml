@@ -21,6 +21,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-apk-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-and-release:
     name: Build Signed APK & Publish Release
@@ -31,6 +35,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          token: ${{ github.token }}
 
       - name: Set up JDK 21 (Temurin)
         uses: actions/setup-java@v6
@@ -65,52 +70,154 @@ jobs:
           echo "tag_name=$TAG_NAME" >> "$GITHUB_OUTPUT"
           echo "Resolved release version: v${FULL_VER} (versionCode=${VERSION_CODE})"
 
-      - name: Validate signing secrets & decode release keystore
+      - name: Configure release signing (Secrets priority, else automatic repo keystore)
+        id: signing
         env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
+          SECRET_KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          SECRET_KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          SECRET_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
 
-          MISSING=0
-          for VAR_NAME in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
-            if [ -z "${!VAR_NAME:-}" ]; then
-              echo "::error::Missing required GitHub secret: ${VAR_NAME}"
-              MISSING=1
+          # 1. Priority: If all 4 GitHub secrets are configured, use them without modifying signing/
+          if [ -n "${SECRET_KS_B64:-}" ] && \
+             [ -n "${SECRET_KS_PASS:-}" ] && \
+             [ -n "${SECRET_KEY_ALIAS:-}" ] && \
+             [ -n "${SECRET_KEY_PASS:-}" ]; then
+            echo "Using GitHub Secrets signing keystore (takes priority over signing/)."
+            SECRET_KS_FILE="$RUNNER_TEMP/release.jks"
+            echo "$SECRET_KS_B64" | base64 -d > "$SECRET_KS_FILE"
+
+            if [ ! -s "$SECRET_KS_FILE" ]; then
+              echo "::error::Decoded KEYSTORE_BASE64 is empty!"
+              exit 1
             fi
-          done
-          if [ "$MISSING" -ne 0 ]; then
-            echo "::error::Add all 4 repository secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) under Settings -> Secrets and variables -> Actions."
+
+            keytool -list \
+              -keystore "$SECRET_KS_FILE" \
+              -storepass "$SECRET_KS_PASS" \
+              -alias "$SECRET_KEY_ALIAS" > /dev/null
+
+            echo "mode=secrets" >> "$GITHUB_OUTPUT"
+            echo "keystore_path=$SECRET_KS_FILE" >> "$GITHUB_OUTPUT"
+            echo "KEYSTORE_PATH=$SECRET_KS_FILE" >> "$GITHUB_ENV"
+            exit 0
+          fi
+
+          # 2. Automatic repo keystore under signing/
+          REPO_KS="signing/glassfinder.jks"
+          REPO_PROPS="signing/keystore.properties"
+
+          if [ -f "$REPO_KS" ]; then
+            if [ ! -f "$REPO_PROPS" ]; then
+              echo "::error::Found $REPO_KS but $REPO_PROPS is missing. Refusing to overwrite existing keystore."
+              exit 1
+            fi
+            echo "Found existing repository keystore ($REPO_KS). Reusing it so updates work seamlessly."
+            echo "mode=repo" >> "$GITHUB_OUTPUT"
+          else
+            echo "No signing keystore found at $REPO_KS. Generating persistent keystore automatically..."
+            mkdir -p signing
+
+            # Generate a 24-character alphanumeric password using openssl rand
+            RAND_PASS=$(openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | head -c 24)
+            if [ "${#RAND_PASS}" -ne 24 ]; then
+              echo "::error::Failed to generate a 24-character random password."
+              exit 1
+            fi
+            echo "::add-mask::${RAND_PASS}"
+
+            keytool -genkeypair -noprompt \
+              -keystore "$REPO_KS" \
+              -storetype PKCS12 \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -alias glassfinder \
+              -storepass "$RAND_PASS" \
+              -keypass "$RAND_PASS" \
+              -dname "CN=Glass Finder, O=Mohammed Aakif, C=IN"
+
+            {
+              echo "storeFile=signing/glassfinder.jks"
+              echo "storePassword=${RAND_PASS}"
+              echo "keyAlias=glassfinder"
+              echo "keyPassword=${RAND_PASS}"
+            } > "$REPO_PROPS"
+
+            # Verify the generated keystore opens cleanly
+            keytool -list \
+              -keystore "$REPO_KS" \
+              -storepass "$RAND_PASS" \
+              -alias glassfinder > /dev/null
+
+            # Commit and push both files back to the repository
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -f "$REPO_KS" "$REPO_PROPS"
+            git commit -m "chore: add signing keystore [skip ci]"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+
+            echo "Committed and pushed $REPO_KS and $REPO_PROPS to ${GITHUB_REF_NAME}."
+            echo "mode=repo" >> "$GITHUB_OUTPUT"
+          fi
+
+          # Read properties cleanly so Gradle can use env vars even on older build.gradle.kts
+          read_prop() {
+            grep -E "^${1}=" "$REPO_PROPS" | head -n1 | cut -d'=' -f2- | tr -d '\r'
+          }
+          PROPS_STORE_PASS=$(read_prop "storePassword")
+          PROPS_KEY_ALIAS=$(read_prop "keyAlias")
+          PROPS_KEY_PASS=$(read_prop "keyPassword")
+
+          if [ -z "$PROPS_STORE_PASS" ] || [ -z "$PROPS_KEY_ALIAS" ] || [ -z "$PROPS_KEY_PASS" ]; then
+            echo "::error::$REPO_PROPS is missing one or more required entries (storePassword, keyAlias, keyPassword)."
             exit 1
           fi
 
-          KEYSTORE_FILE="$RUNNER_TEMP/release.jks"
-          echo "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
+          echo "::add-mask::${PROPS_STORE_PASS}"
+          echo "::add-mask::${PROPS_KEY_PASS}"
 
-          if [ ! -s "$KEYSTORE_FILE" ]; then
-            echo "::error::Decoded release keystore ($KEYSTORE_FILE) is empty! Verify KEYSTORE_BASE64."
-            exit 1
-          fi
-
-          # Verify the keystore opens cleanly with the provided password and alias
           keytool -list \
-            -keystore "$KEYSTORE_FILE" \
-            -storepass "$KEYSTORE_PASSWORD" \
-            -alias "$KEY_ALIAS" > /dev/null
+            -keystore "$REPO_KS" \
+            -storepass "$PROPS_STORE_PASS" \
+            -alias "$PROPS_KEY_ALIAS" > /dev/null
 
-          echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
-          echo "Release keystore decoded and validated successfully (alias: verified)."
+          echo "KEYSTORE_PATH=${GITHUB_WORKSPACE}/${REPO_KS}" >> "$GITHUB_ENV"
+          echo "KEYSTORE_PASSWORD=${PROPS_STORE_PASS}" >> "$GITHUB_ENV"
+          echo "STORE_PASSWORD=${PROPS_STORE_PASS}" >> "$GITHUB_ENV"
+          echo "KEY_ALIAS=${PROPS_KEY_ALIAS}" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=${PROPS_KEY_PASS}" >> "$GITHUB_ENV"
+          echo "Repository keystore validated and ready for Gradle signing."
 
-      - name: Build Signed Release APK
+      - name: Build Signed Release APK (GitHub Secrets)
+        if: steps.signing.outputs.mode == 'secrets'
         env:
           GRADLE_OPTS: "-Djava.awt.headless=true"
-          KEYSTORE_PATH: ${{ env.KEYSTORE_PATH }}
+          KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ ! -f .env.example ]; then
+            touch .env.example
+          fi
+          chmod +x gradlew
+          ./gradlew assembleRelease \
+            -PversionName="${{ steps.version.outputs.full_ver }}" \
+            -PversionCode="${{ steps.version.outputs.version_code }}" \
+            --console=plain \
+            --stacktrace \
+            --no-daemon 2>&1 | tee build.log
+
+      - name: Build Signed Release APK (Repository Keystore)
+        if: steps.signing.outputs.mode == 'repo'
+        env:
+          GRADLE_OPTS: "-Djava.awt.headless=true"
         run: |
           set -euo pipefail
           if [ ! -f .env.example ]; then
@@ -148,7 +255,7 @@ jobs:
           echo "=== Release output directory contents ==="
           ls -lh app/build/outputs/apk/release/
 
-          # Find signed release APK and strictly exclude any unsigned APK
+          # Find signed release APK and strictly reject any unsigned APK
           APK_SOURCE=$(find app/build/outputs/apk/release -maxdepth 1 -type f -name "*.apk" ! -iname "*unsigned*" | sort | head -n1 || true)
 
           if [ -z "$APK_SOURCE" ] || [ ! -f "$APK_SOURCE" ]; then
@@ -163,7 +270,7 @@ jobs:
               ;;
           esac
 
-          # Locate apksigner in the latest build-tools folder under $ANDROID_HOME
+          # Locate apksigner in the latest build-tools directory under $ANDROID_HOME
           BUILD_TOOLS_DIR=$(ls -d "${ANDROID_HOME}/build-tools"/* | sort -V | tail -n 1)
           APKSIGNER="${BUILD_TOOLS_DIR}/apksigner"
 
@@ -173,7 +280,10 @@ jobs:
           fi
 
           echo "Using apksigner: $APKSIGNER"
-          "$APKSIGNER" verify --verbose --print-certs "$APK_SOURCE"
+          VERIFY_OUTPUT=$("$APKSIGNER" verify --verbose --print-certs "$APK_SOURCE")
+          echo "$VERIFY_OUTPUT"
+
+          SIGNER_SHA256=$(echo "$VERIFY_OUTPUT" | grep -m1 "certificate SHA-256 digest:" | sed 's/.*digest:[[:space:]]*//' || true)
 
           FINAL_NAME="Glass-Finder-v${FULL_VER}.apk"
           FINAL_PATH="release_out/${FINAL_NAME}"
@@ -181,9 +291,11 @@ jobs:
 
           FILE_SIZE_BYTES=$(stat -c%s "$FINAL_PATH")
           FILE_SIZE_HUMAN=$(du -h "$FINAL_PATH" | cut -f1)
-          echo "Verified signed APK: ${FINAL_NAME}"
-          echo "APK size: ${FILE_SIZE_HUMAN} (${FILE_SIZE_BYTES} bytes)"
-          ls -lh "$FINAL_PATH"
+          echo "========================================"
+          echo "APK Name      : ${FINAL_NAME}"
+          echo "APK Size      : ${FILE_SIZE_HUMAN} (${FILE_SIZE_BYTES} bytes)"
+          echo "Signer SHA-256: ${SIGNER_SHA256:-unknown}"
+          echo "========================================"
 
           echo "apk_name=${FINAL_NAME}" >> "$GITHUB_OUTPUT"
           echo "apk_path=${FINAL_PATH}" >> "$GITHUB_OUTPUT"
@@ -235,7 +347,7 @@ jobs:
           prerelease: false
           files: ${{ steps.artifact.outputs.apk_path }}
 
-      - name: Clean up temporary keystore file
+      - name: Clean up temporary secret keystore
         if: always()
         run: |
           rm -f "$RUNNER_TEMP/release.jks"

@@ -13,11 +13,13 @@ release_out/
 # Signing Keys & Secrets
 *.keystore
 *.jks
+!signing/glassfinder.jks
 !debug.keystore.base64
 debug.keystore
 .env
 local.properties
 *.properties
+!signing/keystore.properties
 !gradle.properties
 !gradle/wrapper/gradle-wrapper.properties
 !app/google-services.json
