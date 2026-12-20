@@ -37,7 +37,7 @@ jobs:
         with:
           cache-read-only: false
 
-      - name: Configure release signing keystore
+      - name: Validate or self-heal release signing keystore
         env:
           GH_TOKEN: ${{ github.token }}
           SECRET_KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -47,127 +47,280 @@ jobs:
         run: |
           set -euo pipefail
 
-          # 1. Secrets branch (highest priority when all 4 secrets are set)
-          if [ -n "${SECRET_KS_B64:-}" ] && \
-             [ -n "${SECRET_KS_PASS:-}" ] && \
-             [ -n "${SECRET_KEY_ALIAS:-}" ] && \
-             [ -n "${SECRET_KEY_PASS:-}" ]; then
-            KS_FILE="$RUNNER_TEMP/release.jks"
-            echo "$SECRET_KS_B64" | base64 -d > "$KS_FILE"
-            if [ ! -s "$KS_FILE" ]; then
-              echo "::error title=Keystore error::Decoded KEYSTORE_BASE64 is empty."
-              exit 1
+          PROBE_JAVA="$RUNNER_TEMP/KeystoreProbe.java"
+          cat > "$PROBE_JAVA" <<'EOF'
+          import java.io.FileInputStream;
+          import java.security.Key;
+          import java.security.KeyStore;
+          import java.security.UnrecoverableKeyException;
+          import java.security.cert.Certificate;
+          import java.util.ArrayList;
+          import java.util.Enumeration;
+          import java.util.List;
+
+          public class KeystoreProbe {
+              public static void main(String[] args) {
+                  if (args.length < 2) {
+                      System.out.println("ERR|USAGE|Missing path or alias");
+                      System.exit(2);
+                  }
+                  String path = args[0];
+                  String requestedAlias = args[1];
+                  String preferredType = args.length >= 3 ? args[2].trim().toUpperCase() : "";
+                  String storePass = System.getenv("PROBE_STORE_PASS");
+                  String keyPass = System.getenv("PROBE_KEY_PASS");
+
+                  if (storePass == null || keyPass == null || storePass.isEmpty() || keyPass.isEmpty()) {
+                      System.out.println("ERR|MISSING_ENV|Store or key password env var empty");
+                      System.exit(2);
+                  }
+
+                  List<String> types = new ArrayList<>();
+                  if (preferredType.equals("PKCS12") || preferredType.equals("JKS")) {
+                      types.add(preferredType);
+                  }
+                  if (!types.contains("PKCS12")) {
+                      types.add("PKCS12");
+                  }
+                  if (!types.contains("JKS")) {
+                      types.add("JKS");
+                  }
+
+                  String lastFailure = "ERR|UNREADABLE_STORE|Unable to open keystore as PKCS12 or JKS";
+
+                  for (String type : types) {
+                      try {
+                          KeyStore ks = KeyStore.getInstance(type);
+                          try (FileInputStream fis = new FileInputStream(path)) {
+                              ks.load(fis, storePass.toCharArray());
+                          }
+
+                          String matchedAlias = null;
+                          if (ks.containsAlias(requestedAlias)) {
+                              matchedAlias = requestedAlias;
+                          } else {
+                              Enumeration<String> aliases = ks.aliases();
+                              while (aliases.hasMoreElements()) {
+                                  String candidate = aliases.nextElement();
+                                  if (candidate.equalsIgnoreCase(requestedAlias)) {
+                                      matchedAlias = candidate;
+                                      break;
+                                  }
+                              }
+                          }
+
+                          if (matchedAlias == null) {
+                              System.out.println("ERR|ALIAS_NOT_FOUND|Alias '" + requestedAlias + "' not found in " + type + " keystore");
+                              System.exit(3);
+                          }
+                          if (!ks.isKeyEntry(matchedAlias)) {
+                              System.out.println("ERR|NOT_PRIVATE_KEY_ENTRY|Alias '" + matchedAlias + "' is not a PrivateKeyEntry in " + type + " keystore");
+                              System.exit(4);
+                          }
+
+                          try {
+                              KeyStore.Entry entry = ks.getEntry(
+                                  matchedAlias,
+                                  new KeyStore.PasswordProtection(keyPass.toCharArray())
+                              );
+                              if (!(entry instanceof KeyStore.PrivateKeyEntry)) {
+                                  System.out.println("ERR|NOT_PRIVATE_KEY_ENTRY|Entry for '" + matchedAlias + "' is not a PrivateKeyEntry");
+                                  System.exit(4);
+                              }
+                              Key key = ((KeyStore.PrivateKeyEntry) entry).getPrivateKey();
+                              Certificate[] chain = ((KeyStore.PrivateKeyEntry) entry).getCertificateChain();
+                              if (key == null || chain == null || chain.length == 0) {
+                                  System.out.println("ERR|INVALID_ENTRY|Private key or certificate chain is empty for '" + matchedAlias + "'");
+                                  System.exit(5);
+                              }
+                          } catch (UnrecoverableKeyException uke) {
+                              System.out.println("ERR|WRONG_KEY_PASSWORD|keyPassword cannot unlock PrivateKeyEntry '" + matchedAlias + "' in " + type + " keystore");
+                              System.exit(6);
+                          }
+
+                          System.out.println("OK|" + type + "|" + matchedAlias);
+                          System.exit(0);
+                      } catch (Exception ex) {
+                          lastFailure = "ERR|LOAD_FAILED_" + type + "|" + ex.getClass().getSimpleName() + ": " + ex.getMessage();
+                      }
+                  }
+
+                  System.out.println(lastFailure);
+                  System.exit(1);
+              }
+          }
+          EOF
+
+          verify_keystore() {
+            local ks_path="$1"
+            local ks_pass="$2"
+            local k_alias="$3"
+            local k_pass="$4"
+            local pref_type="${5:-}"
+
+            PROBE_OUT=""
+            if ! PROBE_OUT=$(PROBE_STORE_PASS="$ks_pass" PROBE_KEY_PASS="$k_pass" java "$PROBE_JAVA" "$ks_path" "$k_alias" "$pref_type" 2>&1); then
+              echo "PROBE_ERROR=${PROBE_OUT}"
+              return 1
             fi
 
-            keytool -list \
-              -keystore "$KS_FILE" \
-              -storepass "$SECRET_KS_PASS" \
-              -alias "$SECRET_KEY_ALIAS" > /dev/null
+            DETECTED_TYPE=$(printf '%s' "$PROBE_OUT" | cut -d'|' -f2)
+            CANONICAL_ALIAS=$(printf '%s' "$PROBE_OUT" | cut -d'|' -f3)
 
-            echo "::add-mask::${SECRET_KS_PASS}"
-            echo "::add-mask::${SECRET_KEY_PASS}"
+            if ! keytool -list -v \
+              -storetype "$DETECTED_TYPE" \
+              -keystore "$ks_path" \
+              -storepass "$ks_pass" \
+              -alias "$CANONICAL_ALIAS" > /dev/null 2>&1; then
+              echo "PROBE_ERROR=ERR|KEYTOOL_LIST_FAILED|keytool -list -v failed for type=${DETECTED_TYPE}, alias=${CANONICAL_ALIAS}"
+              return 1
+            fi
+
+            VERIFIED_TYPE="$DETECTED_TYPE"
+            VERIFIED_ALIAS="$CANONICAL_ALIAS"
+            return 0
+          }
+
+          export_signing_env() {
+            local mode="$1"
+            local ks_path="$2"
+            local ks_type="$3"
+            local ks_pass="$4"
+            local k_alias="$5"
+            local k_pass="$6"
+
+            echo "::add-mask::${ks_pass}"
+            echo "::add-mask::${k_pass}"
             {
-              echo "KEYSTORE_PATH=${KS_FILE}"
-              echo "KEYSTORE_PASSWORD=${SECRET_KS_PASS}"
-              echo "STORE_PASSWORD=${SECRET_KS_PASS}"
-              echo "KEY_ALIAS=${SECRET_KEY_ALIAS}"
-              echo "KEY_PASSWORD=${SECRET_KEY_PASS}"
+              echo "KEYSTORE_PATH=${ks_path}"
+              echo "KEYSTORE_STORE_TYPE=${ks_type}"
+              echo "KEYSTORE_PASSWORD=${ks_pass}"
+              echo "STORE_PASSWORD=${ks_pass}"
+              echo "KEY_ALIAS=${k_alias}"
+              echo "KEY_PASSWORD=${k_pass}"
             } >> "$GITHUB_ENV"
-            echo "::notice::Signing env exported (mode=secrets, alias=${SECRET_KEY_ALIAS})."
-            exit 0
-          fi
+            echo "::notice::Signing env exported (mode=${mode}, storeType=${ks_type}, alias=${k_alias}, privateKeyVerified=yes)."
+          }
 
-          # 2. Repository keystore branch (reuse signing/glassfinder.jks or auto-generate once)
-          REPO_KS="signing/glassfinder.jks"
-          REPO_PROPS="signing/keystore.properties"
-
-          if [ -f "$REPO_KS" ]; then
-            if [ ! -f "$REPO_PROPS" ]; then
-              echo "::error title=Keystore error::Found ${REPO_KS} but ${REPO_PROPS} is missing."
-              exit 1
-            fi
-            echo "::notice::Reusing existing repository keystore ${REPO_KS}."
-          else
-            mkdir -p signing
-            RAND_PASS=$(openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | head -c 24)
-            if [ "${#RAND_PASS}" -ne 24 ]; then
-              echo "::error title=Keystore error::Failed to generate 24-character password."
-              exit 1
-            fi
-            echo "::add-mask::${RAND_PASS}"
-
-            keytool -genkeypair -noprompt \
-              -keystore "$REPO_KS" \
-              -storetype PKCS12 \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -alias glassfinder \
-              -storepass "$RAND_PASS" \
-              -keypass "$RAND_PASS" \
-              -dname "CN=Glass Finder, O=Mohammed Aakif, C=IN"
-
-            {
-              echo "storeFile=signing/glassfinder.jks"
-              echo "storePassword=${RAND_PASS}"
-              echo "keyAlias=glassfinder"
-              echo "keyPassword=${RAND_PASS}"
-            } > "$REPO_PROPS"
-
-            keytool -list \
-              -keystore "$REPO_KS" \
-              -storepass "$RAND_PASS" \
-              -alias glassfinder > /dev/null
-
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add -f "$REPO_KS" "$REPO_PROPS"
-            git commit -m "chore: add signing keystore [skip ci]"
-            git push origin "HEAD:${GITHUB_REF_NAME}"
-            echo "::notice::Generated and committed ${REPO_KS} and ${REPO_PROPS}."
-          fi
-
-          # Parse signing/keystore.properties safely (supports '=' or ':', trims CR and quotes)
           read_prop() {
-            local key="$1"
-            grep -E "^[[:space:]]*${key}[[:space:]]*[:=]" "$REPO_PROPS" \
+            local file="$1"
+            local key="$2"
+            grep -E "^[[:space:]]*${key}[[:space:]]*[:=]" "$file" \
               | head -n1 \
               | sed -E "s/^[[:space:]]*${key}[[:space:]]*[:=][[:space:]]*//" \
               | tr -d '\r' \
               | sed -E 's/^"(.*)"$/\1/; s/^'\''(.*)'\''$/\1/' || true
           }
 
-          KS_PASS=$(read_prop "storePassword")
-          K_ALIAS=$(read_prop "keyAlias")
-          K_PASS=$(read_prop "keyPassword")
+          generate_and_commit_repo_keystore() {
+            local reason="$1"
+            local repo_ks="signing/glassfinder.jks"
+            local repo_props="signing/keystore.properties"
+
+            echo "::warning title=Rotating repo keystore::${reason}. Generating a fresh PKCS12 keystore and committing to ${GITHUB_REF_NAME}."
+            mkdir -p signing
+
+            local rand_pass
+            rand_pass=$(openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | head -c 24)
+            if [ "${#rand_pass}" -ne 24 ]; then
+              echo "::error title=Keystore error::Failed to generate 24-character random password."
+              exit 1
+            fi
+            echo "::add-mask::${rand_pass}"
+
+            rm -f "$repo_ks" "$repo_props"
+            keytool -genkeypair -noprompt \
+              -keystore "$repo_ks" \
+              -storetype PKCS12 \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -alias glassfinder \
+              -storepass "$rand_pass" \
+              -keypass "$rand_pass" \
+              -dname "CN=Glass Finder, O=Mohammed Aakif, C=IN"
+
+            {
+              echo "storeFile=signing/glassfinder.jks"
+              echo "storeType=PKCS12"
+              echo "storePassword=${rand_pass}"
+              echo "keyAlias=glassfinder"
+              echo "keyPassword=${rand_pass}"
+            } > "$repo_props"
+
+            local ks_abs="${GITHUB_WORKSPACE}/${repo_ks}"
+            if ! verify_keystore "$ks_abs" "$rand_pass" "glassfinder" "$rand_pass" "PKCS12"; then
+              echo "::error title=Keystore error::Freshly generated repo keystore failed verification (${PROBE_ERROR:-unknown})."
+              exit 1
+            fi
+
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -f "$repo_ks" "$repo_props"
+            git commit -m "chore: rotate signing keystore [skip ci]"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+
+            export_signing_env "repo-rotated" "$ks_abs" "$VERIFIED_TYPE" "$rand_pass" "$VERIFIED_ALIAS" "$rand_pass"
+          }
+
+          # 1. Secrets-first branch (never rotates secrets; fails fast if configured secrets are invalid)
+          if [ -n "${SECRET_KS_B64:-}" ] && \
+             [ -n "${SECRET_KS_PASS:-}" ] && \
+             [ -n "${SECRET_KEY_ALIAS:-}" ] && \
+             [ -n "${SECRET_KEY_PASS:-}" ]; then
+            echo "::add-mask::${SECRET_KS_PASS}"
+            echo "::add-mask::${SECRET_KEY_PASS}"
+
+            SECRET_KS_FILE="$RUNNER_TEMP/release.jks"
+            printf '%s' "$SECRET_KS_B64" | tr -d '[:space:]' | base64 -d > "$SECRET_KS_FILE"
+            if [ ! -s "$SECRET_KS_FILE" ]; then
+              echo "::error title=Keystore error::Decoded KEYSTORE_BASE64 is empty."
+              exit 1
+            fi
+
+            if ! verify_keystore "$SECRET_KS_FILE" "$SECRET_KS_PASS" "$SECRET_KEY_ALIAS" "$SECRET_KEY_PASS" ""; then
+              echo "::error title=Secret keystore invalid::${PROBE_ERROR:-Failed PrivateKeyEntry verification}. Fix your 4 GitHub Secrets."
+              exit 1
+            fi
+
+            export_signing_env "secrets" "$SECRET_KS_FILE" "$VERIFIED_TYPE" "$SECRET_KS_PASS" "$VERIFIED_ALIAS" "$SECRET_KEY_PASS"
+            exit 0
+          fi
+
+          # 2. Self-healing repository keystore branch
+          REPO_KS="signing/glassfinder.jks"
+          REPO_PROPS="signing/keystore.properties"
           KS_ABS_PATH="${GITHUB_WORKSPACE}/${REPO_KS}"
 
-          if [ ! -s "$KS_ABS_PATH" ]; then
-            echo "::error title=Keystore error::Repository keystore ${KS_ABS_PATH} is missing or empty."
-            exit 1
-          fi
-          if [ -z "$KS_PASS" ] || [ -z "$K_ALIAS" ] || [ -z "$K_PASS" ]; then
-            echo "::error title=Keystore error::${REPO_PROPS} is missing storePassword, keyAlias, or keyPassword."
-            exit 1
+          if [ ! -f "$REPO_KS" ] || [ ! -s "$REPO_KS" ]; then
+            generate_and_commit_repo_keystore "Missing or empty ${REPO_KS}"
+            exit 0
           fi
 
-          echo "::add-mask::${KS_PASS}"
-          echo "::add-mask::${K_PASS}"
+          if [ ! -f "$REPO_PROPS" ] || [ ! -s "$REPO_PROPS" ]; then
+            generate_and_commit_repo_keystore "Missing or empty ${REPO_PROPS}"
+            exit 0
+          fi
 
-          keytool -list \
-            -keystore "$KS_ABS_PATH" \
-            -storepass "$KS_PASS" \
-            -alias "$K_ALIAS" > /dev/null
+          PROPS_STORE_TYPE=$(read_prop "$REPO_PROPS" "storeType")
+          PROPS_STORE_PASS=$(read_prop "$REPO_PROPS" "storePassword")
+          PROPS_KEY_ALIAS=$(read_prop "$REPO_PROPS" "keyAlias")
+          PROPS_KEY_PASS=$(read_prop "$REPO_PROPS" "keyPassword")
 
-          # Export all signing env vars identically to the Secrets branch so ci.gradle applies ciRelease
-          {
-            echo "KEYSTORE_PATH=${KS_ABS_PATH}"
-            echo "KEYSTORE_PASSWORD=${KS_PASS}"
-            echo "STORE_PASSWORD=${KS_PASS}"
-            echo "KEY_ALIAS=${K_ALIAS}"
-            echo "KEY_PASSWORD=${K_PASS}"
-          } >> "$GITHUB_ENV"
-          echo "::notice::Signing env exported (mode=repo, alias=${K_ALIAS}, file_exists=yes)."
+          if [ -z "$PROPS_STORE_PASS" ] || [ -z "$PROPS_KEY_ALIAS" ] || [ -z "$PROPS_KEY_PASS" ]; then
+            generate_and_commit_repo_keystore "Incomplete properties in ${REPO_PROPS}"
+            exit 0
+          fi
+
+          echo "::add-mask::${PROPS_STORE_PASS}"
+          echo "::add-mask::${PROPS_KEY_PASS}"
+
+          if ! verify_keystore "$KS_ABS_PATH" "$PROPS_STORE_PASS" "$PROPS_KEY_ALIAS" "$PROPS_KEY_PASS" "$PROPS_STORE_TYPE"; then
+            generate_and_commit_repo_keystore "Existing repo keystore failed verification (${PROBE_ERROR:-unknown})"
+            exit 0
+          fi
+
+          export_signing_env "repo" "$KS_ABS_PATH" "$VERIFIED_TYPE" "$PROPS_STORE_PASS" "$VERIFIED_ALIAS" "$PROPS_KEY_PASS"
 
       - name: Write CI Gradle properties and init script
         run: |
@@ -182,6 +335,9 @@ jobs:
           EOF
 
           cat > "$HOME/.gradle/init.d/ci.gradle" <<'EOF'
+          import java.io.FileInputStream
+          import java.security.KeyStore
+
           allprojects { proj ->
               proj.plugins.withId('com.android.application') {
                   proj.afterEvaluate {
@@ -192,6 +348,7 @@ jobs:
                       }
 
                       def ksPath = System.getenv('KEYSTORE_PATH')
+                      def ksType = System.getenv('KEYSTORE_STORE_TYPE')
                       def ksPass = System.getenv('KEYSTORE_PASSWORD') ?: System.getenv('STORE_PASSWORD')
                       def kAlias = System.getenv('KEY_ALIAS')
                       def kPass = System.getenv('KEY_PASSWORD')
@@ -199,31 +356,62 @@ jobs:
                       if (ksPath && ksPass && kAlias && kPass) {
                           def ksFile = new File(ksPath)
                           if (ksFile.exists() && ksFile.length() > 0L) {
-                              try {
-                                  def ciRelease = androidExt.signingConfigs.findByName('ciRelease')
-                                  if (ciRelease == null) {
-                                      ciRelease = androidExt.signingConfigs.create('ciRelease')
+                              if (!ksType || ksType.trim().isEmpty()) {
+                                  ['PKCS12', 'JKS'].each { candidateType ->
+                                      if (!ksType) {
+                                          try {
+                                              def probe = KeyStore.getInstance(candidateType)
+                                              new FileInputStream(ksFile).withCloseable { fis ->
+                                                  probe.load(fis, ksPass.toCharArray())
+                                              }
+                                              ksType = candidateType
+                                          } catch (Throwable ignored) {}
+                                      }
                                   }
-                                  ciRelease.storeFile = ksFile
-                                  ciRelease.storePassword = ksPass
-                                  ciRelease.keyAlias = kAlias
-                                  ciRelease.keyPassword = kPass
+                              }
 
-                                  def releaseType = androidExt.buildTypes.findByName('release')
-                                  if (releaseType != null) {
-                                      releaseType.signingConfig = ciRelease
-                                      println "[ci.gradle] Applied ciRelease signingConfig to ${proj.path}:release (alias=${kAlias})"
-                                  } else {
-                                      println "[ci.gradle] No release buildType found on ${proj.path}"
+                              if (ksType) {
+                                  try {
+                                      def ciRelease = androidExt.signingConfigs.findByName('ciRelease')
+                                      if (ciRelease == null) {
+                                          ciRelease = androidExt.signingConfigs.create('ciRelease')
+                                      }
+                                      ciRelease.storeFile = ksFile
+                                      ciRelease.storeType = ksType
+                                      ciRelease.storePassword = ksPass
+                                      ciRelease.keyAlias = kAlias
+                                      ciRelease.keyPassword = kPass
+
+                                      // Also sync pre-existing 'release' signingConfig so nothing reads stale defaults
+                                      def existingReleaseCfg = androidExt.signingConfigs.findByName('release')
+                                      if (existingReleaseCfg != null) {
+                                          existingReleaseCfg.storeFile = ksFile
+                                          existingReleaseCfg.storeType = ksType
+                                          existingReleaseCfg.storePassword = ksPass
+                                          existingReleaseCfg.keyAlias = kAlias
+                                          existingReleaseCfg.keyPassword = kPass
+                                          println "[ci.gradle] Synced existing signingConfigs.release on ${proj.path} (storeType=${ksType}, alias=${kAlias})"
+                                      }
+
+                                      def releaseType = androidExt.buildTypes.findByName('release')
+                                      if (releaseType != null) {
+                                          releaseType.signingConfig = ciRelease
+                                          println "[ci.gradle] Applied ciRelease signingConfig to ${proj.path}:release (storeType=${ksType}, alias=${kAlias})"
+                                      } else {
+                                          println "[ci.gradle] No release buildType found on ${proj.path}"
+                                      }
+                                  } catch (Throwable t) {
+                                      println "[ci.gradle] ERROR configuring ciRelease signing: ${t.message}"
+                                      throw t
                                   }
-                              } catch (Throwable t) {
-                                  println "[ci.gradle] Warning configuring ciRelease signing: ${t.message}"
+                              } else {
+                                  throw new GradleException("[ci.gradle] Could not detect storeType (PKCS12/JKS) for ${ksPath}")
                               }
                           } else {
-                              println "[ci.gradle] Keystore file missing or empty: ${ksPath}"
+                              throw new GradleException("[ci.gradle] Keystore file missing or empty: ${ksPath}")
                           }
                       } else {
-                          println "[ci.gradle] Signing env vars incomplete (path=${ksPath ? 'set' : 'missing'}, pass=${ksPass ? 'set' : 'missing'}, alias=${kAlias ? 'set' : 'missing'}, keyPass=${kPass ? 'set' : 'missing'})"
+                          println "[ci.gradle] Signing env vars incomplete; skipping ciRelease"
                       }
 
                       try {
@@ -291,7 +479,7 @@ jobs:
           }
           EOF
 
-      - name: Build release APK with automatic retry
+      - name: Build release APK with signing-aware retry
         id: build
         env:
           GRADLE_OPTS: "-Djava.awt.headless=true"
@@ -301,10 +489,9 @@ jobs:
           fi
           chmod +x gradlew
 
-          # Non-secret pre-flight confirmation of signing env vars
-          echo "Signing pre-flight: KEYSTORE_PATH=${KEYSTORE_PATH:+set} (${KEYSTORE_PATH:-missing}), KEYSTORE_PASSWORD=${KEYSTORE_PASSWORD:+set}, KEY_ALIAS=${KEY_ALIAS:+set}, KEY_PASSWORD=${KEY_PASSWORD:+set}"
-          if [ -z "${KEYSTORE_PATH:-}" ] || [ ! -s "${KEYSTORE_PATH:-}" ]; then
-            echo "::error title=Keystore error::KEYSTORE_PATH is unset or missing before Gradle build."
+          echo "Signing pre-flight: storeType=${KEYSTORE_STORE_TYPE:-missing}, alias=${KEY_ALIAS:-missing}, path_exists=$(test -s "${KEYSTORE_PATH:-/nonexistent}" && echo yes || echo no)"
+          if [ -z "${KEYSTORE_PATH:-}" ] || [ ! -s "${KEYSTORE_PATH:-}" ] || [ -z "${KEYSTORE_STORE_TYPE:-}" ]; then
+            echo "::error title=Signing failure::Signing env vars are incomplete before Gradle build."
             exit 1
           fi
 
@@ -314,8 +501,14 @@ jobs:
             exit 0
           fi
 
+          # Never mask a signing / KeytoolException error with a blind SKIP_MINIFY retry
+          if grep -qiE 'KeytoolException|validateSigningRelease|Failed to read key|Keystore was tampered|signing configuration|No key with alias|keystore password was incorrect' build.log; then
+            echo "::error title=Signing failure::Attempt 1 failed with a signing/KeytoolException error; aborting without SKIP_MINIFY retry."
+            exit 1
+          fi
+
           cp build.log build-attempt1.log
-          echo "::notice::Attempt 1 failed. Retrying with clean, --no-build-cache, --refresh-dependencies, and SKIP_MINIFY=1."
+          echo "::notice::Attempt 1 failed outside signing. Retrying with clean, --no-build-cache, --refresh-dependencies, and SKIP_MINIFY=1."
           SKIP_MINIFY=1 ./gradlew clean assembleRelease --no-build-cache --refresh-dependencies --stacktrace --console=plain 2>&1 | tee build.log
 
       - name: Extract real build errors
@@ -325,20 +518,20 @@ jobs:
             local file="$1"
             [ -f "$file" ] || return 0
 
-            # Bucket 1: Direct high-signal root-cause lines (compiler, resolver, duplicate/missing class, Caused by)
+            # High-signal root-cause lines FIRST (never truncated behind generic FAILURE headers)
             local direct
             direct=$(grep -nE \
-              '^(e: |[[:space:]]*error:|.*ERROR:|.*Unresolved reference|.*Duplicate class|.*Missing class|.*Could not resolve|.*Caused by:|.*Keystore was tampered|.*Failed to read key|.*SDK location|.*Failed to install the following)' \
+              '(KeytoolException|Failed to read key|Keystore was tampered|validateSigningRelease|keystore password was incorrect|Caused by:|^e: |e: file://|[[:space:]]error:|ERROR:|Unresolved reference|Duplicate class|Missing class|Could not resolve|SDK location|Failed to install the following)' \
               "$file" | grep -vE '^[0-9]+:[[:space:]]*(> Task|\[ci\.gradle\])' | head -n 60 || true)
 
-            # Bucket 2: What went wrong / Execution failed / FAILURE (short 6-line context, skipping boilerplate)
+            # Concise Gradle task context AFTER direct root causes (boilerplate stripped)
             local summary
             summary=$(grep -nE -A 6 \
-              '(What went wrong:|Execution failed for task|FAILURE: Build failed)' \
+              '(What went wrong:|Execution failed for task)' \
               "$file" \
-              | grep -vE '^[0-9]+[:-][[:space:]]*(> Task|\[ci\.gradle\]|\* Try:|> Run with --|> Get more help at|BUILD FAILED)' \
+              | grep -vE '^[0-9]+[:-][[:space:]]*(> Task|\[ci\.gradle\]|\* Try:|> Run with --|> Get more help at|BUILD FAILED|FAILURE: Build failed)' \
               | grep -v '^--$' \
-              | head -n 40 || true)
+              | head -n 30 || true)
 
             if [ -n "$direct" ]; then
               printf '%s\n' "$direct"
@@ -474,7 +667,7 @@ jobs:
           prerelease: false
           files: ${{ steps.verify.outputs.apk_path }}
 
-      - name: Cleanup temporary keystore
+      - name: Cleanup temporary keystore and probe helper
         if: always()
         run: |
-          rm -f "$RUNNER_TEMP/release.jks"
+          rm -f "$RUNNER_TEMP/release.jks" "$RUNNER_TEMP/KeystoreProbe.java"
