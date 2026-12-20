@@ -66,7 +66,6 @@ jobs:
             echo "::add-mask::${SECRET_KEY_PASS}"
             echo "KEYSTORE_PATH=${KS_FILE}" >> "$GITHUB_ENV"
             echo "KEYSTORE_PASSWORD=${SECRET_KS_PASS}" >> "$GITHUB_ENV"
-            echo "STORE_PASSWORD=${SECRET_KS_PASS}" >> "$GITHUB_ENV"
             echo "KEY_ALIAS=${SECRET_KEY_ALIAS}" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=${SECRET_KEY_PASS}" >> "$GITHUB_ENV"
             echo "::notice::Using GitHub Secrets signing keystore."
@@ -144,7 +143,6 @@ jobs:
 
           echo "KEYSTORE_PATH=${GITHUB_WORKSPACE}/${REPO_KS}" >> "$GITHUB_ENV"
           echo "KEYSTORE_PASSWORD=${KS_PASS}" >> "$GITHUB_ENV"
-          echo "STORE_PASSWORD=${KS_PASS}" >> "$GITHUB_ENV"
           echo "KEY_ALIAS=${K_ALIAS}" >> "$GITHUB_ENV"
           echo "KEY_PASSWORD=${K_PASS}" >> "$GITHUB_ENV"
 
@@ -166,6 +164,7 @@ jobs:
                   proj.afterEvaluate {
                       def androidExt = proj.extensions.findByName('android')
                       if (androidExt == null) {
+                          println "[ci.gradle] No android extension found on ${proj.path}"
                           return
                       }
 
@@ -191,11 +190,17 @@ jobs:
                                   if (releaseType != null) {
                                       releaseType.signingConfig = ciRelease
                                       println "[ci.gradle] Applied ciRelease signingConfig to ${proj.path}:release"
+                                  } else {
+                                      println "[ci.gradle] No release buildType found on ${proj.path}"
                                   }
                               } catch (Throwable t) {
                                   println "[ci.gradle] Warning configuring ciRelease signing: ${t.message}"
                               }
+                          } else {
+                              println "[ci.gradle] Keystore file missing or empty: ${ksPath}"
                           }
+                      } else {
+                          println "[ci.gradle] Signing environment variables incomplete; skipping ciRelease"
                       }
 
                       try {
@@ -203,12 +208,14 @@ jobs:
                               abortOnError = false
                               checkReleaseBuilds = false
                           }
+                          println "[ci.gradle] Disabled lint abortOnError and checkReleaseBuilds via lint block"
                       } catch (Throwable ignored) {
                           try {
                               androidExt.lintOptions {
                                   abortOnError false
                                   checkReleaseBuilds false
                               }
+                              println "[ci.gradle] Disabled lint abortOnError and checkReleaseBuilds via lintOptions block"
                           } catch (Throwable t) {
                               println "[ci.gradle] Warning configuring lint: ${t.message}"
                           }
@@ -227,14 +234,17 @@ jobs:
                       try {
                           androidExt.packaging.resources.excludes.addAll(metaExcludes)
                           androidExt.packaging.resources.pickFirsts.addAll(metaPickFirsts)
+                          println "[ci.gradle] Applied META-INF rules via packaging.resources"
                       } catch (Throwable ignored) {
                           try {
                               androidExt.packagingOptions.resources.excludes.addAll(metaExcludes)
                               androidExt.packagingOptions.resources.pickFirsts.addAll(metaPickFirsts)
+                              println "[ci.gradle] Applied META-INF rules via packagingOptions.resources"
                           } catch (Throwable ignored2) {
                               try {
                                   metaExcludes.each { pat -> androidExt.packagingOptions.exclude(pat) }
                                   metaPickFirsts.each { pat -> androidExt.packagingOptions.pickFirst(pat) }
+                                  println "[ci.gradle] Applied META-INF rules via legacy packagingOptions"
                               } catch (Throwable t) {
                                   println "[ci.gradle] Warning configuring packaging: ${t.message}"
                               }
@@ -258,7 +268,7 @@ jobs:
           }
           EOF
 
-      - name: Build release APK (with automatic retry)
+      - name: Build release APK with automatic retry
         id: build
         env:
           GRADLE_OPTS: "-Djava.awt.headless=true"
@@ -275,7 +285,7 @@ jobs:
           fi
 
           cp build.log build-attempt1.log
-          echo "::notice::Attempt 1 failed. Starting Attempt 2 with clean, --no-build-cache, --refresh-dependencies, SKIP_MINIFY=1."
+          echo "::notice::Attempt 1 failed. Starting Attempt 2 with clean, --no-build-cache, --refresh-dependencies, and SKIP_MINIFY=1."
           SKIP_MINIFY=1 ./gradlew clean assembleRelease --no-build-cache --refresh-dependencies --stacktrace --console=plain 2>&1 | tee build.log
 
       - name: Extract real build errors
@@ -285,13 +295,14 @@ jobs:
             local file="$1"
             awk '
               BEGIN { after = 0 }
-              /^[[:space:]]*> Task[[:space:]]/ { next }
-              /(What went wrong|Execution failed for task|Execution failed)/ {
+              /^[[:space:]]*> Task/ { next }
+              /^[[:space:]]*\[ci\.gradle\]/ { next }
+              /(What went wrong|Execution failed for task)/ {
                 print NR ": " $0
-                after = 12
+                after = 14
                 next
               }
-              /(Caused by|error:|e: file:\/\/|FAILURE:|R8|Missing class|Duplicate class|Could not resolve|Keystore|signing|SDK location|License)/ {
+              /(Caused by|error:|e: file:\/\/|FAILURE:|Missing class|Duplicate class|Could not resolve|Keystore was tampered|Failed to read key|SDK location|Failed to install the following)/ {
                 print NR ": " $0
                 next
               }
@@ -302,49 +313,55 @@ jobs:
             ' "$file"
           }
 
-          EXTRACTED=""
-          if [ -f build.log ]; then
-            EXTRACTED=$(extract_errors build.log)
+          ATT1_ERRORS=""
+          if [ -f build-attempt1.log ]; then
+            ATT1_ERRORS=$(extract_errors build-attempt1.log || true)
           fi
-          if [ -z "$EXTRACTED" ] && [ -f build-attempt1.log ]; then
-            EXTRACTED=$(extract_errors build-attempt1.log)
+
+          FINAL_ERRORS=""
+          if [ -f build.log ]; then
+            FINAL_ERRORS=$(extract_errors build.log || true)
+          fi
+
+          EXTRACTED="$FINAL_ERRORS"
+          if [ -z "$EXTRACTED" ] && [ -n "$ATT1_ERRORS" ]; then
+            EXTRACTED="$ATT1_ERRORS"
           fi
           if [ -z "$EXTRACTED" ] && [ -f build.log ]; then
-            EXTRACTED=$(grep -vE '^[[:space:]]*> Task[[:space:]]' build.log | tail -n 40 || true)
+            EXTRACTED=$(grep -vE '^[[:space:]]*(> Task|\[ci\.gradle\])' build.log | tail -n 40 || true)
           fi
 
           {
             echo "## Real Build Errors"
-            if [ -f build-attempt1.log ]; then
-              ATT1=$(extract_errors build-attempt1.log | head -n 120 || true)
-              if [ -n "$ATT1" ]; then
-                echo "### Attempt 1 (build-attempt1.log)"
-                echo '```text'
-                printf '%s\n' "$ATT1"
-                echo '```'
-              fi
+            echo "### Attempt 1"
+            echo '```text'
+            if [ -n "$ATT1_ERRORS" ]; then
+              printf '%s\n' "$ATT1_ERRORS" | head -n 200
+            else
+              echo "No Attempt 1 error lines extracted."
             fi
-            echo "### Final Attempt (build.log)"
+            echo '```'
+            echo "### Final Attempt"
             echo '```text'
             if [ -n "$EXTRACTED" ]; then
               printf '%s\n' "$EXTRACTED" | head -n 250
             else
-              echo "build.log was empty or not generated."
+              echo "No Final Attempt error lines extracted."
             fi
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
           if [ -n "$EXTRACTED" ]; then
             TOP40=$(printf '%s\n' "$EXTRACTED" | head -n 40)
-            echo "=== Real build errors (first 40 matching lines) ==="
+            echo "=== First 40 real error lines ==="
             printf '%s\n' "$TOP40"
-            ENCODED=$(printf '%s' "$TOP40" | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}' | sed 's/%0A$//')
+            ENCODED=$(printf '%s' "$TOP40" | tr -d '\r' | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}' | sed 's/%0A$//')
             echo "::error title=Real build error::${ENCODED}"
           else
             echo "::error title=Real build error::Build failed before any error lines were written to build.log."
           fi
 
-      - name: Upload build log artifact
+      - name: Upload build logs
         if: always()
         uses: actions/upload-artifact@v6
         with:
@@ -417,7 +434,7 @@ jobs:
           prerelease: false
           files: ${{ steps.verify.outputs.apk_path }}
 
-      - name: Clean up temporary secret keystore
+      - name: Cleanup temporary keystore
         if: always()
         run: |
           rm -f "$RUNNER_TEMP/release.jks"
