@@ -163,7 +163,7 @@ enum class SparePartType(
         "\"$code\" $label compatible OEM and aftermarket phone models list India and global"
 
     fun buildCodePivotPrompt(code: String): String =
-        "${code.trim()} $shortQueryTerm matching phone models list without extra message"
+        "${code.trim()} $shortQueryTerm compatible phone models list"
 
     fun buildSearchPrompts(model: String): List<String> = buildSearchPrompts(model, this)
 
@@ -175,9 +175,9 @@ enum class SparePartType(
             get() = entries.filter { it.group == PartGroup.COVER }
 
         /**
-         * Universal short 8-prompt max-recall ladder (Prompts 1–7 always run; Prompt 8 runs
-         * automatically when merged models `< 10`). Up to 2 dynamic code-pivot steps (9–10)
-         * are appended at runtime via [buildCodePivotStep] whenever hardware codes are found.
+         * Universal short 8-prompt max-recall ladder (Steps 1–7 always run; Step 8 runs
+         * automatically when merged models `< 8`). Up to 2 dynamic OEM code-pivot steps (9–10)
+         * are appended at runtime via [buildCodePivotStep] whenever OEM/part codes are found.
          */
         fun buildMaxRecallPrompts(model: String, part: SparePartType): List<PromptStep> {
             val clean = model.trim()
@@ -193,48 +193,56 @@ enum class SparePartType(
                 "site:universaldisplay.in OR site:combodekho.com OR site:mobilepartsfinder.com OR site:proglide.in \"$clean\" $term"
             }
             return listOf(
+                // Step 1 (PROVEN WINNER — shortest query, highest recall!)
                 PromptStep(
                     index = 0,
                     label = "Quick Exact",
+                    prompt = "$clean $term",
+                    defaultTierTag = "Direct"
+                ),
+                // Step 2 (Clean bulleted list without prose)
+                PromptStep(
+                    index = 1,
+                    label = "Clean List",
                     prompt = "$clean Matching $term list without extra message",
                     defaultTierTag = "Direct"
                 ),
+                // Step 3 (Exact OEM part code discovery)
                 PromptStep(
-                    index = 1,
+                    index = 2,
+                    label = "OEM Part Codes",
+                    prompt = "$clean $term model code part number compatible models",
+                    defaultTierTag = if (part.isCover) "Verify Cutout" else "Verify IC"
+                ),
+                // Step 4 (India wholesale / aftermarket compatibility charts)
+                PromptStep(
+                    index = 3,
                     label = "Universal / Aftermarket",
                     prompt = "$clean universal aftermarket $term compatible models list India",
                     defaultTierTag = "Universal"
                 ),
+                // Step 5 (All cross-brand sibling & unrelated brands)
                 PromptStep(
-                    index = 2,
+                    index = 4,
                     label = "All Cross-Brand",
                     prompt = "$clean cross brand compatible $term models other brands list",
                     defaultTierTag = "Universal"
                 ),
+                // Step 6 (Spare parts catalog databases)
                 PromptStep(
-                    index = 3,
+                    index = 5,
                     label = "Catalog Databases",
                     prompt = catalogPrompt,
                     defaultTierTag = null
                 ),
-                PromptStep(
-                    index = 4,
-                    label = "All Variants",
-                    prompt = "$clean all matching $term models 4G 5G Pro Plus s e t i a g Standard global China",
-                    defaultTierTag = null
-                ),
-                PromptStep(
-                    index = 5,
-                    label = "All Brands",
-                    prompt = "$clean $term compatible Vivo iQOO OPPO Realme OnePlus Redmi POCO Samsung Moto Lenovo Infinix Tecno itel Honor Nokia",
-                    defaultTierTag = "Universal"
-                ),
+                // Step 7 (All series, China/global rebrands & suffix variants)
                 PromptStep(
                     index = 6,
-                    label = "Part & Chassis Codes",
-                    prompt = "$clean $term model codes OEM part code chassis code compatible phones",
-                    defaultTierTag = if (part.isCover) "Verify Cutout" else "Verify IC"
+                    label = "All Variants",
+                    prompt = "$clean all matching $term models 4G 5G Pro Plus s e t i a China global",
+                    defaultTierTag = null
                 ),
+                // Step 8 (Site search fallback when < 8 models found)
                 PromptStep(
                     index = 7,
                     label = "Site Search",

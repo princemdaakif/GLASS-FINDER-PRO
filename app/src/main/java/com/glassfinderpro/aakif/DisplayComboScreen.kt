@@ -915,7 +915,7 @@ fun DisplayComboScreen(
                     if (roundIdx !in dynamicPlan.indices) continue
                     val roundSpec = dynamicPlan[roundIdx]
 
-                    // Prompt 8 (Site Search Fallback): auto-run ONLY when merged models < 10
+                    // Prompt 8 (Site Search Fallback): auto-run ONLY when merged models < 8
                     if (roundSpec.isSiteFallback &&
                         accumulatedModels.size >= DisplayComboEngine.LOW_RECALL_SITE_FALLBACK_THRESHOLD
                     ) {

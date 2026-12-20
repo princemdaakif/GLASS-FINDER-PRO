@@ -242,7 +242,7 @@ object DisplayComboEngine {
     const val MAX_JITTERED_PACING_MS = 1_450L
     const val POST_CAPTCHA_HANDOFF_DELAY_MS = 1_300L
     const val SWEEP_PACING_DELAY_MS = 850L
-    const val LOW_RECALL_SITE_FALLBACK_THRESHOLD = 10
+    const val LOW_RECALL_SITE_FALLBACK_THRESHOLD = 8
     const val MAX_DYNAMIC_CODE_PIVOTS = 2
 
     fun nextJitteredPacingDelayMs(): Long =
@@ -268,7 +268,7 @@ object DisplayComboEngine {
 
     /**
      * Short, high-recall 8-prompt core ladder (Prompts 1–7 always run; Prompt 8 runs
-     * automatically when merged models `< 10`; dynamic Prompts 9–10 append at runtime
+     * automatically when merged models `< 8`; dynamic Prompts 9–10 append at runtime
      * via [buildCodePivotRoundSpec] when unique hardware/OEM codes are extracted).
      */
     fun buildMaxRecallSweepPlan(
@@ -525,7 +525,8 @@ object DisplayComboEngine {
             return candidates.firstOrNull { DisplayComboParser.isRealHardwareOrModelSku(it) && DisplayComboParser.looksLikePartCode(it) }
                 ?: candidates.firstOrNull { DisplayComboParser.isRealHardwareOrModelSku(it) }
         }
-        return candidates.firstOrNull { DisplayComboParser.isRealHardwareOrModelSku(it) && DisplayComboParser.looksLikePartCode(it) }
+        return candidates.firstOrNull { DisplayComboParser.isKnownOemPartCode(it) }
+            ?: candidates.firstOrNull { DisplayComboParser.isRealHardwareOrModelSku(it) && DisplayComboParser.looksLikePartCode(it) }
             ?: candidates.firstOrNull { DisplayComboParser.looksLikePartCode(it) }
             ?: candidates.firstOrNull { DisplayComboParser.isRealHardwareOrModelSku(it) }
     }

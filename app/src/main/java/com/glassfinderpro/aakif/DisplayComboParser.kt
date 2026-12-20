@@ -52,7 +52,7 @@ object DisplayComboParser {
     private val NON_ALPHA_REGEX = Regex("[^A-Za-z]")
     private val BARE_SERIES_NUM_START_REGEX = Regex("""^\d{1,3}[A-Za-z+]?(?:\s|$)""")
     private val SHORTHAND_MODEL_TOKEN_REGEX = Regex("""^[A-Za-z]{1,3}\d{1,4}[A-Za-z+]{0,3}(?:\s|$)""")
-    private val ALPHANUM_CODE_SHAPE_REGEX = Regex("""^[A-Z]{2,3}-?[A-Z0-9]{2,11}$""")
+    private val ALPHANUM_CODE_SHAPE_REGEX = Regex("""^(?:B-[A-Z0-9]{2,4}|[A-Z]{2,4}-?[A-Z0-9]{2,11})$""")
     private val INNER_PROSE_WORDS_REGEX = Regex(
         """(?:\s+(?:uses|has|have|is|are|was|were|can|could|will|would|should|shares|features|comes|fits|works|listed|means|differs|requires|vs|vs\.)\s+|\b(?:database|databases|reference|references|service-center|service center)\b)""",
         RegexOption.IGNORE_CASE
@@ -81,26 +81,40 @@ object DisplayComboParser {
         "tier breakdown"
     )
 
-    // Stage 1: Hardware / chassis / battery / board / OEM codes
-    private val HARDWARE_PART_CODE_REGEX = Regex(
-        """\b(V\d{4}[A-Z]?|CPH\d{4}|RMX\d{4}|SM-[A-Z]\d{3}[A-Z0-9]*|M\d{4}[A-Z0-9]+|2\d{3}[A-Z0-9]{4,6}|BB\d{2,3}|BLP\d{3}|BM\d[A-Z0-9]{1,3}|BN\d{2,3}|BP\d[A-Z0-9]{1,3}|EB-B[A-Z0-9]+)\b"""
+    // Stage 1: Hardware / chassis / battery / board / OEM codes (100% universal, all brands)
+    private val KNOWN_OEM_BATTERY_PART_CODE_REGEX = Regex(
+        """\b(B-[A-Z0-9]{2,4}|BLP\d{3,4}[A-Z]?|BLP-\d{3}|EB-B[A-Z0-9]{4,8}|HQ-\d{2,4}|BM\d[A-Z0-9]{1,3}|BN\d{2,3}|BP\d[A-Z0-9]{1,3}|SB18[A-Z0-9]+|BA\d{3,4}|BB\d{2,3})\b"""
     )
-    private val PART_CODE_REGEX = Regex("""\b([A-Z]{2,3}-?[A-Z0-9]{2,11})\b""")
-    private val PHONE_MODEL_NUMBER_CODE = Regex("""^(?:CPH\d{4}|RMX\d{4}|SM-[A-Z0-9]{4,8}|M\d{4}[A-Z0-9]{2,5}|V\d{4}[A-Z]?|2\d{3}[A-Z0-9]{4,6})$""")
+    private val MOTO_LENOVO_BATTERY_CODE_REGEX = Regex("""\b([A-Z]{2}\d{2})\b""")
+    private val HARDWARE_PART_CODE_REGEX = Regex(
+        """\b(B-[A-Z0-9]{2,4}|BLP\d{3,4}[A-Z]?|BLP-\d{3}|EB-B[A-Z0-9]{4,8}|HQ-\d{2,4}|BM\d[A-Z0-9]{1,3}|BN\d{2,3}|BP\d[A-Z0-9]{1,3}|SB18[A-Z0-9]+|BA\d{3,4}|BB\d{2,3}|V\d{4}[A-Z]?|I\d{4}|CPH\d{4}|RMX\d{4}|SM-[A-Z]\d{3}[A-Z0-9]*|M\d{4}[A-Z0-9]+|2\d{3}[A-Z0-9]{4,6})\b"""
+    )
+    private val PART_CODE_REGEX = Regex("""\b(B-[A-Z0-9]{2,4}|[A-Z]{2,3}-?[A-Z0-9]{2,11})\b""")
+    private val PHONE_MODEL_NUMBER_CODE = Regex("""^(?:CPH\d{4}|RMX\d{4}|SM-[A-Z]\d{3}[A-Z0-9]*|M\d{4}[A-Z0-9]{2,5}|V\d{4}[A-Z]?|I\d{4}|2\d{3}[A-Z0-9]{4,6})$""")
 
     private val CODE_LIST_KEYWORDS = listOf(
         "chassis", "internal", "code", "codes", "aggregator", "aggregators",
         "cited", "sku", "oem", "model number", "model numbers", "part code",
-        "part codes", "board code", "battery code", "model code"
+        "part codes", "board code", "battery code", "model code", "part number",
+        "cell code"
+    )
+    private val BATTERY_CODE_LINE_KEYWORDS = listOf(
+        "battery", "battery code", "battery model", "cell code", "oem battery",
+        "model code", "part code", "part number", "oem code", "replacement battery"
+    )
+    private val EXPLICIT_CODE_LABEL_REGEX = Regex(
+        """(?i)\b(?:model\s*(?:code|number|no\.?)|battery\s*(?:code|model|number|no\.?)|part\s*(?:code|number|no\.?)|oem\s*(?:code|number)|chassis\s*(?:code|number)|cell\s*code)\s*[:\-–]"""
     )
 
     // Generic shape filters replacing any hardcoded phone-model list
-    private val KNOWN_PART_CODE_PREFIX_REGEX = Regex("""^(?:BB\d{2,3}|BLP\d{3}|BM\d[A-Z0-9]{1,3}|BN\d{2,3}|BP\d[A-Z0-9]{1,3}|BA\d{3,4}|EB-B[A-Z0-9]+)$""")
-    private val GENERIC_MODEL_SHORTHAND_CODE_REGEX = Regex("""^(?:[A-Z]\d{1,3}[A-Z]?|\d{1,3}[RX]|20\d{2}|\d{2,3}(?:HZ|W|GB|MB|TB|MAH|MM))$""")
-    private val IP_RATING_REGEX = Regex("""^IP(?:\d{1,2}|X\d|\dX)[A-Z]?$""")
-    private val SPEC_TOKEN_CODE_REGEX = Regex("""^(?:BT\d{1,2}|UFS\d{1,2}|LPDDR\dX?|DDR\dX?|LP\dX?|PD\d{2,3}W?|QC\d{1,2}|USB\d{1,2}|WIFI\d{1,2}|OS\d{1,2}|MIUI\d{1,2}|FHD\d*|HD\d*|MIL\d+[A-Z]?|STD\d+[A-Z]?)$""")
+    private val KNOWN_PART_CODE_PREFIX_REGEX = Regex(
+        """^(?:B-[A-Z0-9]{2,4}|BLP\d{3,4}[A-Z]?|BLP-\d{3}|EB-B[A-Z0-9]{4,8}|HQ-\d{2,4}|BM\d[A-Z0-9]{1,3}|BN\d{2,3}|BP\d[A-Z0-9]{1,3}|SB18[A-Z0-9]+|BA\d{3,4}|BB\d{2,3})$"""
+    )
+    private val GENERIC_MODEL_SHORTHAND_CODE_REGEX = Regex("""^(?:[A-Z]\d{1,3}[A-Z]?|\d{1,3}[RX]|20\d{2}|\d{2,4}(?:HZ|W|GB|MB|TB|MAH|MM))$""")
+    private val IP_RATING_REGEX = Regex("""^IP\d{1,2}[A-Z]?$|^IP(?:X\d|\dX)[A-Z]?$""")
+    private val SPEC_TOKEN_CODE_REGEX = Regex("""^(?:BT\d{1,2}|UFS\d{1,2}|LPDDR\dX?|DDR\dX?|LP\dX?|PD\d{2,3}W?|QC\d{1,2}|USB\d{1,2}|WIFI\d{1,2}|OS\d{1,2}|MIUI\d{1,2}|FHD\d*|HD\d*|MIL\d+[A-Z]?|STD\d+[A-Z]?|\d{2,5}MAH|\d{1,3}W|\d{2,3}HZ)$""")
     private val STRICT_MODEL_OR_HW_SKU_REGEX = Regex(
-        """^(?:V\d{4}[A-Z]?|CPH\d{4}|RMX\d{4}|SM-[A-Z]\d{3}[A-Z0-9]*|M\d{4}[A-Z0-9]{2,5}|2\d{3}[A-Z0-9]{4,6}|BB\d{2,3}|BLP\d{3}|BM\d[A-Z0-9]{1,3}|BN\d{2,3}|BP\d[A-Z0-9]{1,3}|BA\d{3,4}|EB-B[A-Z0-9]+|[A-Z]{2,4}-[A-Z0-9]{3,10})$"""
+        """^(?:B-[A-Z0-9]{2,4}|BLP\d{3,4}[A-Z]?|BLP-\d{3}|EB-B[A-Z0-9]{4,8}|HQ-\d{2,4}|BM\d[A-Z0-9]{1,3}|BN\d{2,3}|BP\d[A-Z0-9]{1,3}|SB18[A-Z0-9]+|BA\d{3,4}|BB\d{2,3}|V\d{4}[A-Z]?|I\d{4}|CPH\d{4}|RMX\d{4}|SM-[A-Z]\d{3}[A-Z0-9]*|M\d{4}[A-Z0-9]{2,5}|2\d{3}[A-Z0-9]{4,6}|[A-Z]{2,4}-[A-Z0-9]{3,10})$"""
     )
 
     private val EXCLUDED_PART_CODES = setOf(
@@ -434,12 +448,27 @@ object DisplayComboParser {
     }
 
     /**
+     * Returns true for recognized OEM battery/spare-part codes (e.g. `B-X7`, `B-Z5`, `BLP923`,
+     * `BLP-923`, `EB-BA546ABY`, `HQ-50`, `BM5T`, `BN57`, `BP4K`, `SB18C...`, `BA957`, `BB50`).
+     */
+    fun isKnownOemPartCode(raw: String): Boolean {
+        val clean = raw.trim().uppercase(Locale.US)
+        if (clean.contains(' ') || clean.length !in 4..14) return false
+        if (!clean.any { it.isLetter() } || !clean.any { it.isDigit() }) return false
+        if (isIpRating(clean) || clean in EXCLUDED_PART_CODES) return false
+        if (SPEC_TOKEN_CODE_REGEX.matches(clean)) return false
+        if (clean.endsWith("MAH") || clean.endsWith("HZ") || clean.endsWith("MM") || clean.endsWith("GB")) return false
+        return KNOWN_PART_CODE_PREFIX_REGEX.matches(clean)
+    }
+
+    /**
      * Returns true only for genuine OEM/hardware/model/battery/chassis SKU codes
-     * (e.g. `V2407`, `V2456A`, `CPH2725`, `RMX3890`, `SM-A546B`, `BLP923`, `BM5T`, `EB-BA546ABY`).
+     * (e.g. `B-X7`, `B-Z5`, `V2407`, `I2214`, `CPH2725`, `RMX3890`, `SM-A546B`, `BLP923`, `BM5T`, `EB-BA546ABY`).
      */
     fun isRealHardwareOrModelSku(raw: String): Boolean {
         val clean = raw.trim().uppercase(Locale.US)
         if (clean.contains(' ') || clean.length !in 4..14) return false
+        if (!clean.any { it.isLetter() } || !clean.any { it.isDigit() }) return false
         if (isIpRating(clean)) return false
         if (clean in EXCLUDED_PART_CODES) return false
         if (GENERIC_MODEL_SHORTHAND_CODE_REGEX.matches(clean)) return false
@@ -450,7 +479,7 @@ object DisplayComboParser {
 
     /**
      * Returns true if the user's input itself is a standalone OEM/aftermarket part code
-     * (e.g. `BB50`, `BLP923`, `BM5T`, `EB-BA546ABY`).
+     * (e.g. `B-X7`, `B-Z5`, `BB50`, `BLP923`, `BLP-923`, `BM5T`, `EB-BA546ABY`, `HQ-50`, `SB18C...`).
      */
     fun looksLikePartCode(raw: String): Boolean {
         val clean = raw.trim().uppercase(Locale.US)
@@ -866,11 +895,32 @@ object DisplayComboParser {
 
     /**
      * Stage 1: Extracts standalone OEM/aftermarket/chassis/battery/board codes BEFORE prose or
-     * keyword rejection runs. Keeps parenthetical model numbers on regular model bullets
-     * (like `"Vivo Y28s 5G (V2338)"`) out of `partCodes` unless the line is a code list.
+     * keyword rejection runs.
+     * - Always extracts recognized OEM battery/part codes (`B-X7`, `B-Z5`, `BLP923`, `BLP-923`,
+     *   `EB-BA546ABY`, `HQ-50`, `BM5T`, `BN57`, `BP4K`, `SB18C...`) from any non-noise line.
+     * - Extracts Motorola/Lenovo 2-letter + 2-digit battery codes (`JK50`, `KZ40`, `MC50`, `NT40`,
+     *   `PG40`) when on a battery/code line.
+     * - Keeps parenthetical phone model numbers (`Vivo Y28s 5G (V2338)`) out of `partCodes` unless
+     *   the line is an explicit code list.
+     * - Rejects IP ratings, generic wattage/capacity/network tokens, and random seller SKUs.
      */
     fun extractPartCodes(lines: List<String>): List<String> {
-        val found = linkedSetOf<String>()
+        val found = linkedMapOf<String, String>()
+        fun addCode(rawToken: String): Boolean {
+            val token = rawToken.trim().uppercase(Locale.US)
+            if (token.length !in 4..14) return false
+            if (!token.any { it.isLetter() } || !token.any { it.isDigit() }) return false
+            if (isIpRating(token)) return false
+            if (token in EXCLUDED_PART_CODES) return false
+            if (SPEC_TOKEN_CODE_REGEX.matches(token)) return false
+            if (token.endsWith("MAH") || token.endsWith("HZ") || token.endsWith("MM") || token.endsWith("GB")) return false
+            if (PHONE_BRAND_REGEX.containsMatchIn(token)) return false
+            if (!found.containsKey(token)) {
+                found[token] = token
+            }
+            return found.size >= 16
+        }
+
         for (rawLine in lines) {
             val line = stripTrailingDomain(cleanBulletPrefix(rawLine))
             if (line.isBlank() || isPromptEcho(line) || isUiNoiseLine(line)) continue
@@ -878,44 +928,70 @@ object DisplayComboParser {
             if (RELEASED_YEAR_REGEX.containsMatchIn(line)) continue
 
             val lowerLine = line.lowercase(Locale.US)
-            val isCodeList = CODE_LIST_KEYWORDS.any { lowerLine.contains(it) } ||
+            val isExplicitCodeLabel = EXPLICIT_CODE_LABEL_REGEX.containsMatchIn(line)
+            val isCodeList = isExplicitCodeLabel ||
+                CODE_LIST_KEYWORDS.any { lowerLine.contains(it) } ||
                 HARDWARE_PART_CODE_REGEX.findAll(line).count() >= 2
+            val isBatteryCodeLine = isExplicitCodeLabel ||
+                BATTERY_CODE_LINE_KEYWORDS.any { lowerLine.contains(it) }
 
-            // Explicit hardware/chassis/battery/board regex first (captures V2407, V2410A, V2427, V2428, V2456A, CPH####, RMX####, etc.)
-            if (isCodeList || looksLikePartCode(line)) {
-                HARDWARE_PART_CODE_REGEX.findAll(line).forEach { match ->
-                    val token = match.groupValues[1].uppercase(Locale.US)
-                    if (isIpRating(token)) return@forEach
-                    if (token in EXCLUDED_PART_CODES) return@forEach
-                    if (SPEC_TOKEN_CODE_REGEX.matches(token)) return@forEach
-                    if (PHONE_BRAND_REGEX.containsMatchIn(token)) return@forEach
-                    val rawTok = match.value
-                    if (rawTok.any { it.isLowerCase() }) return@forEach
-                    found.add(token)
-                    if (found.size >= 12) return found.toList()
+            // 1. Always capture recognized OEM battery & spare-part codes (B-X7, B-Z5, BLP923, BLP-923, EB-BA546ABY, HQ-50, BM5T, BN57, BP4K, SB18...)
+            KNOWN_OEM_BATTERY_PART_CODE_REGEX.findAll(line).forEach { match ->
+                val rawTok = match.value
+                if (rawTok.any { it.isLowerCase() }) return@forEach
+                if (isKnownOemPartCode(rawTok) && addCode(rawTok)) {
+                    return found.values.toList()
                 }
             }
 
-            // General OEM/aftermarket part-code extractor (BB50, BLP923, BM5T, BN57, EB-BA546ABY, BP4K, BA957)
-            PART_CODE_REGEX.findAll(line).forEach { match ->
-                val token = match.groupValues[1].uppercase(Locale.US)
-                if (isIpRating(token)) return@forEach
-                if (!looksLikePartCode(token)) return@forEach
+            // 2. Motorola / Lenovo battery codes (JK50, KZ40, MC50, NT40, PG40) strictly inside battery/code lines
+            if (isBatteryCodeLine) {
+                MOTO_LENOVO_BATTERY_CODE_REGEX.findAll(line).forEach { match ->
+                    val rawTok = match.value
+                    if (rawTok.any { it.isLowerCase() }) return@forEach
+                    val upper = rawTok.uppercase(Locale.US)
+                    if (GENERIC_MODEL_SHORTHAND_CODE_REGEX.matches(upper)) return@forEach
+                    val before = line.substring(0, match.range.first).trimEnd()
+                    val prevWord = before.substringAfterLast(' ').replace(NON_ALPHA_REGEX, "")
+                    if (prevWord.isNotEmpty() && PHONE_BRAND_REGEX.matches(prevWord)) return@forEach
+                    if (addCode(upper)) {
+                        return found.values.toList()
+                    }
+                }
+            }
 
-                val before = line.substring(0, match.range.first).trimEnd()
-                val prevWord = before.substringAfterLast(' ').replace(NON_ALPHA_REGEX, "")
-                val after = line.substring(match.range.last + 1)
-                val insideModelParens = before.endsWith("(") && after.startsWith(")") &&
-                    PHONE_BRAND_REGEX.containsMatchIn(before) && !isCodeList
-                if (insideModelParens) return@forEach
-                if (prevWord.isNotEmpty() && PHONE_BRAND_REGEX.matches(prevWord)) return@forEach
-                if (match.value.any { it.isLowerCase() }) return@forEach
+            // 3. Hardware / chassis model codes (V2407, I2214, CPH####, RMX####, SM-####, M####, 2xxx...)
+            if (isCodeList || looksLikePartCode(line)) {
+                HARDWARE_PART_CODE_REGEX.findAll(line).forEach { match ->
+                    val rawTok = match.value
+                    if (rawTok.any { it.isLowerCase() }) return@forEach
+                    val upper = rawTok.uppercase(Locale.US)
+                    if (!isKnownOemPartCode(upper) && !isRealHardwareOrModelSku(upper)) return@forEach
+                    if (addCode(upper)) {
+                        return found.values.toList()
+                    }
+                }
+            }
 
-                found.add(token)
-                if (found.size >= 12) return found.toList()
+            // 4. Explicit label fallback ("Model Code:", "Battery Code:", "Part Code:") for vendor-specific OEM codes only
+            if (isExplicitCodeLabel) {
+                PART_CODE_REGEX.findAll(line).forEach { match ->
+                    val rawTok = match.value
+                    if (rawTok.any { it.isLowerCase() }) return@forEach
+                    val token = rawTok.uppercase(Locale.US)
+                    if (!looksLikePartCode(token)) return@forEach
+
+                    val before = line.substring(0, match.range.first).trimEnd()
+                    val prevWord = before.substringAfterLast(' ').replace(NON_ALPHA_REGEX, "")
+                    if (prevWord.isNotEmpty() && PHONE_BRAND_REGEX.matches(prevWord)) return@forEach
+
+                    if (addCode(token)) {
+                        return found.values.toList()
+                    }
+                }
             }
         }
-        return found.toList()
+        return found.values.distinctBy { it.uppercase(Locale.US) }
     }
 
     /**
