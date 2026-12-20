@@ -243,7 +243,7 @@ object DisplayComboParser {
     private val PROMPT_ECHO_MARKERS = listOf(
         "universal compatible display combo",
         "battery model code and compatible",
-        "charging board cc board",
+        "matching charging board cc board list",
         "middle frame housing chassis",
         "sim tray holder compatible",
         "ringer loudspeaker buzzer box",
@@ -285,13 +285,14 @@ object DisplayComboParser {
         "without extra message",
         "cross brand compatible",
         "other brands list",
-        "mobilepartsfinder",
-        "proglide",
+        "combodekho mobilepartsfinder proglide",
+        "universaldisplay combodekho mobilepartsfinder",
         "site:universaldisplay.in",
         "site:combodekho.com",
         "site:mobilepartsfinder.com",
         "site:proglide.in",
-        "4g 5g pro plus s e t i a g",
+        "4g 5g pro plus s e t i a",
+        "model code part number compatible models",
         "model codes oem part code chassis code",
         "matching phone models list without extra message",
         "ai mode reply for",
@@ -354,11 +355,10 @@ object DisplayComboParser {
     private val JUNK_SUBSTRINGS = listOf(
         "₹", "$", "€", "%", "★",
         "released", "and touchscreen", "100% original", "add to cart", "buy now",
-        "mah", "thickness", "resolution", "data unavailable",
-        "cross-matching", "verified", "order stock", "workshop",
-        "photo of", "if you share", "model code",
-        "amazon", "flipkart", "meesho", "gsmarena", "touchlcdbaba", "combodekho",
-        "universaldisplay", "indiamart", "in stock", "out of stock",
+        "thickness", "resolution", "data unavailable",
+        "cross-matching", "order stock", "workshop",
+        "photo of", "if you share",
+        "in stock", "out of stock",
         "shockproof", "military grade", "free delivery", "leather finish",
         "kickstand", "card holder", "magsafe",
         "couldn't find", "cannot find", "no confirmed", "no compatible"
@@ -376,6 +376,18 @@ object DisplayComboParser {
     )
     private val ACCESSORY_WORDS_REGEX = Regex(
         """\b(?:back\s+cover|flip\s+cover|case|pouch|bumper|tempered\s+glass|screen\s+guard|combo|folder|display|battery|charger|cable|skin|film)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val STRICT_ACCESSORY_PRODUCT_REGEX = Regex(
+        """\b(?:back\s+cover|flip\s+cover|case|pouch|bumper|tempered\s+glass|screen\s+guard|charger|cable|skin|film)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val SPARE_PART_SUFFIX_WORDS_REGEX = Regex(
+        """(?:\s+(?:internal\s+)?(?:battery|cell|display|combo|folder|lcd|oled|amoled|touch\s+glass|charging\s+board|cc\s+board|sub[- ]?board|middle\s+frame|frame|housing|sim\s+tray|ringer|loudspeaker|buzzer|ear\s+speaker|earpiece|back\s+panel|rear\s+panel|back\s+glass|camera\s+lens\s+glass|camera\s+glass|power\s+(?:volume\s+)?flex|volume\s+flex|flex|pcb|unit|replacement|compatible))+\s*$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val STORE_DOMAIN_ONLY_REGEX = Regex(
+        """^(?:amazon|flipkart|meesho|gsmarena|touchlcdbaba|combodekho|universaldisplay|indiamart|mobilepartsfinder|proglide)(?:\.[a-z.]+)?$""",
         RegexOption.IGNORE_CASE
     )
     private val RECOGNIZED_TABLET_SERIES_REGEX = Regex(
@@ -771,7 +783,8 @@ object DisplayComboParser {
             // Reject shopping/price/refusal/release junk on the cleaned body
             if (bodyForChecks.length < 3 || bodyForChecks.endsWith('.')) return
             if (containsJunk(bodyForChecks)) return
-            if (parenResult.preservedTag == null && containsHardRejectMarker(lineAfterColon)) return
+            val hasPhoneBrandInLine = PHONE_BRAND_REGEX.containsMatchIn(bodyForChecks)
+            if (parenResult.preservedTag == null && !hasPhoneBrandInLine && containsHardRejectMarker(lineAfterColon)) return
 
             val isTextBullet = line.startsWith("•") || line.startsWith("-") || line.startsWith("*") ||
                 line.startsWith("▪") || line.startsWith("▸") ||
@@ -793,8 +806,17 @@ object DisplayComboParser {
                 PrefixContext(brand = null, seriesPrefix = null)
             }
             for (index in candidateChunks.indices) {
-                val rawChunk = candidateChunks[index].trim()
+                var rawChunk = candidateChunks[index].trim()
                 if (rawChunk.isEmpty()) continue
+                if (index > 0) {
+                    val loweredChunk = rawChunk.lowercase(Locale.US)
+                    if (loweredChunk.startsWith("and ")) {
+                        rawChunk = rawChunk.substring(4).trim()
+                    } else if (loweredChunk.startsWith("& ")) {
+                        rawChunk = rawChunk.substring(2).trim()
+                    }
+                    if (rawChunk.isEmpty()) continue
+                }
 
                 // Reject raw chunk starting with prose word or containing prose verb BEFORE prepending any brand
                 val rawFirstWord = rawChunk.substringBefore(' ').trim().lowercase(Locale.US)
@@ -935,12 +957,26 @@ object DisplayComboParser {
             val isBatteryCodeLine = isExplicitCodeLabel ||
                 BATTERY_CODE_LINE_KEYWORDS.any { lowerLine.contains(it) }
 
-            // 1. Always capture recognized OEM battery & spare-part codes (B-X7, B-Z5, BLP923, BLP-923, EB-BA546ABY, HQ-50, BM5T, BN57, BP4K, SB18...)
-            KNOWN_OEM_BATTERY_PART_CODE_REGEX.findAll(line).forEach { match ->
-                val rawTok = match.value
-                if (rawTok.any { it.isLowerCase() }) return@forEach
-                if (isKnownOemPartCode(rawTok) && addCode(rawTok)) {
-                    return found.values.toList()
+            // 1. On code-list lines, scan hardware/OEM/chassis codes together to preserve left-to-right order
+            if (isCodeList || looksLikePartCode(line)) {
+                HARDWARE_PART_CODE_REGEX.findAll(line).forEach { match ->
+                    val rawTok = match.value
+                    if (rawTok.any { it.isLowerCase() }) return@forEach
+                    val upper = rawTok.uppercase(Locale.US)
+                    if (!isKnownOemPartCode(upper) && !isRealHardwareOrModelSku(upper)) return@forEach
+                    if (addCode(upper)) {
+                        return found.values.toList()
+                    }
+                }
+            } else {
+                // On regular model/prose lines, still capture recognized OEM battery & spare-part codes
+                // (B-X7, B-Z5, BLP923, BLP-923, EB-BA546ABY, HQ-50, BM5T, BN57, BP4K, SB18...)
+                KNOWN_OEM_BATTERY_PART_CODE_REGEX.findAll(line).forEach { match ->
+                    val rawTok = match.value
+                    if (rawTok.any { it.isLowerCase() }) return@forEach
+                    if (isKnownOemPartCode(rawTok) && addCode(rawTok)) {
+                        return found.values.toList()
+                    }
                 }
             }
 
@@ -960,20 +996,7 @@ object DisplayComboParser {
                 }
             }
 
-            // 3. Hardware / chassis model codes (V2407, I2214, CPH####, RMX####, SM-####, M####, 2xxx...)
-            if (isCodeList || looksLikePartCode(line)) {
-                HARDWARE_PART_CODE_REGEX.findAll(line).forEach { match ->
-                    val rawTok = match.value
-                    if (rawTok.any { it.isLowerCase() }) return@forEach
-                    val upper = rawTok.uppercase(Locale.US)
-                    if (!isKnownOemPartCode(upper) && !isRealHardwareOrModelSku(upper)) return@forEach
-                    if (addCode(upper)) {
-                        return found.values.toList()
-                    }
-                }
-            }
-
-            // 4. Explicit label fallback ("Model Code:", "Battery Code:", "Part Code:") for vendor-specific OEM codes only
+            // 3. Explicit label fallback ("Model Code:", "Battery Code:", "Part Code:") for vendor-specific OEM codes only
             if (isExplicitCodeLabel) {
                 PART_CODE_REGEX.findAll(line).forEach { match ->
                     val rawTok = match.value
@@ -1002,13 +1025,23 @@ object DisplayComboParser {
         val lower = line.lowercase(Locale.US)
         val hasCodeKeyword = CODE_LIST_KEYWORDS.any { lower.contains(it) }
         val hwCodeCount = HARDWARE_PART_CODE_REGEX.findAll(line).count()
-        return hasCodeKeyword && hwCodeCount >= 1 && !hasMultiModelList(line)
+        if (!hasCodeKeyword || hwCodeCount < 1) return false
+        if (hasMultiModelList(line)) return false
+        // Do NOT discard real phone lists that merely mention a battery/part code (e.g. "Vivo T3 5G, iQOO Z9 5G (Battery code: B-X7)")
+        val beforeParens = line.substringBefore('(').trim()
+        val hasCommaOrSlashModels = PHONE_BRAND_REGEX.containsMatchIn(beforeParens) &&
+            (beforeParens.contains(',') || beforeParens.contains('/') || beforeParens.contains('|'))
+        if (hasCommaOrSlashModels) return false
+        val brandAtStart = extractLeadingBrandAndSeries(beforeParens).brand != null
+        val nonCodeDigitPresent = HARDWARE_PART_CODE_REGEX.replace(beforeParens, "").any { it.isDigit() }
+        if (brandAtStart && nonCodeDigitPresent) return false
+        return true
     }
 
     private fun hasMultiModelList(line: String): Boolean {
         val afterColon = line.substringBefore(':')
         return PHONE_BRAND_REGEX.containsMatchIn(afterColon) &&
-            (afterColon.contains('/') || afterColon.contains('|'))
+            (afterColon.contains('/') || afterColon.contains('|') || afterColon.contains(','))
     }
 
     /**
@@ -1107,6 +1140,18 @@ object DisplayComboParser {
         }
 
         val firstBrand = extractFirstRecognizedBrand(left)
+        val rightHasBrandModel = PHONE_BRAND_REGEX.containsMatchIn(right) &&
+            !INNER_PROSE_WORDS_REGEX.containsMatchIn(right) &&
+            !right.endsWith('.')
+        // Preserve phone model(s) on the LEFT of ":" when the right side describes part/code specs
+        // (e.g. "Vivo T3 5G: Uses B-X7 / B-Z5 battery" or "iQOO Z9 5G: Same cell").
+        if (firstBrand != null && !rightHasBrandModel && !leftLower.contains("series")) {
+            val leftWithoutCodes = HARDWARE_PART_CODE_REGEX.replace(left, "")
+            val leftHasModelDigit = leftWithoutCodes.any { it.isDigit() }
+            if (leftHasModelDigit) {
+                return ColonPrefixResult(skipLine = false, rightBody = left, defaultBrand = null)
+            }
+        }
         val isSeriesLabel = firstBrand != null || leftLower.contains("series")
         if (isSeriesLabel) {
             return ColonPrefixResult(skipLine = false, rightBody = right, defaultBrand = firstBrand)
@@ -1114,9 +1159,6 @@ object DisplayComboParser {
 
         // Allow clean category prefixes (e.g. "Direct OEM:", "Sibling Brand:", "Unrelated Cross-Brand:", "Other Brands:")
         // when the right side is a clean phone-model list without prose verbs.
-        val rightHasBrandModel = PHONE_BRAND_REGEX.containsMatchIn(right) &&
-            !INNER_PROSE_WORDS_REGEX.containsMatchIn(right) &&
-            !right.endsWith('.')
         if (rightHasBrandModel && left.length <= 42 && !left.contains('?')) {
             return ColonPrefixResult(skipLine = false, rightBody = right, defaultBrand = null)
         }
@@ -1167,9 +1209,10 @@ object DisplayComboParser {
         val multiDelims = setOf(',', '/', '|', ';')
         val hasMultiDelim = hasDelimiterOutsideParens(working, multiDelims)
         val hasBrandOrColon = fromColonSeries || PHONE_BRAND_REGEX.containsMatchIn(working)
+        val isCleanCommaList = hasDelimiterOutsideParens(working, setOf(',')) && !INNER_PROSE_WORDS_REGEX.containsMatchIn(working)
 
         return when {
-            hasMultiDelim && (fromColonSeries || isBullet || hasDelimiterOutsideParens(working, setOf('/', '|'))) && hasBrandOrColon -> {
+            hasMultiDelim && (fromColonSeries || isBullet || isCleanCommaList || hasDelimiterOutsideParens(working, setOf('/', '|'))) && hasBrandOrColon -> {
                 splitOutsideParens(working, multiDelims)
                     .map { it.trim() }
                     .filter { it.isNotEmpty() }
@@ -1604,7 +1647,6 @@ object DisplayComboParser {
         if (containsCssSyntax(raw)) return true
         if (RELEASED_YEAR_REGEX.containsMatchIn(raw)) return true
         if (RATING_PAREN_REGEX.containsMatchIn(raw)) return true
-        if (MAH_VALUE_REGEX.containsMatchIn(raw)) return true
         if (MM_VALUE_REGEX.containsMatchIn(raw)) return true
         if (isReferenceDatabaseLine(raw)) return true
         return JUNK_SUBSTRINGS.any { lower.contains(it) }
@@ -1774,7 +1816,8 @@ object DisplayComboParser {
         if (rawTrimmed.startsWith('-') || rawTrimmed.startsWith('.')) return null
         if (rawTrimmed.contains(':')) return null
         if (containsJunk(rawTrimmed)) return null
-        if (ACCESSORY_WORDS_REGEX.containsMatchIn(rawTrimmed)) return null
+        if (STRICT_ACCESSORY_PRODUCT_REGEX.containsMatchIn(rawTrimmed)) return null
+        if (STORE_DOMAIN_ONLY_REGEX.matches(rawTrimmed)) return null
         if (BARE_NUMBER_REGEX.matches(rawTrimmed)) return null
 
         var working = stripTrailingDomain(rawTrimmed.replace("**", ""))
@@ -1786,7 +1829,7 @@ object DisplayComboParser {
         if (working.length > 60 || working.endsWith('.')) return null
         if (working.startsWith('-') || working.startsWith('.') || working.contains(':')) return null
         if (containsJunk(working)) return null
-        if (ACCESSORY_WORDS_REGEX.containsMatchIn(working)) return null
+        if (STRICT_ACCESSORY_PRODUCT_REGEX.containsMatchIn(working)) return null
 
         // Reject prose sentences on the cleaned chunk before stripping tags
         if (INNER_PROSE_WORDS_REGEX.containsMatchIn(working)) return null
@@ -1816,12 +1859,19 @@ object DisplayComboParser {
             .trim(' ', ',', '.', ';', '-', '/', '*', '•')
 
         working = stripTrailingDomain(working)
+        // Strip trailing spare-part label attached after a real model (e.g. "Vivo Y200 5G battery" -> "Vivo Y200 5G")
+        val strippedPartSuffix = working.replace(SPARE_PART_SUFFIX_WORDS_REGEX, "").trim()
+        if (strippedPartSuffix.length >= 3 && strippedPartSuffix != working) {
+            working = strippedPartSuffix
+        }
 
         if (working.length !in 3..42) return null
         if (working.startsWith('-') || working.startsWith('.') || working.contains(':')) return null
         if (BARE_NUMBER_REGEX.matches(working)) return null
+        if (MAH_VALUE_REGEX.containsMatchIn(working)) return null
         if (containsJunk(working)) return null
         if (ACCESSORY_WORDS_REGEX.containsMatchIn(working)) return null
+        if (STORE_DOMAIN_ONLY_REGEX.matches(working)) return null
         if (INNER_PROSE_WORDS_REGEX.containsMatchIn(working)) return null
 
         val words = working.split(' ').filter { it.isNotBlank() }

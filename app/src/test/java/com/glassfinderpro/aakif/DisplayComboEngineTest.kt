@@ -783,4 +783,74 @@ class DisplayComboEngineTest {
         assertFalse(isExtremeCoverSizeOutlier(SparePartType.BACK_COVER, master, closeMatch))
         assertFalse(isExtremeCoverSizeOutlier(SparePartType.DISPLAY, master, tinyOutlier))
     }
+
+    @Test
+    fun batteryAndNonDisplayParts_extractFullOemCodes_keepCleanModels_andUseShortLadder() {
+        val bullets = listOf(
+            "Battery code: B-X7, B-Z5, BLP923, BLP-923, EB-BA546ABY, HQ-50, BM5T, BN57, BP4K, JK50, SB18C86452, IP68, 66W, 4600MAH, 5G, 4G, 120HZ",
+            "Vivo T3 5G, iQOO Z9 5G, and Vivo Y200 5G (Battery code: B-X7)",
+            "Vivo V30e: Uses B-X7 / B-Z5 battery (5000mAh)",
+            "Vivo T3 Pro 5G — 5500mAh battery (B-Z5)",
+            "Vivo Y200e 5G battery",
+            "iQOO Z9s 5G (verified direct fit)",
+            "Back cover for Vivo T3 5G",
+            "Vivo V2502"
+        )
+        val result = DisplayComboParser.extractComboResultForPart(
+            rawText = bullets.joinToString("\n"),
+            queryModel = "Vivo T3x",
+            sparePart = SparePartType.BATTERY,
+            sourceUrl = "https://www.google.com/search?q=test&udm=50",
+            bullets = bullets
+        )
+
+        val expectedCodes = listOf(
+            "B-X7", "B-Z5", "BLP923", "BLP-923", "EB-BA546ABY",
+            "HQ-50", "BM5T", "BN57", "BP4K", "SB18C86452", "JK50"
+        )
+        assertEquals(expectedCodes, result.partCodes)
+
+        val names = result.compatibleModels.map { it.name }
+        assertTrue("Expected Vivo T3 5G in $names", names.any { it.contains("Vivo T3 5G") })
+        assertTrue("Expected iQOO Z9 5G in $names", names.any { it.contains("iQOO Z9 5G") })
+        assertTrue("Expected Vivo Y200 5G in $names", names.any { it.contains("Vivo Y200 5G") })
+        assertTrue("Expected Vivo V30e in $names", names.any { it.contains("Vivo V30e") })
+        assertTrue("Expected Vivo T3 Pro 5G in $names", names.any { it.contains("Vivo T3 Pro 5G") })
+        assertTrue("Expected Vivo Y200e 5G in $names", names.any { it.contains("Vivo Y200e 5G") })
+        assertTrue("Expected iQOO Z9s 5G in $names", names.any { it.contains("iQOO Z9s 5G") })
+        assertFalse("Accessory line must be excluded: $names", names.any { it.contains("Back cover", ignoreCase = true) })
+        assertFalse("Standalone SKU must be excluded: $names", names.any { it.equals("Vivo V2502", ignoreCase = true) })
+
+        // Dynamic pivot must prioritize OEM battery codes (B-X7, B-Z5) over chassis codes (V2407)
+        val firstPivot = DisplayComboEngine.selectTopCodePivot(
+            codes = listOf("V2407", "B-X7", "B-Z5"),
+            alreadyPivoted = emptySet(),
+            queryModel = "Vivo T3x",
+            partType = SparePartType.BATTERY
+        )
+        assertEquals("B-X7", firstPivot)
+
+        // All 10 spare parts must start with the bare ultra-short prompt & use threshold < 8
+        assertEquals(8, DisplayComboEngine.LOW_RECALL_SITE_FALLBACK_THRESHOLD)
+        for (part in SparePartType.sparePartEntries) {
+            val plan = DisplayComboEngine.buildMaxRecallSweepPlan("Vivo T3x", part)
+            assertEquals("Expected 8 core steps for ${part.name}", 8, plan.size)
+            assertEquals("VIVO T3X ${part.shortQueryTerm}", plan[0].prompt)
+            assertTrue("Step 8 must be site fallback for ${part.name}", plan[7].isSiteFallback)
+            val pivot = DisplayComboEngine.buildCodePivotRoundSpec("B-X7", part, 8)
+            assertEquals("B-X7 ${part.shortQueryTerm} compatible phone models list", pivot.prompt)
+        }
+
+        // Verify CC_BOARD real answer is NOT dropped as prompt echo
+        val ccResult = DisplayComboParser.extractComboResultForPart(
+            rawText = "OPPO A58 5G, Realme C55, and OPPO A78 5G charging board CC board compatible",
+            queryModel = "OPPO A58 4G",
+            sparePart = SparePartType.CC_BOARD,
+            sourceUrl = "https://www.google.com/search?q=test&udm=50"
+        )
+        val ccNames = ccResult.compatibleModels.map { it.name }
+        assertTrue("Expected OPPO A58 5G in $ccNames", ccNames.any { it.contains("OPPO A58 5G") })
+        assertTrue("Expected Realme C55 in $ccNames", ccNames.any { it.contains("Realme C55") })
+        assertTrue("Expected OPPO A78 5G in $ccNames", ccNames.any { it.contains("OPPO A78 5G") })
+    }
 }

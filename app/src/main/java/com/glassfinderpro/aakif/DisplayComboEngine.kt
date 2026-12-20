@@ -715,7 +715,7 @@ object DisplayComboEngine {
                 var echoMarkers = [
                     'universal compatible display combo',
                     'battery model code and compatible',
-                    'charging board cc board',
+                    'matching charging board cc board list',
                     'middle frame housing chassis',
                     'sim tray holder compatible',
                     'ringer loudspeaker buzzer box',
@@ -769,13 +769,14 @@ object DisplayComboEngine {
                     'without extra message',
                     'cross brand compatible',
                     'other brands list',
-                    'mobilepartsfinder',
-                    'proglide',
+                    'combodekho mobilepartsfinder proglide',
+                    'universaldisplay combodekho mobilepartsfinder',
                     'site:universaldisplay.in',
                     'site:combodekho.com',
                     'site:mobilepartsfinder.com',
                     'site:proglide.in',
-                    '4g 5g pro plus s e t i a g',
+                    '4g 5g pro plus s e t i a',
+                    'model code part number compatible models',
                     'model codes oem part code chassis code',
                     'matching phone models list without extra message',
                     'ai mode reply for',
@@ -817,18 +818,18 @@ object DisplayComboEngine {
                     'people also ask'
                 ];
 
-                var shoppingCardRegex = /(?:[₹$€]\s?\d|\bamazon\b|\bflipkart\b|★|\(\d+\.\d\)|\b100%\s*original\b|\badd to cart\b|\bbuy now\b|\btouchlcdbaba\b)/i;
+                var shoppingCardRegex = /(?:[₹$€]\s?\d|★|\(\d+\.\d\)|\b100%\s*original\b|\badd to cart\b|\bbuy now\b)/i;
                 var citationBadgeTextRegex = /^[a-z0-9.-]+\.(?:in|com|net|org|co\.in|io|tech|info|me|app)(?:\s*\+\d+)?$/i;
                 var countBadgeRegex = /^\+\d+$/;
                 var trailingDomainRegex = /\s+[a-z0-9.-]+\.(?:in|com|net|org|co\.in)(?:\s*\+\d+)?\s*$/i;
-                var leadingBulletRegex = /^[•\-*▪▸→·]\s*/;
-                var phoneBrandHint = /\b(oppo|vivo|realme|redmi|xiaomi|poco|samsung|galaxy|oneplus|iqoo|motorola|moto|infinix|tecno|itel|honor|huawei|nokia|nothing|cmf|lava|pixel|asus|rog|zte|nubia|lenovo|sony|meizu|ipad|iphone|apple|hmd|micromax|tcl|alcatel|lg|htc|sharp)\b/i;
+                var leadingBulletRegex = /^(?:[•\-*▪▸→·]|\d{1,2}[.)])\s*/;
+                var phoneBrandHint = /\b(oppo|vivo|realme|redmi|xiaomi|mi|poco|samsung|galaxy|oneplus|iqoo|motorola|moto|infinix|tecno|itel|honor|huawei|nokia|nothing|cmf|lava|pixel|asus|rog|zte|nubia|lenovo|sony|xperia|meizu|ipad|iphone|apple|hmd|micromax|tcl|alcatel|lg|htc|sharp|narzo|nord|reno|find|spark|pova|camon|benco|wiko|gionee|coolpad|fairphone)\b/i;
                 var proseVerbRegex = /(?:\s+(?:uses|has|have|is|are|was|were|can|could|will|would|should|shares|features|comes|fits|works|listed|means|differs|requires)\s+|\b(?:database|databases|reference|references)\b)/i;
                 var referenceDbRegex = /(?:full reference database|reference databases|universal display and combodekho|combodekho and universal display)/i;
                 var inlineDomainRegex = /\b([a-z0-9.-]+\.(?:in|com|net|org|co\.in))\b/gi;
                 var cssHardTokenRegex = /(?:[{}]|rgba\s*\(|-webkit-|-moz-|font-size|font-weight|background-color|border-radius|margin-|padding-|line-height|#[0-9a-f]{3,8}\b)/i;
                 var cssUnitRegex = /\b\d+(?:\.\d+)?(?:px|rem|em)\b/i;
-                var cssPropPairRegex = /(?:^|[\s;])[a-z-]{2,}\s*:\s*[^;]{1,}(?:;|$)/i;
+                var cssStrictPropRegex = /(?:^|[\s;])(?:color|font|font-size|font-weight|margin|padding|border|display|position|align-items|justify-content|flex-direction|flex-wrap|grid-template|width|height|background|opacity|z-index|overflow|text-align|visibility)\s*:\s*/i;
                 var cssTagSet = { style: 1, script: 1, noscript: 1, template: 1, svg: 1, meta: 1, link: 1 };
 
                 function isCssLine(s) {
@@ -839,9 +840,7 @@ object DisplayComboEngine {
                         return true;
                     }
                     if (s.indexOf('#') !== -1) return true;
-                    if (cssPropPairRegex.test(s) && /color|font|margin|padding|border|display|position|align|flex|grid|width|height|background|opacity|z-index|overflow/i.test(s)) {
-                        return true;
-                    }
+                    if (cssStrictPropRegex.test(s)) return true;
                     return false;
                 }
 
@@ -1274,10 +1273,16 @@ object DisplayComboEngine {
                     if (blkRaw.length < 4 || blkRaw.length > 600 || isEcho(blkRaw) || shoppingCardRegex.test(blkRaw)) continue;
                     var blkLower = blkRaw.toLowerCase();
                     if (blkLower.indexOf('let me know') !== -1 || blkLower.indexOf('ask anything') !== -1 || blkLower.indexOf('if you need') !== -1) continue;
-                    var isBulletBlock = /^[•\-*▪▸→·]\s+/.test(blkRaw);
+                    var isBulletBlock = /^(?:[•\-*▪▸→·]|\d{1,2}[.)])\s+/.test(blkRaw);
                     var isColonSeriesBlock = /^[A-Za-z0-9 &()\/-]{2,42}:\s+\S+/.test(blkRaw) && phoneBrandHint.test(blkRaw);
                     var isSlashModelRun = blkRaw.indexOf('/') !== -1 && phoneBrandHint.test(blkRaw);
-                    if (!isBulletBlock && !isColonSeriesBlock && !isSlashModelRun) continue;
+                    var isCommaModelRun = blkRaw.indexOf(',') !== -1 && phoneBrandHint.test(blkRaw) && !proseVerbRegex.test(blkRaw);
+                    var isShortSingleModel = blkRaw.length >= 5 && blkRaw.length <= 48 &&
+                        phoneBrandHint.test(blkRaw) && /\d/.test(blkRaw) &&
+                        !proseVerbRegex.test(blkRaw) &&
+                        blkRaw.charAt(blkRaw.length - 1) !== '.' &&
+                        blkRaw.charAt(blkRaw.length - 1) !== ':';
+                    if (!isBulletBlock && !isColonSeriesBlock && !isSlashModelRun && !isCommaModelRun && !isShortSingleModel) continue;
                     var blkClean = cleanCandidateText(blk);
                     if (blkClean.length < 4 || blkClean.length > 600 || isEcho(blkClean) || isCssLine(blkClean) || referenceDbRegex.test(blkClean)) continue;
                     var blkHeading = findSectionHeadingForListItem(blk);
@@ -1313,7 +1318,7 @@ object DisplayComboEngine {
                         activeTextHeading = ln;
                     }
                     if (keptLines.length < 500) keptLines.push(ln);
-                    if (/^[•\-*▪▸]\s+/.test(ln) && !isSkippedHeading(activeTextHeading) && items.length < 240) {
+                    if (/^(?:[•\-*▪▸→·]|\d{1,2}[.)])\s+/.test(ln) && !isSkippedHeading(activeTextHeading) && items.length < 260) {
                         var candidate = ln.replace(leadingBulletRegex, '').trim();
                         var md = candidate.match(trailingDomainRegex);
                         if (md && md[0]) {
