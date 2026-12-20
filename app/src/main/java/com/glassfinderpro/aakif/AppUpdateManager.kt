@@ -1217,7 +1217,9 @@ object AppUpdateManager {
     // ---- Changelog & Version Utilities ----
 
     fun sanitizeReleaseChangelog(rawBody: String): String {
-        if (rawBody.isBlank()) return DEFAULT_FALLBACK_CHANGELOG
+        if (rawBody.isBlank() || rawBody.trim().equals("null", ignoreCase = true)) {
+            return DEFAULT_FALLBACK_CHANGELOG
+        }
 
         val rawLines = rawBody.lines()
         val cleaned = ArrayList<String>(rawLines.size)
@@ -1483,21 +1485,27 @@ object AppUpdateManager {
         }
     }
 
+    private fun JSONObject.optNonNullString(key: String, fallback: String = ""): String {
+        if (isNull(key)) return fallback
+        val value = optString(key, fallback).trim()
+        return if (value.equals("null", ignoreCase = true)) fallback else value
+    }
+
     private fun parseReleaseJson(bodyStr: String): AppReleaseInfo? {
         if (bodyStr.isBlank()) return null
         return try {
             val json = JSONObject(bodyStr)
-            val tagName = json.optString("tag_name", "").trim()
+            val tagName = json.optNonNullString("tag_name")
             val versionName = normalizeVersionLabel(tagName).ifEmpty {
-                normalizeVersionLabel(json.optString("name", ""))
+                normalizeVersionLabel(json.optNonNullString("name"))
             }
             if (versionName.isEmpty()) return null
 
-            val releaseName = json.optString("name", "v$versionName").trim()
-            val rawBody = json.optString("body", "").trim()
+            val releaseName = json.optNonNullString("name", "v$versionName").ifEmpty { "v$versionName" }
+            val rawBody = json.optNonNullString("body")
             val cleanChangelog = sanitizeReleaseChangelog(rawBody)
-            val publishedAt = json.optString("published_at", "").trim()
-            val htmlUrl = json.optString("html_url", "").trim()
+            val publishedAt = json.optNonNullString("published_at")
+            val htmlUrl = json.optNonNullString("html_url")
 
             var apiAssetUrl = ""
             var browserDownloadUrl = ""
@@ -1506,10 +1514,10 @@ object AppUpdateManager {
             if (assets != null) {
                 for (i in 0 until assets.length()) {
                     val asset = assets.optJSONObject(i) ?: continue
-                    val assetName = asset.optString("name", "")
+                    val assetName = asset.optNonNullString("name")
                     if (assetName.endsWith(".apk", ignoreCase = true)) {
-                        apiAssetUrl = asset.optString("url", "").trim()
-                        browserDownloadUrl = asset.optString("browser_download_url", "").trim()
+                        apiAssetUrl = asset.optNonNullString("url")
+                        browserDownloadUrl = asset.optNonNullString("browser_download_url")
                         apkSize = asset.optLong("size", 0L)
                         break
                     }

@@ -759,11 +759,36 @@ jobs:
           echo "apk_path=${FINAL_PATH}" >> "$GITHUB_OUTPUT"
           echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
 
+      - name: Generate release CHANGELOG.md
+        run: |
+          set -euo pipefail
+          VER_NAME="${{ steps.verify.outputs.version_name }}"
+          PREV_TAG=$(git describe --tags --abbrev=0 2>/dev/null || true)
+
+          {
+            echo "## What's New in Glass Finder v${VER_NAME}"
+            echo ""
+            COMMITS=""
+            if [ -n "$PREV_TAG" ]; then
+              COMMITS=$(git log "${PREV_TAG}..HEAD" --pretty=format:"- %s" --no-merges | grep -v '\[skip ci\]' || true)
+            fi
+            if [ -z "$COMMITS" ]; then
+              COMMITS=$(git log -n 10 --pretty=format:"- %s" --no-merges | grep -v '\[skip ci\]' || true)
+            fi
+            if [ -n "$COMMITS" ]; then
+              echo "$COMMITS"
+            else
+              echo "- Bug fixes, stability improvements, and performance upgrades."
+            fi
+          } > CHANGELOG.md
+          cat CHANGELOG.md
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.verify.outputs.tag_name }}
           name: Glass Finder v${{ steps.verify.outputs.version_name }}
+          body_path: CHANGELOG.md
           draft: false
           prerelease: false
           make_latest: "true"
