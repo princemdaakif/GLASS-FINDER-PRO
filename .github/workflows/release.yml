@@ -21,19 +21,19 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
           token: ${{ github.token }}
 
       - name: Set up JDK 21 (Temurin)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
           java-version: '21'
 
       - name: Set up Gradle with caching
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
         with:
           cache-read-only: false
 
@@ -209,6 +209,7 @@ jobs:
               | head -n1 \
               | sed -E "s/^[[:space:]]*${key}[[:space:]]*[:=][[:space:]]*//" \
               | tr -d '\r' \
+              | sed -E 's/[[:space:]]+$//' \
               | sed -E 's/^"(.*)"$/\1/; s/^'\''(.*)'\''$/\1/' || true
           }
 
@@ -257,8 +258,14 @@ jobs:
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add -f "$repo_ks" "$repo_props"
-            git commit -m "chore: rotate signing keystore [skip ci]"
-            git push origin "HEAD:${GITHUB_REF_NAME}"
+            if ! git diff --cached --quiet; then
+              git commit -m "chore: rotate signing keystore [skip ci]"
+              if ! git push origin "HEAD:${GITHUB_REF_NAME}"; then
+                echo "::notice::git push rejected; rebasing onto origin/${GITHUB_REF_NAME} and retrying."
+                git pull --rebase --autostash origin "${GITHUB_REF_NAME}"
+                git push origin "HEAD:${GITHUB_REF_NAME}"
+              fi
+            fi
 
             export_signing_env "repo-rotated" "$ks_abs" "$VERIFIED_TYPE" "$rand_pass" "$VERIFIED_ALIAS" "$rand_pass"
           }
@@ -340,13 +347,7 @@ jobs:
 
           allprojects { proj ->
               proj.plugins.withId('com.android.application') {
-                  proj.afterEvaluate {
-                      def androidExt = proj.extensions.findByName('android')
-                      if (androidExt == null) {
-                          println "[ci.gradle] No android extension found on ${proj.path}"
-                          return
-                      }
-
+                  def applyCiConfig = { androidExt, stage ->
                       def ksPath = System.getenv('KEYSTORE_PATH')
                       def ksType = System.getenv('KEYSTORE_STORE_TYPE')
                       def ksPass = System.getenv('KEYSTORE_PASSWORD') ?: System.getenv('STORE_PASSWORD')
@@ -390,18 +391,18 @@ jobs:
                                           existingReleaseCfg.storePassword = ksPass
                                           existingReleaseCfg.keyAlias = kAlias
                                           existingReleaseCfg.keyPassword = kPass
-                                          println "[ci.gradle] Synced existing signingConfigs.release on ${proj.path} (storeType=${ksType}, alias=${kAlias})"
+                                          println "[ci.gradle][${stage}] Synced signingConfigs.release on ${proj.path} (storeType=${ksType}, alias=${kAlias}, bytes=${ksFile.length()}, passMatch=${ksPass == kPass})"
                                       }
 
                                       def releaseType = androidExt.buildTypes.findByName('release')
                                       if (releaseType != null) {
                                           releaseType.signingConfig = ciRelease
-                                          println "[ci.gradle] Applied ciRelease signingConfig to ${proj.path}:release (storeType=${ksType}, alias=${kAlias})"
+                                          println "[ci.gradle][${stage}] Applied ciRelease signingConfig to ${proj.path}:release (storeType=${ksType}, alias=${kAlias})"
                                       } else {
-                                          println "[ci.gradle] No release buildType found on ${proj.path}"
+                                          println "[ci.gradle][${stage}] No release buildType found on ${proj.path}"
                                       }
                                   } catch (Throwable t) {
-                                      println "[ci.gradle] ERROR configuring ciRelease signing: ${t.message}"
+                                      println "[ci.gradle][${stage}] ERROR configuring ciRelease signing: ${t.message}"
                                       throw t
                                   }
                               } else {
@@ -411,7 +412,7 @@ jobs:
                               throw new GradleException("[ci.gradle] Keystore file missing or empty: ${ksPath}")
                           }
                       } else {
-                          println "[ci.gradle] Signing env vars incomplete; skipping ciRelease"
+                          println "[ci.gradle][${stage}] Signing env vars incomplete; skipping ciRelease"
                       }
 
                       try {
@@ -419,16 +420,14 @@ jobs:
                               abortOnError = false
                               checkReleaseBuilds = false
                           }
-                          println "[ci.gradle] Disabled lint abortOnError and checkReleaseBuilds via lint block"
                       } catch (Throwable ignored) {
                           try {
                               androidExt.lintOptions {
                                   abortOnError false
                                   checkReleaseBuilds false
                               }
-                              println "[ci.gradle] Disabled lint abortOnError and checkReleaseBuilds via lintOptions block"
                           } catch (Throwable t) {
-                              println "[ci.gradle] Warning configuring lint: ${t.message}"
+                              println "[ci.gradle][${stage}] Warning configuring lint: ${t.message}"
                           }
                       }
 
@@ -445,19 +444,16 @@ jobs:
                       try {
                           androidExt.packaging.resources.excludes.addAll(metaExcludes)
                           androidExt.packaging.resources.pickFirsts.addAll(metaPickFirsts)
-                          println "[ci.gradle] Applied META-INF rules via packaging.resources"
                       } catch (Throwable ignored) {
                           try {
                               androidExt.packagingOptions.resources.excludes.addAll(metaExcludes)
                               androidExt.packagingOptions.resources.pickFirsts.addAll(metaPickFirsts)
-                              println "[ci.gradle] Applied META-INF rules via packagingOptions.resources"
                           } catch (Throwable ignored2) {
                               try {
                                   metaExcludes.each { pat -> androidExt.packagingOptions.exclude(pat) }
                                   metaPickFirsts.each { pat -> androidExt.packagingOptions.pickFirst(pat) }
-                                  println "[ci.gradle] Applied META-INF rules via legacy packagingOptions"
                               } catch (Throwable t) {
-                                  println "[ci.gradle] Warning configuring packaging: ${t.message}"
+                                  println "[ci.gradle][${stage}] Warning configuring packaging: ${t.message}"
                               }
                           }
                       }
@@ -468,10 +464,45 @@ jobs:
                               if (releaseType != null) {
                                   releaseType.shrinkResources = false
                                   releaseType.minifyEnabled = false
-                                  println "[ci.gradle] SKIP_MINIFY=1: disabled minifyEnabled and shrinkResources for ${proj.path}:release"
+                                  println "[ci.gradle][${stage}] SKIP_MINIFY=1: disabled minifyEnabled and shrinkResources for ${proj.path}:release"
                               }
                           } catch (Throwable t) {
-                              println "[ci.gradle] Warning disabling minify: ${t.message}"
+                              println "[ci.gradle][${stage}] Warning disabling minify: ${t.message}"
+                          }
+                      }
+                  }
+
+                  boolean finalizeApplied = false
+                  try {
+                      def ac = proj.extensions.findByName('androidComponents')
+                      if (ac != null) {
+                          ac.finalizeDsl { dslExt ->
+                              applyCiConfig(dslExt, 'finalizeDsl')
+                              finalizeApplied = true
+                          }
+                      }
+                  } catch (Throwable t) {
+                      println "[ci.gradle] finalizeDsl hook unavailable (${t.message}); falling back to afterEvaluate"
+                  }
+
+                  proj.afterEvaluate {
+                      def androidExt = proj.extensions.findByName('android')
+                      if (androidExt == null) {
+                          println "[ci.gradle] No android extension found on ${proj.path}"
+                          return
+                      }
+                      if (!finalizeApplied) {
+                          applyCiConfig(androidExt, 'afterEvaluate')
+                      } else {
+                          def rt = androidExt.buildTypes.findByName('release')
+                          def sc = rt?.signingConfig
+                          def expectedAlias = System.getenv('KEY_ALIAS')
+                          def expectedType = System.getenv('KEYSTORE_STORE_TYPE')
+                          if (sc == null || sc.keyAlias != expectedAlias || (expectedType && sc.storeType != expectedType)) {
+                              println "[ci.gradle][afterEvaluate] Signing config drifted (alias=${sc?.keyAlias}, storeType=${sc?.storeType}); re-applying."
+                              applyCiConfig(androidExt, 'afterEvaluate-repair')
+                          } else {
+                              println "[ci.gradle][afterEvaluate] Confirmed release signingConfig (name=${sc.name}, storeType=${sc.storeType}, alias=${sc.keyAlias}, exists=${sc.storeFile?.exists()})"
                           }
                       }
                   }
@@ -520,9 +551,9 @@ jobs:
 
             # High-signal root-cause lines FIRST (never truncated behind generic FAILURE headers)
             local direct
-            direct=$(grep -nE \
+            direct=$(grep -nE -A 2 \
               '(KeytoolException|Failed to read key|Keystore was tampered|validateSigningRelease|keystore password was incorrect|Caused by:|^e: |e: file://|[[:space:]]error:|ERROR:|Unresolved reference|Duplicate class|Missing class|Could not resolve|SDK location|Failed to install the following)' \
-              "$file" | grep -vE '^[0-9]+:[[:space:]]*(> Task|\[ci\.gradle\])' | head -n 60 || true)
+              "$file" | grep -vE '^[0-9]+[:-][[:space:]]*(> Task|\[ci\.gradle\])' | grep -v '^--$' | head -n 60 || true)
 
             # Concise Gradle task context AFTER direct root causes (boilerplate stripped)
             local summary
@@ -584,6 +615,14 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+          if [ -f build.log ] && grep -qiE 'KeytoolException|validateSigningRelease|Failed to read key|Keystore was tampered' build.log; then
+            CI_DIAG=$(grep -E '^\[ci\.gradle\]' build.log | head -n 15 || true)
+            if [ -n "$CI_DIAG" ]; then
+              CI_ENC=$(printf '%s' "$CI_DIAG" | tr -d '\r' | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}' | sed 's/%0A$//')
+              echo "::notice title=ci.gradle signing diagnostics::${CI_ENC}"
+            fi
+          fi
+
           if [ -n "$PRIMARY" ]; then
             TOP40=$(printf '%s\n' "$PRIMARY" | head -n 40)
             echo "=== Real root-cause lines (first 40) ==="
@@ -596,7 +635,7 @@ jobs:
 
       - name: Upload build logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: build-log-${{ github.run_number }}
           path: |
@@ -616,7 +655,12 @@ jobs:
             exit 1
           fi
 
-          BUILD_TOOLS_DIR=$(ls -d "${ANDROID_HOME}/build-tools"/* | sort -V | tail -n 1)
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$SDK_ROOT" ] || [ ! -d "${SDK_ROOT}/build-tools" ]; then
+            echo "::error title=APK verification failed::Android SDK build-tools directory not found (ANDROID_HOME/ANDROID_SDK_ROOT)."
+            exit 1
+          fi
+          BUILD_TOOLS_DIR=$(ls -d "${SDK_ROOT}/build-tools"/* | sort -V | tail -n 1)
           APKSIGNER="${BUILD_TOOLS_DIR}/apksigner"
           if [ ! -x "$APKSIGNER" ]; then
             echo "::error title=APK verification failed::apksigner not found at ${APKSIGNER}."
@@ -659,7 +703,7 @@ jobs:
           echo "tag_name=v${VER_NAME}-${{ github.run_number }}" >> "$GITHUB_OUTPUT"
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.verify.outputs.tag_name }}
           name: Glass Finder v${{ steps.verify.outputs.version_name }}
