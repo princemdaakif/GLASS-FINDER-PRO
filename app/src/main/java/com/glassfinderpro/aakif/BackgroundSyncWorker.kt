@@ -5,9 +5,11 @@ import android.util.Log
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import kotlinx.coroutines.CancellationException
@@ -25,6 +27,7 @@ private const val BG_SYNC_TAG = "BackgroundSyncWorker"
  */
 object BackgroundSyncScheduler {
     const val UNIQUE_BG_SYNC_WORK_NAME = "glass_finder_background_sync"
+    const val UNIQUE_PERIODIC_CACHE_REFRESH_NAME = "glass_finder_periodic_cache_refresh"
     const val BG_SYNC_WORK_TAG = "glass_finder_background_sync_tag"
 
     fun enqueueOnAppBackground(context: Context) {
@@ -52,6 +55,38 @@ object BackgroundSyncScheduler {
             Log.i(BG_SYNC_TAG, "Enqueued background sync WorkManager job (NetworkType.CONNECTED)")
         } catch (t: Throwable) {
             Log.w(BG_SYNC_TAG, "Failed to enqueue background sync job: ${t.message}")
+        }
+    }
+
+    fun enqueuePeriodicCacheRefresh(context: Context) {
+        try {
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .setRequiresBatteryNotLow(true)
+                .build()
+
+            val periodicRequest = PeriodicWorkRequestBuilder<BackgroundSyncWorker>(
+                12L,
+                TimeUnit.HOURS
+            )
+                .setConstraints(constraints)
+                .setBackoffCriteria(
+                    BackoffPolicy.EXPONENTIAL,
+                    15L,
+                    TimeUnit.MINUTES
+                )
+                .addTag(BG_SYNC_WORK_TAG)
+                .build()
+
+            WorkManager.getInstance(context.applicationContext)
+                .enqueueUniquePeriodicWork(
+                    UNIQUE_PERIODIC_CACHE_REFRESH_NAME,
+                    ExistingPeriodicWorkPolicy.KEEP,
+                    periodicRequest
+                )
+            Log.i(BG_SYNC_TAG, "Scheduled periodic 12h background cache refresh")
+        } catch (t: Throwable) {
+            Log.w(BG_SYNC_TAG, "Failed to schedule periodic cache refresh: ${t.message}")
         }
     }
 }
@@ -177,6 +212,64 @@ class BackgroundSyncWorker(
             return Result.success()
         }
 
+        // 2b. Refresh cached photos & specs for recent Spare Parts & Covers lookups
+        try {
+            val recentCombos = AppDatabase.getDatabase(appCtx)
+                .displayComboDao()
+                .getRecentSnapshot(limit = MAX_RECENT_COMBOS_PREFETCH)
+
+            if (recentCombos.isNotEmpty()) {
+                val cardRepo = GsmArenaModelCardRepository.getInstance(appCtx)
+                val specRepo = GsmArenaRepository.getInstance(appCtx)
+                val slugsToRefresh = linkedSetOf<String>()
+                for (entity in recentCombos) {
+                    val parsed = runCatching {
+                        DisplayComboEngine.entityToResult(entity, fromCache = true)
+                    }.getOrNull() ?: continue
+                    DisplayComboParser.buildLookupSlug(parsed.displayModel)
+                        .takeIf { it.length >= 2 }
+                        ?.let { slugsToRefresh.add(it) }
+                    parsed.compatibleModels
+                        .asSequence()
+                        .take(MAX_COMBO_MODELS_PER_LOOKUP)
+                        .map { DisplayComboParser.buildLookupSlug(it.name) }
+                        .filter { it.length >= 2 }
+                        .forEach { slugsToRefresh.add(it) }
+                    if (slugsToRefresh.size >= MAX_COMBO_TOTAL_MODELS_PREFETCH) break
+                }
+
+                for (modelQuery in slugsToRefresh.take(MAX_COMBO_TOTAL_MODELS_PREFETCH)) {
+                    if (AppUpdateManager.isAppInForeground()) {
+                        Log.d(BG_SYNC_TAG, "App returned to foreground during combo cache refresh; yielding.")
+                        return Result.success()
+                    }
+                    try {
+                        cardRepo.prefetchIfMissingOrStale(modelQuery)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        Log.w(BG_SYNC_TAG, "Combo card cache refresh failed for '$modelQuery': ${t.message}")
+                    }
+                    if (AppUpdateManager.isAppInForeground()) return Result.success()
+                    try {
+                        specRepo.getOrFetchDeviceSpec(query = modelQuery, forceRefresh = false)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        Log.w(BG_SYNC_TAG, "Combo spec cache refresh failed for '$modelQuery': ${t.message}")
+                    }
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Log.w(BG_SYNC_TAG, "Background combo cache refresh error: ${t.message}")
+        }
+
+        if (AppUpdateManager.isAppInForeground()) {
+            return Result.success()
+        }
+
         // 3. Check & download any app update in the background when auto-update is enabled
         try {
             val themePreferences = ThemePreferences(appCtx)
@@ -205,5 +298,8 @@ class BackgroundSyncWorker(
 
     companion object {
         private const val MAX_RECENT_MODELS_PREFETCH = 8
+        private const val MAX_RECENT_COMBOS_PREFETCH = 6
+        private const val MAX_COMBO_MODELS_PER_LOOKUP = 3
+        private const val MAX_COMBO_TOTAL_MODELS_PREFETCH = 12
     }
 }

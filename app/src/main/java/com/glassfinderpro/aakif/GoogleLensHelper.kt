@@ -7,9 +7,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.core.content.FileProvider
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import java.io.File
 
 object GoogleLensHelper {
@@ -176,40 +173,5 @@ object GoogleLensHelper {
         } catch (_: Exception) {}
 
         onFailure("Google Lens not available")
-    }
-
-    /**
-     * Local ML Kit OCR analysis directly on the captured photo to extract model text.
-     */
-    fun extractTextFromPhoto(
-        context: Context,
-        imageUri: Uri,
-        onResult: (String) -> Unit
-    ) {
-        try {
-            val image = InputImage.fromFilePath(context, imageUri)
-            val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-            recognizer.process(image)
-                .addOnSuccessListener { visionText ->
-                    val lines = visionText.textBlocks.flatMap { it.lines }
-                    // Look for best model-like string (with numbers or alphanumeric code)
-                    val candidate = lines.map { it.text.trim() }
-                        .filter { it.length in 3..25 }
-                        .firstOrNull { line ->
-                            line.any { it.isDigit() } && line.any { it.isLetter() }
-                        } ?: visionText.text ?: ""
-                    onResult(candidate)
-                }
-                .addOnFailureListener {
-                    onResult("")
-                }
-                .addOnCompleteListener {
-                    try {
-                        recognizer.close()
-                    } catch (_: Throwable) {}
-                }
-        } catch (_: Exception) {
-            onResult("")
-        }
     }
 }

@@ -70,6 +70,7 @@ class GlassFinderApp : Application(), ImageLoaderFactory {
             runCatching { LatestLaunchesScheduler.enqueueInitialRefreshIfEmpty(appCtx) }
             runCatching { BestDealsScheduler.scheduleDailyRefresh(appCtx) }
             runCatching { BestDealsScheduler.enqueueInitialRefreshIfEmpty(appCtx) }
+            runCatching { BackgroundSyncScheduler.enqueuePeriodicCacheRefresh(appCtx) }
         }
     }
 

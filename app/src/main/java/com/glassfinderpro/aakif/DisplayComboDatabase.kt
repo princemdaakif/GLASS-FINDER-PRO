@@ -50,6 +50,9 @@ interface DisplayComboDao {
     @Query("SELECT * FROM display_combo_cache ORDER BY updatedAtMs DESC LIMIT :limit")
     fun observeRecent(limit: Int = 25): Flow<List<DisplayComboEntity>>
 
+    @Query("SELECT * FROM display_combo_cache ORDER BY updatedAtMs DESC LIMIT :limit")
+    suspend fun getRecentSnapshot(limit: Int = 12): List<DisplayComboEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: DisplayComboEntity)
 

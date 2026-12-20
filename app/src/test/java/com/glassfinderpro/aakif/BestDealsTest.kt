@@ -449,64 +449,9 @@ class BestDealsTest {
     }
 
     @Test
-    fun homeTopBarScanButton_opensSmartScanner_andReadsImeiAndModelCodes() = runBlocking {
+    fun imeiValidation_andModelCodeMapper_resolveAccurately() = runBlocking {
         ModelCodeMapper.ensureLoaded(context)
-        var homeScanOpened by mutableStateOf(false)
 
-        composeRule.setContent {
-            MyApplicationTheme {
-                Box(modifier = Modifier.size(360.dp, 800.dp)) {
-                    if (homeScanOpened) {
-                        SmartScannerHudOverlay(
-                            hasCameraPermission = true,
-                            permissionDenied = false,
-                            isFrontCamera = false,
-                            isTorchOn = false,
-                            activeMode = SmartScannerMode.AUTO,
-                            selectedZoomLabel = "1x",
-                            isCapturingFrame = false,
-                            isProcessingBanner = false,
-                            bannerText = null,
-                            liveTickerText = null,
-                            instructionText = "Align IMEI barcode or printed model code",
-                            isDetected = false,
-                            reduceAnimations = true,
-                            safeDrawingInsets = WindowInsets(0, 0, 0, 0),
-                            onDismiss = { homeScanOpened = false },
-                            onToggleTorch = {},
-                            onSwitchCamera = {},
-                            onOpenGallery = {},
-                            onSelectMode = {},
-                            onSelectZoomLabel = {},
-                            onCaptureClick = {},
-                            onRightActionClick = {},
-                            onRequestCameraPermission = {},
-                            cameraContent = { Box(modifier = Modifier.fillMaxSize()) }
-                        )
-                    } else {
-                        OptInTopBar(
-                            applyStatusBarPadding = false,
-                            onToolsClick = {},
-                            onTitleClick = {},
-                            onScanClick = { homeScanOpened = true },
-                            onRefreshClick = {}
-                        )
-                    }
-                }
-            }
-        }
-        composeRule.waitForIdle()
-
-        composeRule.onNodeWithTag("top_bar_scan_button").assertIsDisplayed().performClick()
-        composeRule.waitForIdle()
-        assertTrue("Home top bar Scan button must open SmartScanner", homeScanOpened)
-        composeRule.onNodeWithTag("scanner_mode_auto").assertIsDisplayed()
-        composeRule.onNodeWithTag("scanner_mode_imei").assertIsDisplayed()
-        composeRule.onNodeWithTag("scanner_mode_model_code").assertIsDisplayed()
-        composeRule.onNodeWithTag("scanner_capture_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("scanner_manual_entry_button").assertIsDisplayed()
-
-        // Verify real IMEI Luhn check & ModelCodeMapper OCR/direct code resolution work identically
         assertTrue("Valid 15-digit IMEI must pass", isValidImei("490154203237518"))
         assertFalse("Invalid checksum IMEI must fail", isValidImei("490154203237519"))
 

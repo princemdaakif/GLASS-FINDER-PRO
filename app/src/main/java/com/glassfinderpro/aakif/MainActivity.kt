@@ -152,10 +152,8 @@ class MainActivity : ComponentActivity() {
             val shareMethod by themePreferences.shareMethod.collectAsState(initial = "whatsapp")
             val shareAllSeparator by themePreferences.shareAllSeparator.collectAsState(initial = "blank")
 
-            // Scanner preferences
+            // Scanner preferences (used by manual IMEI lookup)
             val autoSearchAfterScan by themePreferences.autoSearchAfterScan.collectAsState(initial = false)
-            val scannerFlashlight by themePreferences.scannerFlashlight.collectAsState(initial = false)
-            val scannerFeedback by themePreferences.scannerFeedback.collectAsState(initial = true)
             val saveScanHistory by themePreferences.saveScanHistory.collectAsState(initial = true)
 
             // Offline & App lock preferences
@@ -167,7 +165,6 @@ class MainActivity : ComponentActivity() {
             val recentSearches by unifiedSearchViewModel.recentSearches.collectAsStateWithLifecycle()
             val pinnedItems by pinnedStorage.pinnedItems.collectAsStateWithLifecycle(initialValue = emptyList())
             val pinnedIds by pinnedStorage.pinnedIds.collectAsStateWithLifecycle(initialValue = emptySet())
-            val recentScans by themePreferences.scanHistory.collectAsStateWithLifecycle(initialValue = emptyList())
             val unifiedUiState by unifiedSearchViewModel.uiState.collectAsStateWithLifecycle()
 
             val reduceAnimations = appUiConfig.animationsDisabled
@@ -457,14 +454,7 @@ class MainActivity : ComponentActivity() {
                     BestPhonesByPriceRepository.getInstance(applicationContext).clearStatusWarning()
                 }
 
-                // Google Lens Scanner States
-                var waitingForScan by remember { mutableStateOf(false) }
-                var currentLensPhotoUri by remember { mutableStateOf<Uri?>(null) }
-                var lastDetectedOcrText by remember { mutableStateOf("") }
-
-                // Unified Smart Scanner Studio States
-                var showSmartScanner by remember { mutableStateOf(false) }
-                var smartScannerInitialMode by remember { mutableStateOf(SmartScannerMode.AUTO) }
+                // Manual IMEI Lookup States
                 var showManualImeiDialog by remember { mutableStateOf(false) }
                 var isImeiLoading by remember { mutableStateOf(false) }
                 var loadingImeiNumber by remember { mutableStateOf("") }
@@ -574,7 +564,6 @@ class MainActivity : ComponentActivity() {
                 }
 
                 fun handleValidImei(imei: String) {
-                    showSmartScanner = false
                     showManualImeiDialog = false
                     isImeiLoading = true
                     loadingImeiNumber = imei
@@ -659,93 +648,6 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                val takeLensPhotoLauncher = rememberLauncherForActivityResult(
-                    ActivityResultContracts.TakePicture()
-                ) { isSuccess ->
-                    if (isSuccess && currentLensPhotoUri != null) {
-                        val photoUri = currentLensPhotoUri!!
-                        GoogleLensHelper.extractTextFromPhoto(context, photoUri) { detectedText ->
-                            if (detectedText.isNotBlank()) {
-                                val cleaned = GoogleLensHelper.cleanLensText(detectedText)
-                                if (cleaned.isNotBlank()) {
-                                    lastDetectedOcrText = cleaned
-                                }
-                            }
-                        }
-
-                        GoogleLensHelper.redirectPhotoWithGoogleLens(
-                            context = context,
-                            imageUri = photoUri,
-                            onFailure = { errorMsg ->
-                                scope.launch {
-                                    snackbarHostState.showSnackbar(errorMsg)
-                                }
-                                Toast.makeText(context, errorMsg, Toast.LENGTH_SHORT).show()
-                            }
-                        )
-                    } else {
-                        waitingForScan = false
-                    }
-                }
-
-                fun launchCameraForLens() {
-                    lastDetectedOcrText = ""
-                    waitingForScan = true
-
-                    try {
-                        val photoUri = GoogleLensHelper.createCaptureImageUri(context)
-                        currentLensPhotoUri = photoUri
-                        Toast.makeText(context, "Take a photo to scan with Google Lens", Toast.LENGTH_SHORT).show()
-                        takeLensPhotoLauncher.launch(photoUri)
-                    } catch (_: Exception) {
-                        waitingForScan = false
-                        GoogleLensHelper.openGoogleLensDirectly(context) { errMsg ->
-                            scope.launch { snackbarHostState.showSnackbar(errMsg) }
-                            Toast.makeText(context, errMsg, Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                }
-
-                val lensCameraPermissionLauncher = rememberLauncherForActivityResult(
-                    ActivityResultContracts.RequestPermission()
-                ) { isGranted ->
-                    if (isGranted) {
-                        launchCameraForLens()
-                    } else {
-                        lastDetectedOcrText = ""
-                        waitingForScan = true
-                        GoogleLensHelper.openGoogleLensDirectly(context) { errMsg ->
-                            waitingForScan = false
-                            scope.launch { snackbarHostState.showSnackbar(errMsg) }
-                            Toast.makeText(context, errMsg, Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                }
-
-                val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-                DisposableEffect(lifecycleOwner) {
-                    val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-                        if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && waitingForScan) {
-                            waitingForScan = false
-                            if (lastDetectedOcrText.isNotBlank()) {
-                                val cleaned = lastDetectedOcrText
-                                executeUnifiedSearch(cleaned)
-                                scope.launch {
-                                    snackbarHostState.showSnackbar("Detected model: $cleaned")
-                                }
-                            } else {
-                                scope.launch {
-                                    snackbarHostState.showSnackbar("Copied from Lens? Tap search and hit Paste.")
-                                }
-                            }
-                        }
-                    }
-                    lifecycleOwner.lifecycle.addObserver(observer)
-                    onDispose {
-                        lifecycleOwner.lifecycle.removeObserver(observer)
-                    }
-                }
-
                 val audioPermissionLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestPermission()
                 ) { isGranted ->
@@ -764,53 +666,6 @@ class MainActivity : ComponentActivity() {
                             correctPin = appLockPin,
                             onUnlocked = { isAppUnlocked = true }
                         )
-                    } else if (showSmartScanner) {
-                        Box(modifier = Modifier.fillMaxSize()) {
-                            SmartScannerScreen(
-                                initialMode = smartScannerInitialMode,
-                                defaultFlashlight = scannerFlashlight,
-                                hapticFeedbackEnabled = scannerFeedback,
-                                autoSearchAfterScan = autoSearchAfterScan,
-                                saveScanHistory = saveScanHistory,
-                                recentScans = recentScans,
-                                onSaveScanRecord = { record ->
-                                    scope.launch {
-                                        themePreferences.addScanHistoryRecord(record)
-                                    }
-                                },
-                                onSearchModel = { resolvedModel ->
-                                    showSmartScanner = false
-                                    executeUnifiedSearch(resolvedModel)
-                                },
-                                onLaunchGoogleLens = {
-                                    showSmartScanner = false
-                                    val hasCam = ContextCompat.checkSelfPermission(
-                                        context,
-                                        Manifest.permission.CAMERA
-                                    ) == PackageManager.PERMISSION_GRANTED
-                                    if (hasCam) {
-                                        launchCameraForLens()
-                                    } else {
-                                        lensCameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                                    }
-                                },
-                                showSnackbar = { msg ->
-                                    scope.launch { snackbarHostState.showSnackbar(msg) }
-                                },
-                                onDismiss = { showSmartScanner = false }
-                            )
-                            SnackbarHost(
-                                hostState = snackbarHostState,
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .windowInsetsPadding(WindowInsets.safeDrawing)
-                            ) { data ->
-                                NeoSnackbar(
-                                    message = data.visuals.message,
-                                    onDismiss = { data.dismiss() }
-                                )
-                            }
-                        }
                     } else {
                         Scaffold(
                             modifier = Modifier.fillMaxSize(),
@@ -1281,11 +1136,7 @@ class MainActivity : ComponentActivity() {
                                                 }
                                             }
                                         },
-                                        onScanClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            smartScannerInitialMode = SmartScannerMode.AUTO
-                                            showSmartScanner = true
-                                        },
+                                        onScanClick = null,
                                         showAutocompleteDropdown = unifiedUiState.showAutocompleteDropdown &&
                                             !voiceSearchState.isListening &&
                                             !voiceSearchState.isOverlayVisible,
