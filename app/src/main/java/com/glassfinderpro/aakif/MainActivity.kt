@@ -16,6 +16,7 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -33,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -790,7 +792,10 @@ class MainActivity : ComponentActivity() {
                                     .align(Alignment.BottomCenter)
                                     .windowInsetsPadding(WindowInsets.safeDrawing)
                             ) { data ->
-                                NeoSnackbar(message = data.visuals.message)
+                                NeoSnackbar(
+                                    message = data.visuals.message,
+                                    onDismiss = { data.dismiss() }
+                                )
                             }
                         }
                     } else {
@@ -873,7 +878,10 @@ class MainActivity : ComponentActivity() {
                             },
                             snackbarHost = {
                                 SnackbarHost(hostState = snackbarHostState) { data ->
-                                    NeoSnackbar(message = data.visuals.message)
+                                    NeoSnackbar(
+                                        message = data.visuals.message,
+                                        onDismiss = { data.dismiss() }
+                                    )
                                 }
                             }
                         ) { innerPadding ->
@@ -1608,26 +1616,59 @@ class MainActivity : ComponentActivity() {
  * Clean Material 3 Snackbar pill.
  */
 @Composable
-fun NeoSnackbar(message: String) {
-    val colors = NeoTheme.colors
-    Surface(
+fun NeoSnackbar(
+    message: String,
+    onDismiss: (() -> Unit)? = null
+) {
+    var visible by remember(message) { mutableStateOf(true) }
+    LaunchedEffect(message) {
+        visible = true
+        kotlinx.coroutines.delay(1800L)
+        visible = false
+        kotlinx.coroutines.delay(220L)
+        onDismiss?.invoke()
+    }
+    val alpha by animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = tween(durationMillis = 200),
+        label = "floating_toast_alpha"
+    )
+    val offsetY by animateFloatAsState(
+        targetValue = if (visible) 0f else 14f,
+        animationSpec = tween(durationMillis = 200),
+        label = "floating_toast_offset"
+    )
+
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = NeoDimens.ScreenPadding, vertical = 10.dp),
-        shape = RoundedCornerShape(14.dp),
-        color = colors.selectedChipBg,
-        contentColor = colors.selectedChipText,
-        shadowElevation = if (colors.isAmoled) 0.dp else 4.dp
+            .padding(horizontal = 24.dp, vertical = 14.dp),
+        contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = message,
-            style = NeoTextStyles.Subtitle.copy(
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium
-            ),
-            color = colors.selectedChipText,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp)
-        )
+        Surface(
+            modifier = Modifier
+                .graphicsLayer {
+                    this.alpha = alpha
+                    translationY = offsetY
+                },
+            shape = RoundedCornerShape(14.dp),
+            color = Color(0xFF0F1626).copy(alpha = 0.96f),
+            contentColor = Color(0xFFF1F5FB),
+            border = BorderStroke(1.dp, Color(0xFF222E48)),
+            shadowElevation = 10.dp
+        ) {
+            Text(
+                text = message,
+                style = NeoTextStyles.Body.copy(
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    lineHeight = 16.sp
+                ),
+                color = Color(0xFFF1F5FB),
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+            )
+        }
     }
 }
 

@@ -303,9 +303,15 @@ fun UnifiedPhotoEditorScreen(
 
     // Recent edits (loaded off main thread)
     var recentEdits by remember { mutableStateOf<List<RecentEditItem>>(emptyList()) }
+    var isLoadingRecent by remember { mutableStateOf(true) }
     LaunchedEffect(workingBitmap == null) {
         if (workingBitmap == null) {
-            recentEdits = PhotoProcessingUtils.loadRecentEditThumbnails(context)
+            isLoadingRecent = true
+            try {
+                recentEdits = PhotoProcessingUtils.loadRecentEditThumbnails(context)
+            } finally {
+                isLoadingRecent = false
+            }
         }
     }
 
@@ -944,319 +950,55 @@ fun UnifiedPhotoEditorScreen(
         label = "studio_state_switch",
         modifier = Modifier
             .fillMaxSize()
-            .background(palette.canvasBg)
-            .then(if (embeddedInShell && workingBitmap == null) Modifier else Modifier.statusBarsPadding())
+            .background(if (workingBitmap == null) Color(0xFF070B16) else palette.canvasBg)
+            .then(if (embeddedInShell || workingBitmap == null) Modifier else Modifier.statusBarsPadding())
             .navigationBarsPadding()
     ) { hasPhoto ->
         if (!hasPhoto) {
             // =========================================================================
-            // STATE A: PRO UPLOAD-FIRST START SCREEN (AIRY, NO WALL OF TOOL CARDS!)
+            // STATE A: REDESIGNED PHOTO STUDIO HOME (DARK GRADIENT HERO + 2-COL GRID)
             // =========================================================================
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(palette.canvasBg)
-            ) {
-                if (!embeddedInShell) {
-                    // Standalone 56.dp Top Bar
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(56.dp)
-                            .padding(horizontal = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(
-                            onClick = onBack,
-                            modifier = Modifier.testTag("editor_home_back")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Back",
-                                tint = palette.textPrimary
-                            )
-                        }
-                        Text(
-                            text = "Photo Studio",
-                            style = studioText(17f, FontWeight.SemiBold, palette.textPrimary),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Surface(
-                            onClick = { showModelsSheet = true },
-                            shape = CircleShape,
-                            color = palette.pillBg,
-                            border = BorderStroke(0.5.dp, palette.hairline),
-                            modifier = Modifier
-                                .padding(end = 6.dp)
-                                .defaultMinSize(minHeight = 36.dp)
-                                .testTag("editor_home_models_folder")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(if (registryState.readyCount > 0) palette.statusGreen else palette.textSecondary)
-                                )
-                                Text(
-                                    text = "AI • ${registryState.readyCount}",
-                                    style = studioText(12f, FontWeight.SemiBold, palette.textPrimary, tabular = true)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Spacer(Modifier.weight(0.6f).height(24.dp))
-
-                    // Elevated Studio Upload Stage
-                    Surface(
-                        shape = RoundedCornerShape(28.dp),
-                        color = palette.trayBg,
-                        border = BorderStroke(1.dp, palette.hairline),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .widthIn(max = 480.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 32.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(64.dp)
-                                    .clip(CircleShape)
-                                    .background(palette.accentSoft),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.AddPhotoAlternate,
-                                    contentDescription = "Open photo",
-                                    tint = palette.accent,
-                                    modifier = Modifier.size(30.dp)
-                                )
-                            }
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = "Open a photo to edit",
-                                style = studioText(20f, FontWeight.SemiBold, palette.textPrimary),
-                                textAlign = TextAlign.Center
-                            )
-                            Text(
-                                text = "Passport, AI Extend, Eraser, Retouch & A4 Print in one canvas",
-                                style = studioText(13f, FontWeight.Normal, palette.textSecondary),
-                                textAlign = TextAlign.Center
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Surface(
-                                    onClick = {
-                                        galleryPicker.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                        )
-                                    },
-                                    shape = CircleShape,
-                                    color = palette.accent,
-                                    modifier = Modifier
-                                        .weight(1.3f)
-                                        .defaultMinSize(minHeight = 50.dp)
-                                        .testTag("editor_upload_gallery")
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.Center,
-                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
-                                    ) {
-                                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = palette.onAccent, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("Choose Photo", style = studioText(14f, FontWeight.SemiBold, palette.onAccent))
-                                    }
-                                }
-                                Surface(
-                                    onClick = ::requestCameraPhoto,
-                                    shape = CircleShape,
-                                    color = palette.pillBg,
-                                    border = BorderStroke(0.5.dp, palette.hairline),
-                                    modifier = Modifier
-                                        .weight(0.9f)
-                                        .defaultMinSize(minHeight = 50.dp)
-                                        .testTag("editor_upload_camera")
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.Center,
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
-                                    ) {
-                                        Icon(Icons.Default.CameraAlt, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Camera", style = studioText(13.5f, FontWeight.Medium, palette.textPrimary))
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(Modifier.height(14.dp))
-
-                    // 3 Equal-Width Compact Quick-Start Icon Pills
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .widthIn(max = 480.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        QuickStartPill(
-                            icon = Icons.Default.Print,
-                            label = "Print Sheet",
-                            palette = palette,
-                            onClick = { onOpenPassportStudio(PassportStudioLaunchMode.PRINT_SHEET.id) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("editor_quick_print_sheet")
-                        )
-                        QuickStartPill(
-                            icon = Icons.Default.CropSquare,
-                            label = "Blank",
-                            palette = palette,
-                            onClick = { showBlankCanvasDialog = true },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("editor_quick_blank")
-                        )
-                        QuickStartPill(
-                            icon = Icons.Default.GridView,
-                            label = "Collage",
-                            palette = palette,
-                            onClick = {
-                                collagePicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("editor_quick_collage")
-                        )
-                    }
-
-                    Spacer(Modifier.height(16.dp))
-
-                    // Compact Horizontal Quick-Tool Icon Strip (opens picker directly into that editor tab)
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(horizontal = 2.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .widthIn(max = 480.dp)
-                            .testTag("editor_quick_tools_strip")
-                    ) {
-                        items(PhotoQuickTool.entries, key = { it.name }) { quickTool ->
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier
-                                    .widthIn(min = 62.dp)
-                                    .defaultMinSize(minHeight = 68.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        if (quickTool == PhotoQuickTool.A4_PRINT) {
-                                            onOpenPassportStudio(PassportStudioLaunchMode.PRINT_SHEET.id)
-                                        } else {
-                                            pendingQuickTool = quickTool
-                                            galleryPicker.launch(
-                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                            )
-                                        }
-                                    }
-                                    .padding(horizontal = 6.dp, vertical = 6.dp)
-                                    .testTag("editor_quick_tool_${quickTool.name}")
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(RoundedCornerShape(13.dp))
-                                        .background(palette.pillBg),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = quickTool.icon,
-                                        contentDescription = quickTool.label,
-                                        tint = palette.accent,
-                                        modifier = Modifier.size(21.dp)
-                                    )
-                                }
-                                Text(
-                                    text = quickTool.label,
-                                    style = studioText(11f, FontWeight.Medium, palette.textSecondary),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                        }
-                    }
-
-                    // Bottom Recent Horizontal Thumbnail Strip (hidden cleanly if empty)
-                    if (recentEdits.isNotEmpty()) {
-                        Spacer(Modifier.height(28.dp))
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .widthIn(max = 480.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text(
-                                text = "Recent",
-                                style = studioText(12.5f, FontWeight.SemiBold, palette.textSecondary),
-                                modifier = Modifier.padding(horizontal = 2.dp)
-                            )
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                items(recentEdits, key = { it.id }) { item ->
-                                    RecentThumbTile(
-                                        item = item,
-                                        palette = palette,
-                                        onClick = {
-                                            scope.launch {
-                                                val bmp = withContext(Dispatchers.IO) {
-                                                    runCatching { BitmapFactory.decodeFile(item.filePath) }.getOrNull()
-                                                }
-                                                if (bmp != null) loadNewWorkspaceBitmap(bmp, true, "Recent")
-                                            }
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(Modifier.weight(1f).height(24.dp))
-
-                    Text(
-                        text = "Offline AI Studio • Glass Finder by AAKIF",
-                        style = studioText(11f, FontWeight.Normal, palette.textSecondary.copy(alpha = 0.7f)),
-                        modifier = Modifier.padding(bottom = 18.dp)
+            PhotoStudioHomeView(
+                embeddedInShell = embeddedInShell,
+                aiReadyCount = registryState.readyCount,
+                isLoadingAiStatus = !registryState.hasScannedDisk,
+                isLoadingRecent = isLoadingRecent,
+                recentEdits = recentEdits,
+                onBack = onBack,
+                onOpenModelsSheet = { showModelsSheet = true },
+                onChoosePhoto = {
+                    galleryPicker.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                     )
+                },
+                onOpenCamera = ::requestCameraPhoto,
+                onOpenPrintSheet = { onOpenPassportStudio(PassportStudioLaunchMode.PRINT_SHEET.id) },
+                onOpenBlankCanvas = { showBlankCanvasDialog = true },
+                onOpenCollage = {
+                    collagePicker.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                onSelectTool = { toolKey ->
+                    val quickTool = PhotoQuickTool.entries.firstOrNull { it.name == toolKey } ?: return@PhotoStudioHomeView
+                    if (quickTool == PhotoQuickTool.A4_PRINT) {
+                        onOpenPassportStudio(PassportStudioLaunchMode.PRINT_SHEET.id)
+                    } else {
+                        pendingQuickTool = quickTool
+                        galleryPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    }
+                },
+                onOpenRecent = { item ->
+                    scope.launch {
+                        val bmp = withContext(Dispatchers.IO) {
+                            runCatching { BitmapFactory.decodeFile(item.filePath) }.getOrNull()
+                        }
+                        if (bmp != null) loadNewWorkspaceBitmap(bmp, true, "Recent")
+                    }
                 }
-            }
+            )
         } else {
             // =========================================================================
             // STATE B: PICSART / LIGHTROOM-STYLE EDGE-TO-EDGE DARKROOM EDITOR
