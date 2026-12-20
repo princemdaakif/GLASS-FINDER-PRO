@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       version_name:
-        description: 'Base Version Name (e.g. 3.6). Leave empty to read app/build.gradle.kts'
+        description: 'Base Version Name (e.g. 3.9). Leave empty to read app/build.gradle.kts'
         required: false
         default: ''
         type: string
@@ -28,15 +28,15 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Set up JDK 21 (Temurin)
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
-          java-version: '21'
+          java-version: '21' # AGP 9.1+ and Gradle 9 require JDK 17+; Temurin 21 LTS is fully supported
 
       - name: Set up Gradle & cache dependencies
         uses: gradle/actions/setup-gradle@v6
@@ -46,7 +46,8 @@ jobs:
       - name: Resolve version metadata
         id: version
         run: |
-          GRADLE_BASE_VN=$(grep -E "versionName\s*=" app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/' | tail -n1 || echo "3.6")
+          set -euo pipefail
+          GRADLE_BASE_VN=$(grep -E "versionName\s*=" app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/' | tail -n1 || echo "3.9")
           INPUT_VN="${{ github.event.inputs.version_name }}"
           if [ -n "$INPUT_VN" ]; then
             BASE_VER="${INPUT_VN#v}"
@@ -64,82 +65,54 @@ jobs:
           echo "tag_name=$TAG_NAME" >> "$GITHUB_OUTPUT"
           echo "Resolved release version: v${FULL_VER} (versionCode=${VERSION_CODE})"
 
-      - name: Detect GitHub Secrets signing keystore
-        id: signing_secret
+      - name: Validate signing secrets & decode release keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
-            echo "$KEYSTORE_BASE64" | base64 --decode > "${{ github.workspace }}/app/release-keystore.jks"
-            if [ -s "${{ github.workspace }}/app/release-keystore.jks" ]; then
-              echo "has_secret_keystore=true" >> "$GITHUB_OUTPUT"
-              echo "Decoded release keystore from GitHub Secrets."
-            else
-              echo "has_secret_keystore=false" >> "$GITHUB_OUTPUT"
-              echo "::warning::Decoded KEYSTORE_BASE64 was empty; using cached consistent CI keystore."
+          set -euo pipefail
+
+          MISSING=0
+          for VAR_NAME in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!VAR_NAME:-}" ]; then
+              echo "::error::Missing required GitHub secret: ${VAR_NAME}"
+              MISSING=1
             fi
-          else
-            echo "has_secret_keystore=false" >> "$GITHUB_OUTPUT"
-            echo "No KEYSTORE_BASE64 secret configured; using cached consistent CI keystore."
+          done
+          if [ "$MISSING" -ne 0 ]; then
+            echo "::error::Add all 4 repository secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) under Settings -> Secrets and variables -> Actions."
+            exit 1
           fi
 
-      - name: Restore cached consistent CI keystore
-        if: steps.signing_secret.outputs.has_secret_keystore != 'true'
-        id: ci_keystore_cache
-        uses: actions/cache@v4
-        with:
-          path: app/glassfinder-ci.jks
-          key: glassfinder-ci-keystore-v1
+          KEYSTORE_FILE="$RUNNER_TEMP/release.jks"
+          echo "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
 
-      - name: Ensure consistent CI signing keystore exists
-        if: steps.signing_secret.outputs.has_secret_keystore != 'true'
-        run: |
-          if [ ! -s "${{ github.workspace }}/app/glassfinder-ci.jks" ]; then
-            echo "Generating persistent CI signing keystore (app/glassfinder-ci.jks) once for future cache reuse..."
-            keytool -genkeypair -noprompt \
-              -keystore "${{ github.workspace }}/app/glassfinder-ci.jks" \
-              -storepass "glassfinder-ci-release-2026" \
-              -alias "upload" \
-              -keypass "glassfinder-ci-release-2026" \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Glass Finder by AAKIF,O=AAKIF,C=IN"
-          else
-            echo "Restored consistent CI signing keystore from cache."
+          if [ ! -s "$KEYSTORE_FILE" ]; then
+            echo "::error::Decoded release keystore ($KEYSTORE_FILE) is empty! Verify KEYSTORE_BASE64."
+            exit 1
           fi
 
-      - name: Build Signed Release APK (GitHub Secrets Keystore)
-        if: steps.signing_secret.outputs.has_secret_keystore == 'true'
+          # Verify the keystore opens cleanly with the provided password and alias
+          keytool -list \
+            -keystore "$KEYSTORE_FILE" \
+            -storepass "$KEYSTORE_PASSWORD" \
+            -alias "$KEY_ALIAS" > /dev/null
+
+          echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+          echo "Release keystore decoded and validated successfully (alias: verified)."
+
+      - name: Build Signed Release APK
         env:
           GRADLE_OPTS: "-Djava.awt.headless=true"
-          KEYSTORE_PATH: ${{ github.workspace }}/app/release-keystore.jks
+          KEYSTORE_PATH: ${{ env.KEYSTORE_PATH }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          set -o pipefail
-          if [ ! -f .env.example ]; then
-            touch .env.example
-          fi
-          chmod +x gradlew
-          ./gradlew assembleRelease \
-            -PversionName="${{ steps.version.outputs.full_ver }}" \
-            -PversionCode="${{ steps.version.outputs.version_code }}" \
-            --console=plain \
-            --stacktrace \
-            --no-daemon 2>&1 | tee build.log
-
-      - name: Build Signed Release APK (Consistent Cached CI Keystore)
-        if: steps.signing_secret.outputs.has_secret_keystore != 'true'
-        env:
-          GRADLE_OPTS: "-Djava.awt.headless=true"
-          KEYSTORE_PATH: ${{ github.workspace }}/app/glassfinder-ci.jks
-          STORE_PASSWORD: glassfinder-ci-release-2026
-          KEY_PASSWORD: glassfinder-ci-release-2026
-        run: |
-          set -o pipefail
+          set -euo pipefail
           if [ ! -f .env.example ]; then
             touch .env.example
           fi
@@ -165,30 +138,66 @@ jobs:
             echo "::error::Gradle build failed before build.log was created."
           fi
 
-      - name: Package APK & compute separate SHA-256 checksum asset
+      - name: Verify APK signature with apksigner & prepare release asset
         id: artifact
         run: |
+          set -euo pipefail
           FULL_VER="${{ steps.version.outputs.full_ver }}"
           mkdir -p release_out
 
-          APK_SOURCE=$(find app/build/outputs/apk/release -name "*.apk" | head -n1)
-          FINAL_NAME="Glass-Finder-v${FULL_VER}.apk"
+          echo "=== Release output directory contents ==="
+          ls -lh app/build/outputs/apk/release/
+
+          # Find signed release APK and strictly exclude any unsigned APK
+          APK_SOURCE=$(find app/build/outputs/apk/release -maxdepth 1 -type f -name "*.apk" ! -iname "*unsigned*" | sort | head -n1 || true)
 
           if [ -z "$APK_SOURCE" ] || [ ! -f "$APK_SOURCE" ]; then
-            echo "::error::Signed Release APK output was not found!"
+            echo "::error::No signed release APK found in app/build/outputs/apk/release/ (unsigned APKs are rejected)."
             exit 1
           fi
 
-          cp "$APK_SOURCE" "release_out/${FINAL_NAME}"
-          (cd release_out && sha256sum "${FINAL_NAME}" > checksums.txt)
+          case "${APK_SOURCE,,}" in
+            *unsigned*)
+              echo "::error::Refusing to publish unsigned APK: $APK_SOURCE"
+              exit 1
+              ;;
+          esac
 
-          echo "apk_path=release_out/${FINAL_NAME}" >> "$GITHUB_OUTPUT"
-          echo "checksum_path=release_out/checksums.txt" >> "$GITHUB_OUTPUT"
-          ls -lh release_out/
-          cat release_out/checksums.txt
+          # Locate apksigner in the latest build-tools folder under $ANDROID_HOME
+          BUILD_TOOLS_DIR=$(ls -d "${ANDROID_HOME}/build-tools"/* | sort -V | tail -n 1)
+          APKSIGNER="${BUILD_TOOLS_DIR}/apksigner"
+
+          if [ ! -x "$APKSIGNER" ]; then
+            echo "::error::apksigner not found or not executable at: $APKSIGNER"
+            exit 1
+          fi
+
+          echo "Using apksigner: $APKSIGNER"
+          "$APKSIGNER" verify --verbose --print-certs "$APK_SOURCE"
+
+          FINAL_NAME="Glass-Finder-v${FULL_VER}.apk"
+          FINAL_PATH="release_out/${FINAL_NAME}"
+          cp "$APK_SOURCE" "$FINAL_PATH"
+
+          FILE_SIZE_BYTES=$(stat -c%s "$FINAL_PATH")
+          FILE_SIZE_HUMAN=$(du -h "$FINAL_PATH" | cut -f1)
+          echo "Verified signed APK: ${FINAL_NAME}"
+          echo "APK size: ${FILE_SIZE_HUMAN} (${FILE_SIZE_BYTES} bytes)"
+          ls -lh "$FINAL_PATH"
+
+          echo "apk_name=${FINAL_NAME}" >> "$GITHUB_OUTPUT"
+          echo "apk_path=${FINAL_PATH}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload signed APK workflow artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: Glass-Finder-v${{ steps.version.outputs.full_ver }}-signed-apk
+          path: ${{ steps.artifact.outputs.apk_path }}
+          if-no-files-found: error
 
       - name: Generate clean commit CHANGELOG.md
         run: |
+          set -euo pipefail
           FULL_VER="${{ steps.version.outputs.full_ver }}"
           CUSTOM_NOTES="${{ github.event.inputs.release_notes }}"
           PREV_TAG=$(git describe --tags --abbrev=0 2>/dev/null || true)
@@ -224,11 +233,9 @@ jobs:
           body_path: CHANGELOG.md
           draft: false
           prerelease: false
-          files: |
-            ${{ steps.artifact.outputs.apk_path }}
-            ${{ steps.artifact.outputs.checksum_path }}
+          files: ${{ steps.artifact.outputs.apk_path }}
 
-      - name: Clean up temporary secret files
+      - name: Clean up temporary keystore file
         if: always()
         run: |
-          rm -f "${{ github.workspace }}/app/release-keystore.jks"
+          rm -f "$RUNNER_TEMP/release.jks"
