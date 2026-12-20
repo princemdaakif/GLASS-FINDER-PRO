@@ -294,40 +294,170 @@ jobs:
             exit 0
           fi
 
-          # 2. Self-healing repository keystore branch
+          # 2. Helpers to inspect certificate SHA-256 for v3.9.81 continuity
+          get_keystore_sha256() {
+            local ks_path="$1"
+            local ks_type="$2"
+            local ks_pass="$3"
+            local k_alias="$4"
+            keytool -list -v \
+              -storetype "$ks_type" \
+              -keystore "$ks_path" \
+              -storepass "$ks_pass" \
+              -alias "$k_alias" 2>/dev/null \
+              | grep -m1 -i 'SHA256:' \
+              | sed -E 's/.*SHA256:[[:space:]]*//' \
+              | tr -d ':\r\n ' \
+              | tr 'A-F' 'a-f' || true
+          }
+
+          get_ref_v3981_sha256() {
+            local ref_dir="$RUNNER_TEMP/ref_v3981"
+            rm -rf "$ref_dir"
+            mkdir -p "$ref_dir"
+            if ! gh release download "v3.9.81" --pattern '*.apk' --dir "$ref_dir" >/dev/null 2>&1; then
+              rm -rf "$ref_dir"
+              return 0
+            fi
+            local ref_apk
+            ref_apk=$(find "$ref_dir" -maxdepth 1 -type f -name '*.apk' | head -n1 || true)
+            if [ -z "$ref_apk" ] || [ ! -s "$ref_apk" ]; then
+              rm -rf "$ref_dir"
+              return 0
+            fi
+            local sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+            local digest=""
+            if [ -n "$sdk_root" ] && [ -d "${sdk_root}/build-tools" ]; then
+              local apksigner
+              apksigner="$(ls -d "${sdk_root}/build-tools"/* | sort -V | tail -n 1)/apksigner"
+              if [ -x "$apksigner" ]; then
+                digest=$("$apksigner" verify --print-certs "$ref_apk" 2>/dev/null \
+                  | grep -m1 -i 'certificate SHA-256 digest:' \
+                  | sed -E 's/.*digest:[[:space:]]*//' \
+                  | tr -d ':\r\n ' \
+                  | tr 'A-F' 'a-f' || true)
+              fi
+            fi
+            rm -rf "$ref_dir"
+            printf '%s' "$digest"
+          }
+
+          try_recover_matching_keystore() {
+            local target_sha="$1"
+            [ -z "$target_sha" ] && return 1
+
+            local hist_dir="$RUNNER_TEMP/hist_ks"
+            rm -rf "$hist_dir"
+            mkdir -p "$hist_dir"
+
+            # 2a. Scan every historical commit of signing/glassfinder.jks
+            while IFS= read -r sha; do
+              [ -z "$sha" ] && continue
+              local hk="$hist_dir/glassfinder.jks"
+              local hp="$hist_dir/keystore.properties"
+              rm -f "$hk" "$hp"
+              if ! git show "${sha}:signing/glassfinder.jks" > "$hk" 2>/dev/null; then
+                continue
+              fi
+              if ! git show "${sha}:signing/keystore.properties" > "$hp" 2>/dev/null; then
+                continue
+              fi
+              local ht hs ha hkpass
+              ht=$(read_prop "$hp" "storeType")
+              hs=$(read_prop "$hp" "storePassword")
+              ha=$(read_prop "$hp" "keyAlias")
+              hkpass=$(read_prop "$hp" "keyPassword")
+              if [ -z "$hs" ] || [ -z "$ha" ] || [ -z "$hkpass" ]; then
+                continue
+              fi
+              echo "::add-mask::${hs}"
+              echo "::add-mask::${hkpass}"
+              if ! verify_keystore "$hk" "$hs" "$ha" "$hkpass" "$ht"; then
+                continue
+              fi
+              local cand_sha
+              cand_sha=$(get_keystore_sha256 "$hk" "$VERIFIED_TYPE" "$hs" "$VERIFIED_ALIAS")
+              if [ "$cand_sha" = "$target_sha" ]; then
+                local short_sha="${sha:0:7}"
+                echo "::notice title=Recovered v3.9.81 keystore::Matched v3.9.81 signer certificate from commit ${short_sha}. Restoring signing/ so direct updates install without uninstalling."
+                mkdir -p signing
+                cp "$hk" "signing/glassfinder.jks"
+                cp "$hp" "signing/keystore.properties"
+                git config user.name "github-actions[bot]"
+                git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+                git add -f "signing/glassfinder.jks" "signing/keystore.properties"
+                if ! git diff --cached --quiet; then
+                  git commit -m "chore: restore v3.9.81 signing keystore [skip ci]"
+                  if ! git push origin "HEAD:${GITHUB_REF_NAME}"; then
+                    git pull --rebase --autostash origin "${GITHUB_REF_NAME}"
+                    git push origin "HEAD:${GITHUB_REF_NAME}"
+                  fi
+                fi
+                rm -rf "$hist_dir"
+                export_signing_env "repo-restored-${short_sha}" "${GITHUB_WORKSPACE}/signing/glassfinder.jks" "$VERIFIED_TYPE" "$hs" "$VERIFIED_ALIAS" "$hkpass"
+                return 0
+              fi
+            done < <(git log --format=%H -- signing/glassfinder.jks 2>/dev/null || true)
+
+            # 2b. Check repository debug.keystore (in case v3.9.81 was signed with debugConfig)
+            if [ -f "debug.keystore" ] && [ -s "debug.keystore" ]; then
+              if verify_keystore "${GITHUB_WORKSPACE}/debug.keystore" "android" "androiddebugkey" "android" ""; then
+                local dbg_sha
+                dbg_sha=$(get_keystore_sha256 "${GITHUB_WORKSPACE}/debug.keystore" "$VERIFIED_TYPE" "android" "$VERIFIED_ALIAS")
+                if [ "$dbg_sha" = "$target_sha" ]; then
+                  echo "::notice title=Recovered v3.9.81 keystore::Matched v3.9.81 signer certificate with debug.keystore; using it so direct updates install without uninstalling."
+                  rm -rf "$hist_dir"
+                  export_signing_env "debug-matched-v3.9.81" "${GITHUB_WORKSPACE}/debug.keystore" "$VERIFIED_TYPE" "android" "$VERIFIED_ALIAS" "android"
+                  return 0
+                fi
+              fi
+            fi
+
+            rm -rf "$hist_dir"
+            return 1
+          }
+
+          # 3. Self-healing repository keystore branch (with v3.9.81 cert continuity check)
           REPO_KS="signing/glassfinder.jks"
           REPO_PROPS="signing/keystore.properties"
           KS_ABS_PATH="${GITHUB_WORKSPACE}/${REPO_KS}"
+          REF_V3981_SHA=$(get_ref_v3981_sha256 || true)
 
-          if [ ! -f "$REPO_KS" ] || [ ! -s "$REPO_KS" ]; then
-            generate_and_commit_repo_keystore "Missing or empty ${REPO_KS}"
+          if [ -n "$REF_V3981_SHA" ]; then
+            echo "::notice::Detected published v3.9.81 signer SHA-256: ${REF_V3981_SHA:0:16}..."
+          fi
+
+          CURR_VALID=0
+          CURR_SHA=""
+          if [ -f "$REPO_KS" ] && [ -s "$REPO_KS" ] && [ -f "$REPO_PROPS" ] && [ -s "$REPO_PROPS" ]; then
+            PROPS_STORE_TYPE=$(read_prop "$REPO_PROPS" "storeType")
+            PROPS_STORE_PASS=$(read_prop "$REPO_PROPS" "storePassword")
+            PROPS_KEY_ALIAS=$(read_prop "$REPO_PROPS" "keyAlias")
+            PROPS_KEY_PASS=$(read_prop "$REPO_PROPS" "keyPassword")
+            if [ -n "$PROPS_STORE_PASS" ] && [ -n "$PROPS_KEY_ALIAS" ] && [ -n "$PROPS_KEY_PASS" ]; then
+              echo "::add-mask::${PROPS_STORE_PASS}"
+              echo "::add-mask::${PROPS_KEY_PASS}"
+              if verify_keystore "$KS_ABS_PATH" "$PROPS_STORE_PASS" "$PROPS_KEY_ALIAS" "$PROPS_KEY_PASS" "$PROPS_STORE_TYPE"; then
+                CURR_VALID=1
+                CURR_SHA=$(get_keystore_sha256 "$KS_ABS_PATH" "$VERIFIED_TYPE" "$PROPS_STORE_PASS" "$VERIFIED_ALIAS")
+              fi
+            fi
+          fi
+
+          # If current keystore does NOT match v3.9.81, try to recover the exact matching key automatically
+          if [ -n "$REF_V3981_SHA" ] && [ "$CURR_SHA" != "$REF_V3981_SHA" ]; then
+            if try_recover_matching_keystore "$REF_V3981_SHA"; then
+              exit 0
+            fi
+            echo "::warning title=No matching v3.9.81 keystore in repo::v3.9.81 cert (${REF_V3981_SHA:0:16}...) does not match current signing/glassfinder.jks (${CURR_SHA:0:16}...). No matching key was found in Git history or debug.keystore. Direct update over v3.9.81 requires restoring the original key via GitHub Secrets (KEYSTORE_BASE64/PASSWORD/ALIAS/KEY_PASSWORD) or doing a one-time Backup -> Uninstall -> Install."
+          fi
+
+          if [ "$CURR_VALID" -eq 1 ]; then
+            export_signing_env "repo" "$KS_ABS_PATH" "$VERIFIED_TYPE" "$PROPS_STORE_PASS" "$VERIFIED_ALIAS" "$PROPS_KEY_PASS"
             exit 0
           fi
 
-          if [ ! -f "$REPO_PROPS" ] || [ ! -s "$REPO_PROPS" ]; then
-            generate_and_commit_repo_keystore "Missing or empty ${REPO_PROPS}"
-            exit 0
-          fi
-
-          PROPS_STORE_TYPE=$(read_prop "$REPO_PROPS" "storeType")
-          PROPS_STORE_PASS=$(read_prop "$REPO_PROPS" "storePassword")
-          PROPS_KEY_ALIAS=$(read_prop "$REPO_PROPS" "keyAlias")
-          PROPS_KEY_PASS=$(read_prop "$REPO_PROPS" "keyPassword")
-
-          if [ -z "$PROPS_STORE_PASS" ] || [ -z "$PROPS_KEY_ALIAS" ] || [ -z "$PROPS_KEY_PASS" ]; then
-            generate_and_commit_repo_keystore "Incomplete properties in ${REPO_PROPS}"
-            exit 0
-          fi
-
-          echo "::add-mask::${PROPS_STORE_PASS}"
-          echo "::add-mask::${PROPS_KEY_PASS}"
-
-          if ! verify_keystore "$KS_ABS_PATH" "$PROPS_STORE_PASS" "$PROPS_KEY_ALIAS" "$PROPS_KEY_PASS" "$PROPS_STORE_TYPE"; then
-            generate_and_commit_repo_keystore "Existing repo keystore failed verification (${PROBE_ERROR:-unknown})"
-            exit 0
-          fi
-
-          export_signing_env "repo" "$KS_ABS_PATH" "$VERIFIED_TYPE" "$PROPS_STORE_PASS" "$VERIFIED_ALIAS" "$PROPS_KEY_PASS"
+          generate_and_commit_repo_keystore "Missing or invalid ${REPO_KS}/${REPO_PROPS} (${PROBE_ERROR:-unknown})"
 
       - name: Write CI Gradle properties and init script
         run: |
@@ -798,3 +928,4 @@ jobs:
         if: always()
         run: |
           rm -f "$RUNNER_TEMP/release.jks" "$RUNNER_TEMP/KeystoreProbe.java"
+          rm -rf "$RUNNER_TEMP/ref_v3981" "$RUNNER_TEMP/hist_ks"
