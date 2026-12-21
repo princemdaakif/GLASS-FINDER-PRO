@@ -345,6 +345,33 @@ internal fun isExtremeCoverSizeOutlier(
     return false
 }
 
+private val TRAILING_HW_CODE_PAREN_REGEX = Regex(
+    """\s*\((?:V\d{4}[A-Z]?|I\d{4}|CPH\d{4}|RMX\d{4}|SM-[A-Z]\d{3}[A-Z0-9]*|M\d{4}[A-Z0-9]{2,5}|2\d{3}[A-Z0-9]{4,6}|B-[A-Z0-9]{2,4}|BLP[A-Z0-9\-]{2,6}|BM\d[A-Z0-9]{1,3}|BN\d{2,3}|EB-B[A-Z0-9]{4,8}|GH\d{2}-\d{5}[A-Z]?|SUB-?[A-Z0-9]{2,6}|FPC-?[A-Z0-9]{3,10}|PCB-?[A-Z0-9]{3,8})\)\s*$""",
+    RegexOption.IGNORE_CASE
+)
+
+private fun formatCardDisplayName(rawName: String): String {
+    var cleaned = rawName.trim()
+    while (TRAILING_HW_CODE_PAREN_REGEX.containsMatchIn(cleaned)) {
+        cleaned = cleaned.replace(TRAILING_HW_CODE_PAREN_REGEX, "").trim()
+    }
+    return cleaned.ifBlank { rawName.trim() }
+}
+
+private fun shouldSuppressMismatchedImage(
+    part: SparePartType,
+    masterSpec: DeviceSpecEntity?,
+    candidateSpec: DeviceSpecEntity?
+): Boolean {
+    if (part != SparePartType.DISPLAY && !part.isCover) return false
+    if (masterSpec == null || candidateSpec == null) return false
+    val mIn = masterSpec.verifiedInches?.toDouble()?.takeIf { it > 3.5 }
+        ?: masterSpec.displayInches.takeIf { it > 3.5 } ?: return false
+    val cIn = candidateSpec.verifiedInches?.toDouble()?.takeIf { it > 3.5 }
+        ?: candidateSpec.displayInches.takeIf { it > 3.5 } ?: return false
+    return kotlin.math.abs(cIn - mIn) >= 0.45
+}
+
 private fun normalizeDisplayTech(panel: String?): String? {
     val p = panel?.trim()?.uppercase(Locale.US).orEmpty()
     if (p.isEmpty()) return null
@@ -601,10 +628,12 @@ fun DisplayComboScreen(
     }
 
     // Batch Room hydration (1 SQLite query for all cards) -> bounded Semaphore(4) live fetches
-    // Runs progressively as models stream in after Prompt 1!
+    // Always hydrate masterSpec first so candidates can be validated against master display size.
     LaunchedEffect(activeResult?.modelKey, activeResult?.compatibleModels?.size) {
         val res = activeResult ?: return@LaunchedEffect
         if (res.compatibleModels.isEmpty() && res.displayModel.isBlank()) return@LaunchedEffect
+        val enforceSizeMatch = res.sparePart == SparePartType.DISPLAY || res.sparePart.isCover
+        val masterKey = DisplayComboEngine.normalizeModelKey(res.displayModel)
         val targets = buildList {
             add(res.displayModel)
             res.compatibleModels.forEach { add(it.name) }
@@ -614,26 +643,69 @@ fun DisplayComboScreen(
             val key = DisplayComboEngine.normalizeModelKey(modelName)
             key.length >= 2 && !deviceSpecs.containsKey(key)
         }
-        if (uncachedTargets.isEmpty()) return@LaunchedEffect
-
-        val batchLocal = try {
-            withContext(Dispatchers.IO) { gsmRepo.getLocalSpecsBatch(uncachedTargets) }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Throwable) {
-            emptyMap()
-        }
-        if (!isActive || isDisposed.get()) return@LaunchedEffect
-        if (batchLocal.isNotEmpty()) {
-            batchLocal.forEach { (k, spec) ->
-                deviceSpecs[k] = spec
-                comboVm.cachedDeviceSpecs[k] = spec
+        if (uncachedTargets.isNotEmpty()) {
+            val batchLocal = try {
+                withContext(Dispatchers.IO) { gsmRepo.getLocalSpecsBatch(uncachedTargets) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                emptyMap()
+            }
+            if (!isActive || isDisposed.get()) return@LaunchedEffect
+            if (batchLocal.isNotEmpty()) {
+                batchLocal.forEach { (k, spec) ->
+                    deviceSpecs[k] = spec
+                    comboVm.cachedDeviceSpecs[k] = spec
+                }
             }
         }
 
-        val stillMissing = uncachedTargets.filter { modelName ->
+        // Hydrate master device first if still missing so masterDisplayInches is available
+        if (masterKey.length >= 2 && !deviceSpecs.containsKey(masterKey) && fetchingSpecs[masterKey] != true) {
+            fetchingSpecs[masterKey] = true
+            try {
+                val masterSlug = DisplayComboParser.buildLookupSlug(res.displayModel).ifBlank { res.displayModel }
+                val fetchedMaster = try {
+                    withContext(Dispatchers.IO) { gsmRepo.getOrFetchDeviceSpec(masterSlug) }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    null
+                }
+                if (isActive && !isDisposed.get()) {
+                    if (fetchedMaster != null) {
+                        comboVm.cachedDeviceSpecs[masterKey] = fetchedMaster
+                        comboVm.cachedMissingSpecKeys.remove(masterKey)
+                    } else {
+                        comboVm.cachedMissingSpecKeys.add(masterKey)
+                    }
+                    deviceSpecs[masterKey] = fetchedMaster
+                }
+            } finally {
+                withContext(NonCancellable + Dispatchers.Main.immediate) {
+                    if (!isDisposed.get()) {
+                        fetchingSpecs.remove(masterKey)
+                    }
+                }
+            }
+        }
+
+        val masterInches = if (enforceSizeMatch) {
+            deviceSpecs[masterKey]?.let { ms ->
+                ms.verifiedInches?.toDouble()?.takeIf { it > 3.5 } ?: ms.displayInches.takeIf { it > 3.5 }
+            }
+        } else {
+            null
+        }
+
+        val stillMissing = targets.filter { modelName ->
             val key = DisplayComboEngine.normalizeModelKey(modelName)
-            key.length >= 2 && !deviceSpecs.containsKey(key) && fetchingSpecs[key] != true
+            if (key.length < 2 || key == masterKey || fetchingSpecs[key] == true) return@filter false
+            val existing = deviceSpecs[key]
+            if (existing == null) return@filter !deviceSpecs.containsKey(key)
+            // Re-verify pre-cached conflicting specs when master display size is known
+            enforceSizeMatch && masterInches != null &&
+                shouldSuppressMismatchedImage(res.sparePart, deviceSpecs[masterKey], existing)
         }
         if (stillMissing.isEmpty()) return@LaunchedEffect
 
@@ -647,7 +719,10 @@ fun DisplayComboScreen(
                         if (!isActive || isDisposed.get()) return@withPermit
                         val lookupSlug = DisplayComboParser.buildLookupSlug(modelName).ifBlank { modelName }
                         val spec = try {
-                            gsmRepo.getOrFetchDeviceSpec(lookupSlug)
+                            gsmRepo.getOrFetchDeviceSpec(
+                                lookupSlug,
+                                masterDisplayInches = masterInches
+                            )
                         } catch (ce: CancellationException) {
                             throw ce
                         } catch (_: Throwable) {
@@ -3314,43 +3389,18 @@ private fun MasterCompatibilityCard(
 
             NeoDivider()
 
-            if (result.compatibleModels.isNotEmpty()) {
-                val visibleModels = result.compatibleModels
-                val modelSourcesByKey = remember(normalizedSchema, sources) {
-                    val map = HashMap<String, List<String>>()
-                    normalizedSchema?.models?.forEach { entry ->
-                        if (entry.sources.isNotEmpty()) {
-                            map[entry.dedupKey] = entry.sources
-                        }
-                    }
-                    map
+            val visibleModels = remember(result.compatibleModels, result.sparePart, masterSpec, deviceSpecs) {
+                result.compatibleModels.filter { item ->
+                    val candSpec = deviceSpecs[DisplayComboEngine.normalizeModelKey(item.name)]
+                    DisplayComboEngine.passesHardwareCompatibilityGate(result.sparePart, masterSpec, candSpec)
                 }
-                val fallbackSourceLabel = remember(sources) {
-                    formatShortSourceLabel(sources, maxDomains = 2)
-                }
-                val outlierKeys by remember(visibleModels, result.sparePart, masterSpec, deviceSpecs) {
-                    derivedStateOf {
-                        if (!result.sparePart.isCover || masterSpec == null) {
-                            emptySet()
-                        } else {
-                            visibleModels
-                                .asSequence()
-                                .map { it.name }
-                                .filter { name ->
-                                    val candSpec = deviceSpecs[DisplayComboEngine.normalizeModelKey(name)]
-                                    isExtremeCoverSizeOutlier(result.sparePart, masterSpec, candSpec)
-                                }
-                                .map { DisplayComboEngine.normalizeModelKey(it) }
-                                .toSet()
-                        }
-                    }
-                }
+            }
 
+            if (visibleModels.isNotEmpty()) {
                 // Default view is Image; only Grid and Image remain (Compare, Table, and filter chips removed)
                 var activeViewMode by remember(result.modelKey, result.sparePart) {
                     mutableStateOf(ResultsViewMode.IMAGE)
                 }
-                var activeVariantNoteItem by remember { mutableStateOf<CompatibleComboModel?>(null) }
 
                 // Compact header row: "Compatible devices" + count pill on left, compact Grid | Image switch on right
                 Row(
@@ -3463,11 +3513,12 @@ private fun MasterCompatibilityCard(
                                         rowItems.forEach { item ->
                                             val key = DisplayComboEngine.normalizeModelKey(item.name)
                                             val spec = deviceSpecs[key]
-                                            val itemDims = spec?.extractBodyDimensionsMm()
-                                            val displayInches = spec?.displayInches ?: 0.0
-                                            val isOutlier = key in outlierKeys
-                                            val rel = item.crossBrandRelation.takeIf { it != CrossBrandRelation.SAME_BRAND || item.canonicalBrand.isNotBlank() }
-                                                ?: DisplayComboParser.resolveCrossBrandRelation(result.displayModel, item.name)
+                                            val cardDisplayName = remember(item.name) { formatCardDisplayName(item.name) }
+                                            val safeImageUrl = if (shouldSuppressMismatchedImage(result.sparePart, masterSpec, spec)) {
+                                                null
+                                            } else {
+                                                spec?.imageUrl
+                                            }
                                             val cardShape = RoundedCornerShape(20.dp)
                                             val tileBg = if (colors.isDark) {
                                                 Brush.verticalGradient(listOf(PremiumTileTop, PremiumTileBottom))
@@ -3493,7 +3544,7 @@ private fun MasterCompatibilityCard(
                                                     .background(tileBg)
                                                     .border(
                                                         width = 1.dp,
-                                                        color = if (isOutlier) amberWarningColor.copy(alpha = 0.55f) else cardBorderColor,
+                                                        color = cardBorderColor,
                                                         shape = cardShape
                                                     )
                                                     .clickable(
@@ -3506,13 +3557,13 @@ private fun MasterCompatibilityCard(
                                                 Column(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
-                                                        .padding(bottom = 4.dp),
+                                                        .padding(bottom = 2.dp),
                                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                                 ) {
                                                     DevicePhotoThumbnail(
-                                                        imageUrl = spec?.imageUrl,
-                                                        contentDescription = item.name,
+                                                        imageUrl = safeImageUrl,
+                                                        contentDescription = cardDisplayName,
                                                         fallbackPart = result.sparePart,
                                                         width = 124.dp,
                                                         height = 116.dp,
@@ -3520,102 +3571,12 @@ private fun MasterCompatibilityCard(
                                                         fillWidth = true
                                                     )
                                                     Text(
-                                                        text = item.name,
+                                                        text = cardDisplayName,
                                                         style = partsTextStyle(13.5f, FontWeight.Bold, colors.textPrimary),
                                                         maxLines = 2,
                                                         overflow = TextOverflow.Ellipsis,
                                                         textAlign = TextAlign.Center
                                                     )
-                                                    val hasInches = displayInches > 3.5
-                                                    val hasDims = itemDims != null
-                                                    if (hasInches || hasDims) {
-                                                        Column(
-                                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                                            verticalArrangement = Arrangement.spacedBy(1.dp)
-                                                        ) {
-                                                            if (hasInches) {
-                                                                Text(
-                                                                    text = String.format(Locale.US, "%.2f\" display", displayInches),
-                                                                    style = partsTextStyle(
-                                                                        11f,
-                                                                        FontWeight.Medium,
-                                                                        if (isOutlier) amberWarningColor else colors.textSecondary,
-                                                                        tabular = true
-                                                                    ),
-                                                                    maxLines = 1,
-                                                                    overflow = TextOverflow.Ellipsis
-                                                                )
-                                                            }
-                                                            if (itemDims != null) {
-                                                                Text(
-                                                                    text = itemDims.formatShort(),
-                                                                    style = partsTextStyle(
-                                                                        11f,
-                                                                        FontWeight.Medium,
-                                                                        if (isOutlier) amberWarningColor else colors.textSecondary,
-                                                                        tabular = true
-                                                                    ),
-                                                                    maxLines = 1,
-                                                                    overflow = TextOverflow.Ellipsis
-                                                                )
-                                                            }
-                                                        }
-                                                    }
-                                                    val confidenceTag = resolveConfidenceTag(item, result.sparePart.isCover)
-                                                    val cardSourceLabel = remember(item.name, modelSourcesByKey, fallbackSourceLabel) {
-                                                        val perModel = modelSourcesByKey[DisplayComboParser.dedupComparisonKey(item.name)]
-                                                        if (!perModel.isNullOrEmpty()) {
-                                                            formatShortSourceLabel(perModel, maxDomains = 2)
-                                                        } else {
-                                                            fallbackSourceLabel
-                                                        }
-                                                    }
-                                                    FlowRow(
-                                                        modifier = Modifier.fillMaxWidth(),
-                                                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-                                                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                                                    ) {
-                                                        if (isOutlier) {
-                                                            DeviceCardBadgePill(
-                                                                label = "Size Mismatch",
-                                                                tint = amberWarningColor
-                                                            )
-                                                        } else if (confidenceTag != null) {
-                                                            DeviceCardBadgePill(
-                                                                label = confidenceTag,
-                                                                tint = confidenceTagColor(confidenceTag, successGreen, blueHighlight, amberWarningColor)
-                                                            )
-                                                        }
-                                                        if (item.hitCount > 1) {
-                                                            DeviceCardBadgePill(
-                                                                label = "×${item.hitCount}",
-                                                                tint = blueHighlight,
-                                                                tabular = true,
-                                                                modifier = Modifier.testTag("hit_count_badge_${DisplayComboEngine.normalizeModelKey(item.name)}")
-                                                            )
-                                                        }
-                                                        if (!isOutlier && rel == CrossBrandRelation.SIBLING_BRAND) {
-                                                            DeviceCardBadgePill(
-                                                                label = "Sibling",
-                                                                tint = blueHighlight,
-                                                                modifier = Modifier.testTag("sibling_badge_${DisplayComboEngine.normalizeModelKey(item.name)}")
-                                                            )
-                                                        } else if (!isOutlier && rel == CrossBrandRelation.CROSS_BRAND) {
-                                                            DeviceCardBadgePill(
-                                                                label = rel.label,
-                                                                tint = Color(0xFFC084FC),
-                                                                modifier = Modifier.testTag("cross_brand_badge_${DisplayComboEngine.normalizeModelKey(item.name)}")
-                                                            )
-                                                        }
-                                                    }
-                                                    if (cardSourceLabel.isNotBlank()) {
-                                                        DeviceVerifiedSourceLine(
-                                                            sourceLabel = cardSourceLabel,
-                                                            textColor = colors.textSecondary,
-                                                            accentColor = successGreen,
-                                                            centered = true
-                                                        )
-                                                    }
                                                 }
                                             }
                                         }
@@ -3639,12 +3600,13 @@ private fun MasterCompatibilityCard(
                                         rowItems.forEach { item ->
                                             val key = DisplayComboEngine.normalizeModelKey(item.name)
                                             val spec = deviceSpecs[key]
-                                            val itemDims = spec?.extractBodyDimensionsMm()
-                                            val displayInches = spec?.displayInches ?: 0.0
-                                            val isOutlier = key in outlierKeys
-                                            val rel = item.crossBrandRelation.takeIf { it != CrossBrandRelation.SAME_BRAND || item.canonicalBrand.isNotBlank() }
-                                                ?: DisplayComboParser.resolveCrossBrandRelation(result.displayModel, item.name)
-                                            val cardShape = RoundedCornerShape(18.dp)
+                                            val cardDisplayName = remember(item.name) { formatCardDisplayName(item.name) }
+                                            val safeImageUrl = if (shouldSuppressMismatchedImage(result.sparePart, masterSpec, spec)) {
+                                                null
+                                            } else {
+                                                spec?.imageUrl
+                                            }
+                                            val cardShape = RoundedCornerShape(16.dp)
                                             val tileBg = if (colors.isDark) {
                                                 Brush.verticalGradient(listOf(PremiumTileTop, PremiumTileBottom))
                                             } else {
@@ -3669,7 +3631,7 @@ private fun MasterCompatibilityCard(
                                                     .background(tileBg)
                                                     .border(
                                                         width = 1.dp,
-                                                        color = if (isOutlier) amberWarningColor.copy(alpha = 0.55f) else cardBorderColor,
+                                                        color = cardBorderColor,
                                                         shape = cardShape
                                                     )
                                                     .clickable(
@@ -3677,116 +3639,29 @@ private fun MasterCompatibilityCard(
                                                         indication = ripple(color = colors.accent.copy(alpha = 0.2f)),
                                                         onClick = { onSelectModel(item) }
                                                     )
-                                                    .padding(horizontal = 12.dp, vertical = 14.dp)
+                                                    .padding(horizontal = 10.dp, vertical = 10.dp)
                                             ) {
-                                                Column(
+                                                Row(
                                                     modifier = Modifier.fillMaxWidth(),
-                                                    horizontalAlignment = Alignment.Start,
-                                                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                                 ) {
-                                                    Text(
-                                                        text = item.name,
-                                                        style = partsTextStyle(13.5f, FontWeight.Bold, colors.textPrimary),
-                                                        maxLines = 2,
-                                                        overflow = TextOverflow.Ellipsis
+                                                    DevicePhotoThumbnail(
+                                                        imageUrl = safeImageUrl,
+                                                        contentDescription = cardDisplayName,
+                                                        fallbackPart = result.sparePart,
+                                                        width = 48.dp,
+                                                        height = 56.dp,
+                                                        cornerRadius = 10.dp,
+                                                        fillWidth = false
                                                     )
-                                                    if (displayInches > 3.5) {
-                                                        Text(
-                                                            text = String.format(Locale.US, "%.2f\" display", displayInches),
-                                                            style = partsTextStyle(
-                                                                11f,
-                                                                FontWeight.Medium,
-                                                                if (isOutlier) amberWarningColor else colors.textSecondary,
-                                                                tabular = true
-                                                            ),
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                    }
-                                                    if (itemDims != null) {
-                                                        Text(
-                                                            text = itemDims.formatShort(),
-                                                            style = partsTextStyle(
-                                                                11f,
-                                                                FontWeight.Medium,
-                                                                if (isOutlier) amberWarningColor else colors.textSecondary,
-                                                                tabular = true
-                                                            ),
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                    }
-                                                    val confidenceTag = resolveConfidenceTag(item, result.sparePart.isCover)
-                                                    val cardSourceLabel = remember(item.name, modelSourcesByKey, fallbackSourceLabel) {
-                                                        val perModel = modelSourcesByKey[DisplayComboParser.dedupComparisonKey(item.name)]
-                                                        if (!perModel.isNullOrEmpty()) {
-                                                            formatShortSourceLabel(perModel, maxDomains = 2)
-                                                        } else {
-                                                            fallbackSourceLabel
-                                                        }
-                                                    }
-                                                    FlowRow(
-                                                        modifier = Modifier.fillMaxWidth(),
-                                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                                                    ) {
-                                                        if (isOutlier) {
-                                                            DeviceCardBadgePill(
-                                                                label = "Size Mismatch",
-                                                                tint = amberWarningColor
-                                                            )
-                                                        } else if (confidenceTag != null) {
-                                                            DeviceCardBadgePill(
-                                                                label = confidenceTag,
-                                                                tint = confidenceTagColor(confidenceTag, successGreen, blueHighlight, amberWarningColor)
-                                                            )
-                                                        }
-                                                        if (item.hitCount > 1) {
-                                                            DeviceCardBadgePill(
-                                                                label = "×${item.hitCount}",
-                                                                tint = blueHighlight,
-                                                                tabular = true
-                                                            )
-                                                        }
-                                                        if (!isOutlier && rel == CrossBrandRelation.SIBLING_BRAND) {
-                                                            DeviceCardBadgePill(
-                                                                label = "Sibling",
-                                                                tint = blueHighlight
-                                                            )
-                                                        } else if (!isOutlier && rel == CrossBrandRelation.CROSS_BRAND) {
-                                                            DeviceCardBadgePill(
-                                                                label = rel.label,
-                                                                tint = Color(0xFFC084FC)
-                                                            )
-                                                        }
-                                                        if (!item.variantNote.isNullOrBlank()) {
-                                                            Box(
-                                                                modifier = Modifier
-                                                                    .minimumInteractiveComponentSize()
-                                                                    .clip(CircleShape)
-                                                                    .background(amberWarningColor.copy(alpha = 0.16f))
-                                                                    .clickable { activeVariantNoteItem = item }
-                                                                    .padding(4.dp)
-                                                                    .testTag("variant_note_btn_${DisplayComboEngine.normalizeModelKey(item.name)}"),
-                                                                contentAlignment = Alignment.Center
-                                                            ) {
-                                                                Icon(
-                                                                    imageVector = Icons.Default.Info,
-                                                                    contentDescription = "Variant note: ${item.variantNote}",
-                                                                    tint = amberWarningColor,
-                                                                    modifier = Modifier.size(13.dp)
-                                                                )
-                                                            }
-                                                        }
-                                                    }
-                                                    if (cardSourceLabel.isNotBlank()) {
-                                                        DeviceVerifiedSourceLine(
-                                                            sourceLabel = cardSourceLabel,
-                                                            textColor = colors.textSecondary,
-                                                            accentColor = successGreen,
-                                                            centered = false
-                                                        )
-                                                    }
+                                                    Text(
+                                                        text = cardDisplayName,
+                                                        style = partsTextStyle(13f, FontWeight.Bold, colors.textPrimary),
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
                                                 }
                                             }
                                         }
@@ -3796,20 +3671,6 @@ private fun MasterCompatibilityCard(
                             }
                         }
                     }
-                }
-
-                activeVariantNoteItem?.let { noteItem ->
-                    AlertDialog(
-                        onDismissRequest = { activeVariantNoteItem = null },
-                        containerColor = colors.card,
-                        title = { Text(noteItem.name, style = partsTextStyle(15f, FontWeight.Bold, colors.textPrimary)) },
-                        text = { Text(noteItem.variantNote.orEmpty(), style = partsTextStyle(13f, color = colors.textSecondary)) },
-                        confirmButton = {
-                            TextButton(onClick = { activeVariantNoteItem = null }) {
-                                Text("Got it", style = partsTextStyle(13f, FontWeight.SemiBold, colors.accent))
-                            }
-                        }
-                    )
                 }
             } else if (!isStreaming) {
                 Surface(
@@ -3943,99 +3804,6 @@ private fun MasterCompatibilityCard(
                 }
             }
         }
-    }
-}
-
-private fun resolveConfidenceTag(item: CompatibleComboModel, isCoverPart: Boolean): String? {
-    val explicit = item.tierTag?.trim()?.takeIf { it.isNotEmpty() }
-    if (explicit != null) return explicit
-    return when (item.confidence) {
-        ComboConfidence.SAME_CODE, ComboConfidence.DIRECT_FIT -> "Direct"
-        ComboConfidence.SAME_FRAME -> "Universal"
-        ComboConfidence.VERIFY_FLEX -> if (isCoverPart) "Verify Cutout" else "Verify IC"
-    }
-}
-
-private fun confidenceTagColor(
-    tag: String,
-    directColor: Color,
-    universalColor: Color,
-    verifyColor: Color
-): Color = when (tag.trim().lowercase(Locale.US)) {
-    "direct" -> directColor
-    "universal" -> universalColor
-    "verify ic", "verify cutout" -> verifyColor
-    else -> universalColor
-}
-
-private fun formatShortSourceLabel(rawSources: List<String>, maxDomains: Int = 2): String {
-    if (rawSources.isEmpty()) return ""
-    return rawSources.asSequence()
-        .map { raw ->
-            raw.trim()
-                .removePrefix("https://")
-                .removePrefix("http://")
-                .removePrefix("www.")
-                .substringBefore('/')
-                .substringBefore('?')
-                .trim()
-        }
-        .filter { it.isNotEmpty() }
-        .distinctBy { it.lowercase(Locale.US) }
-        .take(maxDomains)
-        .joinToString(" • ")
-}
-
-@Composable
-private fun DeviceCardBadgePill(
-    label: String,
-    tint: Color,
-    tabular: Boolean = false,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        shape = CircleShape,
-        color = tint.copy(alpha = 0.14f),
-        border = BorderStroke(1.dp, tint.copy(alpha = 0.42f)),
-        modifier = modifier
-    ) {
-        Text(
-            text = label,
-            style = partsTextStyle(9.5f, FontWeight.SemiBold, tint, tabular = tabular),
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-        )
-    }
-}
-
-@Composable
-private fun DeviceVerifiedSourceLine(
-    sourceLabel: String,
-    textColor: Color,
-    accentColor: Color,
-    centered: Boolean
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = if (centered) {
-            Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
-        } else {
-            Arrangement.spacedBy(4.dp, Alignment.Start)
-        }
-    ) {
-        Icon(
-            imageVector = Icons.Default.Verified,
-            contentDescription = "Verified source",
-            tint = accentColor.copy(alpha = 0.85f),
-            modifier = Modifier.size(11.dp)
-        )
-        Text(
-            text = sourceLabel,
-            style = partsTextStyle(9.5f, FontWeight.Medium, textColor.copy(alpha = 0.88f)),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
     }
 }
 

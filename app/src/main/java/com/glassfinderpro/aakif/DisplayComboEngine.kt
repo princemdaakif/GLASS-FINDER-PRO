@@ -521,6 +521,60 @@ object DisplayComboEngine {
     ).firstOrNull()
 
     /**
+     * Hard physical compatibility gate applied once [masterSpec] and [candidateSpec] are loaded:
+     * - For Covers (`BACK_COVER` / `FLIP_COVER`): rejects `|Δinches| > 0.08`, `|ΔH| > 1.2mm`,
+     *   `|ΔW| > 1.2mm`, or `|ΔT| > 1.0mm`.
+     * - For `DISPLAY`: rejects `|Δinches| > 0.15`.
+     * Un-fetched specs (null or missing fields) pass until verified.
+     */
+    fun passesHardwareCompatibilityGate(
+        partType: SparePartType,
+        masterSpec: DeviceSpecEntity?,
+        candidateSpec: DeviceSpecEntity?
+    ): Boolean {
+        if (masterSpec == null || candidateSpec == null) return true
+        val mIn = masterSpec.verifiedInches?.toDouble()?.takeIf { it > 3.5 }
+            ?: masterSpec.displayInches.takeIf { it > 3.5 }
+        val cIn = candidateSpec.verifiedInches?.toDouble()?.takeIf { it > 3.5 }
+            ?: candidateSpec.displayInches.takeIf { it > 3.5 }
+
+        if (partType.isCover) {
+            if (mIn != null && cIn != null && kotlin.math.abs(cIn - mIn) > 0.08) {
+                return false
+            }
+            val mH = masterSpec.verifiedHeightMm?.toDouble()?.takeIf { it in 100.0..360.0 }
+                ?: masterSpec.heightMm.takeIf { it in 100.0..360.0 }
+            val mW = masterSpec.verifiedWidthMm?.toDouble()?.takeIf { it in 45.0..260.0 }
+                ?: masterSpec.widthMm.takeIf { it in 45.0..260.0 }
+            val cH = candidateSpec.verifiedHeightMm?.toDouble()?.takeIf { it in 100.0..360.0 }
+                ?: candidateSpec.heightMm.takeIf { it in 100.0..360.0 }
+            val cW = candidateSpec.verifiedWidthMm?.toDouble()?.takeIf { it in 45.0..260.0 }
+                ?: candidateSpec.widthMm.takeIf { it in 45.0..260.0 }
+            if (mH != null && cH != null && kotlin.math.abs(cH - mH) > 1.2) {
+                return false
+            }
+            if (mW != null && cW != null && kotlin.math.abs(cW - mW) > 1.2) {
+                return false
+            }
+            val mT = masterSpec.thicknessMm?.toDouble()?.takeIf { it in 4.0..20.0 }
+            val cT = candidateSpec.thicknessMm?.toDouble()?.takeIf { it in 4.0..20.0 }
+            if (mT != null && cT != null && kotlin.math.abs(cT - mT) > 1.0) {
+                return false
+            }
+            return true
+        }
+
+        if (partType == SparePartType.DISPLAY) {
+            if (mIn != null && cIn != null && kotlin.math.abs(cIn - mIn) > 0.15) {
+                return false
+            }
+            return true
+        }
+
+        return true
+    }
+
+    /**
      * Feeds a single AI Mode sweep step through [DisplayComboParser.parseAndNormalize] and
      * cumulatively merges it into [existing] without ever overwriting earlier hits when a
      * later step returns empty or stalls.
@@ -844,7 +898,20 @@ object DisplayComboEngine {
                     'sources & citations',
                     'web sources',
                     'related searches',
-                    'people also ask'
+                    'people also ask',
+                    'other models from',
+                    'more from this brand',
+                    'more models from',
+                    'similar phones',
+                    'popular phones',
+                    'you may also like',
+                    'explore more',
+                    'also consider',
+                    'latest phones',
+                    'upcoming phones',
+                    'recommended phones',
+                    'other devices',
+                    'compare with'
                 ];
 
                 var shoppingCardRegex = /(?:[₹$€]\s?\d|★|\(\d+\.\d\)|\b100%\s*original\b|\badd to cart\b|\bbuy now\b)/i;
@@ -1317,12 +1384,8 @@ object DisplayComboEngine {
                     var isColonSeriesBlock = /^[A-Za-z0-9 +,&()\/-]{2,68}:\s+\S+/.test(blkRaw) && phoneBrandHint.test(blkRaw);
                     var isSlashModelRun = blkRaw.indexOf('/') !== -1 && phoneBrandHint.test(blkRaw);
                     var isCommaModelRun = blkRaw.indexOf(',') !== -1 && phoneBrandHint.test(blkRaw) && !proseVerbRegex.test(blkRaw);
-                    var isShortSingleModel = blkRaw.length >= 5 && blkRaw.length <= 48 &&
-                        phoneBrandHint.test(blkRaw) && /\d/.test(blkRaw) &&
-                        !proseVerbRegex.test(blkRaw) &&
-                        blkRaw.charAt(blkRaw.length - 1) !== '.' &&
-                        blkRaw.charAt(blkRaw.length - 1) !== ':';
-                    if (!isBulletBlock && !isColonSeriesBlock && !isSlashModelRun && !isCommaModelRun && !isShortSingleModel) continue;
+                    // Strictly exclude stray single-model divs/paragraphs (e.g. "other models from this brand" chips)
+                    if (!isBulletBlock && !isColonSeriesBlock && !isSlashModelRun && !isCommaModelRun) continue;
                     var blkClean = cleanCandidateText(blk);
                     if (blkClean.length < 4 || blkClean.length > 600 || isEcho(blkClean) || isCssLine(blkClean) || referenceDbRegex.test(blkClean)) continue;
                     var blkHeading = findSectionHeadingForListItem(blk);

@@ -79,6 +79,10 @@ private val DIAGONAL_SIZE_INCHES_REGEX = Regex("""(\d{1,2}(?:\.\d{1,2})?)\s*(?:i
 private val WIKI_INCH_REGEX = Regex("""(\d\.\d{1,2})\s*-?\s*inch""", RegexOption.IGNORE_CASE)
 private val QUICK_INCHES_REGEX = Regex("""(\d{1,2}(?:\.\d{1,2})?)\s*(?:["”″]|-?\s*inch(?:es)?)""", RegexOption.IGNORE_CASE)
 private val QUICK_YEAR_REGEX = Regex("""\b(202[0-6]|201[89])\b""")
+private val MODEL_YEAR_EXACT_REGEX = Regex("""\b(201\d|202\d)\b""")
+private val MODEL_REGION_TAG_REGEX = Regex("""\((india|indian|china|cn|global|eu|us|intl|international)\)""", RegexOption.IGNORE_CASE)
+private val GSM_RELEASE_ID_REGEX = Regex("""-(\d{3,6})\.php""", RegexOption.IGNORE_CASE)
+private const val EXTREME_DISPLAY_MISMATCH_INCHES = 0.45
 private val SCREEN_AREA_CM2_REGEX = Regex("""(\d{2,3}(?:\.\d{1,2})?)\s*cm2""", RegexOption.IGNORE_CASE)
 private val BODY_RATIO_PCT_REGEX = Regex("""~?\s*(\d{2}(?:\.\d{1,2})?)%\s*screen-to-body""", RegexOption.IGNORE_CASE)
 private val CURVED_DISPLAY_EXPLICIT_REGEX = Regex(
@@ -799,12 +803,14 @@ class GsmArenaRepository private constructor(context: Context) {
         query: String,
         preferredDetailUrl: String? = null,
         forceRefresh: Boolean = false,
-        resolvedBrandHint: String? = null
+        resolvedBrandHint: String? = null,
+        masterDisplayInches: Double? = null
     ): DeviceSpecEntity? = getOrFetchDeviceSpec(
         query = query,
         preferredDetailUrl = preferredDetailUrl,
         forceRefresh = forceRefresh,
-        resolvedBrandHint = resolvedBrandHint
+        resolvedBrandHint = resolvedBrandHint,
+        masterDisplayInches = masterDisplayInches
     )
 
     suspend fun getDeviceSpecBySlug(
@@ -860,22 +866,43 @@ class GsmArenaRepository private constructor(context: Context) {
         query: String,
         preferredDetailUrl: String? = null,
         forceRefresh: Boolean = false,
-        resolvedBrandHint: String? = null
+        resolvedBrandHint: String? = null,
+        masterDisplayInches: Double? = null
     ): DeviceSpecEntity? = withContext(Dispatchers.IO) {
         purgeLegacyOfflineSeedsOnce()
         val norm = SmartQueryEngine.normalizeQueryForAi(query)
         val cleanModel = norm.coreQuery.ifBlank { query.trim() }
-        val targetKey = SmartQueryEngine.normalizeModelKeyForMatch(cleanModel)
-        if (targetKey.length < 2) return@withContext null
+        val baseKey = SmartQueryEngine.normalizeModelKeyForMatch(cleanModel)
+        if (baseKey.length < 2) return@withContext null
 
+        val targetYear = extractModelYear(query) ?: extractModelYear(cleanModel)
+        val targetKey = buildGenerationCacheKey(query.ifBlank { cleanModel })
         val cleanBrandHint = resolvedBrandHint?.trim()?.takeIf { it.isNotBlank() }
         val normalizedPreferredUrl = preferredDetailUrl?.takeIf { it.isNotBlank() }?.let(::normalizeGsmUrl)
 
-        // 0. Check 0ms in-memory LruCache & Room DeviceSpecDao first
+        fun DeviceSpecEntity.effectiveInchesValue(): Double =
+            verifiedInches?.toDouble()?.takeIf { it > 3.0 } ?: displayInches.takeIf { it > 3.0 } ?: 0.0
+
+        fun DeviceSpecEntity.matchesRequestedGenerationAndSize(): Boolean {
+            if (targetYear != null) {
+                val specYear = extractModelYear(model) ?: extractModelYear(launchDate.orEmpty())
+                if (specYear != null && specYear != targetYear) return false
+            }
+            if (masterDisplayInches != null && masterDisplayInches > 4.0) {
+                val candIn = effectiveInchesValue()
+                if (candIn > 3.0 && abs(candIn - masterDisplayInches) >= EXTREME_DISPLAY_MISMATCH_INCHES) {
+                    return false
+                }
+            }
+            return true
+        }
+
+        // 0. Check 0ms in-memory LruCache & Room DeviceSpecDao first (generation + size aware)
         val memHit = if (!forceRefresh) {
-            specLruCache.get(targetKey)?.let(::sanitizeCachedSpec)
+            (specLruCache.get(targetKey) ?: if (targetKey == baseKey) null else specLruCache.get(baseKey))
+                ?.let(::sanitizeCachedSpec)
                 ?: cleanBrandHint?.let { hint ->
-                    val hintedKey = SmartQueryEngine.normalizeModelKeyForMatch("$hint $cleanModel")
+                    val hintedKey = buildGenerationCacheKey("$hint $cleanModel")
                     specLruCache.get(hintedKey)?.let(::sanitizeCachedSpec)
                 }
         } else {
@@ -883,16 +910,22 @@ class GsmArenaRepository private constructor(context: Context) {
         }
         if (memHit != null &&
             memHit.isCompleteSpec() &&
+            memHit.matchesRequestedGenerationAndSize() &&
             SmartQueryEngine.matchesExactModelVariant(memHit.model, cleanModel, memHit.knownAsList())
         ) {
             prefetchImage(memHit.imageUrl)
             return@withContext memHit
         }
 
-        val cached = findBestLocalSpec(cleanModel, targetKey)?.let(::sanitizeCachedSpec)
+        val cached = (if (targetKey != baseKey) {
+            dao.getByKey(targetKey)?.let(::sanitizeCachedSpec)
+        } else {
+            null
+        } ?: findBestLocalSpec(cleanModel, baseKey)?.let(::sanitizeCachedSpec)
             ?: cleanBrandHint?.let { hint ->
                 findBestLocalSpec("$hint $cleanModel")?.let(::sanitizeCachedSpec)
-            }
+            })
+            ?.takeIf { it.matchesRequestedGenerationAndSize() }
         if (cached != null &&
             !forceRefresh &&
             cached.isCompleteSpec() &&
@@ -911,7 +944,7 @@ class GsmArenaRepository private constructor(context: Context) {
             if (missedAt != null && (System.currentTimeMillis() - missedAt) < NEGATIVE_MISS_TTL_MS) {
                 return@withContext cached
             }
-            // Deduplicate concurrent in-flight fetches for the same normalized key
+            // Deduplicate concurrent in-flight fetches for the same generation-aware key
             inFlightFetches[targetKey]?.let { existingDeferred ->
                 return@withContext existingDeferred.await()
             }
@@ -932,6 +965,12 @@ class GsmArenaRepository private constructor(context: Context) {
 
                 val normalizedCandidates = buildPhotoSearchCandidates(cleanModel)
                 val primaryCandidate = normalizedCandidates.firstOrNull() ?: cleanModel
+                // Keep year token on match target when user/result specifies a generation year (e.g. "(2021)")
+                val matchTargetWithYear = if (targetYear != null && !primaryCandidate.contains(targetYear.toString())) {
+                    "$primaryCandidate ($targetYear)"
+                } else {
+                    primaryCandidate
+                }
 
                 val cascadeQuery = if (extractBrandFromModel(primaryCandidate).isBlank() && !cleanBrandHint.isNullOrBlank()) {
                     "$cleanBrandHint $primaryCandidate"
@@ -939,9 +978,14 @@ class GsmArenaRepository private constructor(context: Context) {
                     primaryCandidate
                 }
 
-                // SCRAPER 1: GSMArena (`res.php3?sSearch=`) — tries normalized candidates (`+` -> ` Plus `, strip parens, strip 4G/5G)
+                // SCRAPER 1: GSMArena (`res.php3?sSearch=`) — generation & display-size aware link selection
                 for (cand in normalizedCandidates) {
                     if (gsmBlocked.get()) break
+                    val candTarget = if (targetYear != null && !cand.contains(targetYear.toString())) {
+                        "$cand ($targetYear)"
+                    } else {
+                        cand
+                    }
                     val gsmHit = withTimeoutOrNull(CASCADE_SOURCE_TIMEOUT_MS) {
                         fetchSpecFromGsmArenaSource(
                             cleanModel = cand,
@@ -950,14 +994,19 @@ class GsmArenaRepository private constructor(context: Context) {
                             } else null,
                             cached = accumulated,
                             gsmBlocked = gsmBlocked,
-                            resolvedBrandHint = cleanBrandHint
+                            resolvedBrandHint = cleanBrandHint,
+                            targetQueryOverride = candTarget,
+                            masterDisplayInches = masterDisplayInches
                         )
+                    }
+                    if (gsmHit != null && !gsmHit.matchesRequestedGenerationAndSize()) {
+                        continue
                     }
                     accumulated = mergeSpecs(accumulated, gsmHit)
                     if (accumulated != null && isTrustedDeviceImageUrl(accumulated.imageUrl)) break
                 }
 
-                // SCRAPER 2: Smartprix Fallback — also tries normalized candidates when photo/spec is missing
+                // SCRAPER 2: Smartprix Fallback — also generation & display-size aware
                 if (accumulated == null || !accumulated.isCompleteSpec()) {
                     val smartprixCandidates = buildList {
                         accumulated?.model?.takeIf { it.isNotBlank() }?.let { add(it) }
@@ -965,15 +1014,22 @@ class GsmArenaRepository private constructor(context: Context) {
                         normalizedCandidates.forEach { if (!contains(it)) add(it) }
                     }.distinct().take(3)
                     for (cand in smartprixCandidates) {
+                        val candTarget = if (targetYear != null && !cand.contains(targetYear.toString())) {
+                            "$cand ($targetYear)"
+                        } else {
+                            cand
+                        }
                         val smartprixHit = withTimeoutOrNull(6_000L) {
                             fetchSpecFromSmartprix(
                                 query = cand,
-                                targetQueryForMatch = cand,
+                                targetQueryForMatch = candTarget,
                                 partialSpec = accumulated,
-                                resolvedBrandHint = cleanBrandHint
+                                resolvedBrandHint = cleanBrandHint,
+                                masterDisplayInches = masterDisplayInches
                             )
                         }
                         if (smartprixHit != null &&
+                            smartprixHit.matchesRequestedGenerationAndSize() &&
                             SmartQueryEngine.matchesExactModelVariant(
                                 candidate = smartprixHit.model,
                                 targetModel = cand,
@@ -982,6 +1038,44 @@ class GsmArenaRepository private constructor(context: Context) {
                         ) {
                             accumulated = mergeSpecs(accumulated, smartprixHit)
                             if (isTrustedDeviceImageUrl(accumulated?.imageUrl)) break
+                        }
+                    }
+                }
+
+                // If a fetched spec conflicts wildly with Master Model diagonal (e.g. old 4.50" vs 6.58"),
+                // retry with explicit modern year queries (2025 -> 2021) preferring the newest matching release.
+                if (masterDisplayInches != null && masterDisplayInches > 4.0) {
+                    val currentInches = accumulated?.effectiveInchesValue() ?: 0.0
+                    val needsModernRetry = accumulated == null ||
+                        (currentInches > 3.0 && abs(currentInches - masterDisplayInches) >= EXTREME_DISPLAY_MISMATCH_INCHES)
+                    if (needsModernRetry) {
+                        var retryHit: DeviceSpecEntity? = null
+                        val yearsToTry = if (targetYear != null) listOf(targetYear) else listOf(2025, 2024, 2023, 2022, 2021)
+                        for (yr in yearsToTry) {
+                            if (gsmBlocked.get()) break
+                            val yearQuery = "$primaryCandidate $yr"
+                            val hit = withTimeoutOrNull(CASCADE_SOURCE_TIMEOUT_MS) {
+                                fetchSpecViaResPhp3(
+                                    searchQuery = yearQuery,
+                                    targetQueryForMatch = matchTargetWithYear,
+                                    fallback = null,
+                                    gsmBlocked = gsmBlocked,
+                                    masterDisplayInches = masterDisplayInches
+                                )
+                            }
+                            if (hit != null) {
+                                val hitIn = hit.effectiveInchesValue()
+                                if (hitIn > 3.0 && abs(hitIn - masterDisplayInches) < EXTREME_DISPLAY_MISMATCH_INCHES) {
+                                    retryHit = hit
+                                    break
+                                }
+                            }
+                        }
+                        if (retryHit != null) {
+                            accumulated = retryHit
+                        } else if (currentInches > 3.0 && abs(currentInches - masterDisplayInches) >= EXTREME_DISPLAY_MISMATCH_INCHES) {
+                            // Never return or cache the wrong old generation's photo/specs
+                            accumulated = null
                         }
                     }
                 }
@@ -999,6 +1093,7 @@ class GsmArenaRepository private constructor(context: Context) {
                         )
                     }
                     if (deviceSpecsHit != null &&
+                        deviceSpecsHit.matchesRequestedGenerationAndSize() &&
                         SmartQueryEngine.matchesExactModelVariant(
                             candidate = deviceSpecsHit.model,
                             targetModel = primaryCandidate,
@@ -1009,20 +1104,37 @@ class GsmArenaRepository private constructor(context: Context) {
                     }
                 }
 
-                accumulated
+                // Final safety gate: never return/persist a wildly conflicting old-generation spec
+                if (accumulated != null && !accumulated.matchesRequestedGenerationAndSize()) {
+                    null
+                } else {
+                    accumulated
+                }
             }
 
             val resolved = fetched?.let(::sanitizeCachedSpec)
             val result = if (resolved != null) {
                 negativeMissCache.remove(targetKey)
-                val withHistoryVotes = if (cached != null && cached.modelKey == resolved.modelKey) {
-                    resolved.copy(
+                val resolvedGenKey = buildGenerationCacheKey(
+                    if (targetYear != null && extractModelYear(resolved.model) == null) {
+                        "${resolved.model} ($targetYear)"
+                    } else {
+                        resolved.model
+                    }
+                )
+                val keyedResolved = if (resolved.modelKey != resolvedGenKey) {
+                    resolved.copy(modelKey = resolvedGenKey)
+                } else {
+                    resolved
+                }
+                val withHistoryVotes = if (cached != null && cached.modelKey == keyedResolved.modelKey) {
+                    keyedResolved.copy(
                         fitYesCount = cached.fitYesCount,
                         fitNoCount = cached.fitNoCount,
                         excludedModelsJson = cached.excludedModelsJson
                     )
                 } else {
-                    resolved
+                    keyedResolved
                 }
                 specLruCache.put(targetKey, withHistoryVotes)
                 specLruCache.put(withHistoryVotes.modelKey, withHistoryVotes)
@@ -1073,7 +1185,9 @@ class GsmArenaRepository private constructor(context: Context) {
         preferredDetailUrl: String?,
         cached: DeviceSpecEntity?,
         gsmBlocked: AtomicBoolean,
-        resolvedBrandHint: String? = null
+        resolvedBrandHint: String? = null,
+        targetQueryOverride: String? = null,
+        masterDisplayInches: Double? = null
     ): DeviceSpecEntity? {
         val directUrl = preferredDetailUrl
             ?: cached?.gsmArenaUrl?.takeIf { it.contains("gsmarena.com", ignoreCase = true) }?.let(::normalizeGsmUrl)
@@ -1083,12 +1197,14 @@ class GsmArenaRepository private constructor(context: Context) {
             if (gsmBlocked.get()) return null
         }
 
+        val matchTarget = targetQueryOverride ?: cleanModel
         // Attempt 1: query res.php3?sSearch= with the searched model
         val primaryHit = fetchSpecViaResPhp3(
             searchQuery = cleanModel,
-            targetQueryForMatch = cleanModel,
+            targetQueryForMatch = matchTarget,
             fallback = cached,
-            gsmBlocked = gsmBlocked
+            gsmBlocked = gsmBlocked,
+            masterDisplayInches = masterDisplayInches
         )
         if (primaryHit != null || gsmBlocked.get()) {
             return primaryHit
@@ -1104,7 +1220,8 @@ class GsmArenaRepository private constructor(context: Context) {
                     searchQuery = brandedQuery,
                     targetQueryForMatch = brandedQuery,
                     fallback = cached,
-                    gsmBlocked = gsmBlocked
+                    gsmBlocked = gsmBlocked,
+                    masterDisplayInches = masterDisplayInches
                 )
             }
         }
@@ -1115,7 +1232,8 @@ class GsmArenaRepository private constructor(context: Context) {
         searchQuery: String,
         targetQueryForMatch: String,
         fallback: DeviceSpecEntity?,
-        gsmBlocked: AtomicBoolean
+        gsmBlocked: AtomicBoolean,
+        masterDisplayInches: Double? = null
     ): DeviceSpecEntity? {
         if (gsmBlocked.get()) return null
         val encoded = URLEncoder.encode(searchQuery.trim(), "UTF-8")
@@ -1169,7 +1287,11 @@ class GsmArenaRepository private constructor(context: Context) {
 
                 // Step 1B: Search Results Link Selection across all 3 GSMArena selectors
                 val links = extractSearchResultLinks(html)
-                selectedLink = pickExactVariantSearchLink(targetQueryForMatch, links)
+                selectedLink = pickExactVariantSearchLink(
+                    query = targetQueryForMatch,
+                    links = links,
+                    masterDisplayInches = masterDisplayInches
+                )
             }
 
             if (directParsedSpec != null) {
@@ -1188,12 +1310,13 @@ class GsmArenaRepository private constructor(context: Context) {
             // If step 2 failed transiently but we already have the exact title + thumbnail from search results
             val safeThumb = normalizeTrustedImageUrl(chosen.thumbnailUrl, GSM_BASE_URL)
             if (safeThumb.isNotBlank()) {
-                val key = SmartQueryEngine.normalizeModelKeyForMatch(chosen.title)
+                val key = buildGenerationCacheKey(chosen.title)
                 DeviceSpecEntity(
                     modelKey = key,
                     model = chosen.title,
                     brand = extractBrandFromModel(chosen.title),
-                    deviceType = DeviceSpecEntity.inferDeviceType(chosen.title),
+                    deviceType = DeviceSpecEntity.inferDeviceType(chosen.title, chosen.displayInches),
+                    displayInches = chosen.displayInches,
                     cutoutType = "",
                     imageUrl = safeThumb,
                     gsmArenaUrl = chosen.url,
@@ -1223,16 +1346,17 @@ class GsmArenaRepository private constructor(context: Context) {
         query: String,
         targetQueryForMatch: String,
         partialSpec: DeviceSpecEntity?,
-        resolvedBrandHint: String? = null
+        resolvedBrandHint: String? = null,
+        masterDisplayInches: Double? = null
     ): DeviceSpecEntity? {
-        val primary = querySmartprixOnce(query, targetQueryForMatch, partialSpec)
+        val primary = querySmartprixOnce(query, targetQueryForMatch, partialSpec, masterDisplayInches)
         if (primary != null) return primary
 
         val hint = resolvedBrandHint?.trim().orEmpty()
         if (hint.isNotBlank() && extractBrandFromModel(query).isBlank()) {
             val branded = "$hint $query".trim()
             if (!branded.equals(query, ignoreCase = true)) {
-                return querySmartprixOnce(branded, branded, partialSpec)
+                return querySmartprixOnce(branded, branded, partialSpec, masterDisplayInches)
             }
         }
         return null
@@ -1241,7 +1365,8 @@ class GsmArenaRepository private constructor(context: Context) {
     private suspend fun querySmartprixOnce(
         searchQuery: String,
         targetQueryForMatch: String,
-        partialSpec: DeviceSpecEntity?
+        partialSpec: DeviceSpecEntity?,
+        masterDisplayInches: Double? = null
     ): DeviceSpecEntity? {
         val encoded = URLEncoder.encode(searchQuery.trim(), "UTF-8")
         val searchUrl = "${SMARTPRIX_BASE_URL}mobiles/?q=$encoded"
@@ -1254,7 +1379,11 @@ class GsmArenaRepository private constructor(context: Context) {
         ) ?: return null
 
         val cards = extractSmartprixSearchCards(searchHtml)
-        val chosen = pickExactSmartprixCard(targetQueryForMatch, cards) ?: return null
+        val chosen = pickExactSmartprixCard(
+            query = targetQueryForMatch,
+            cards = cards,
+            masterDisplayInches = masterDisplayInches
+        ) ?: return null
 
         // Parse summary specs immediately from search card so we still return photo + inches/cutout
         // even if the product detail request times out
@@ -2112,7 +2241,9 @@ class GsmArenaRepository private constructor(context: Context) {
     internal data class GsmSearchResultLink(
         val title: String,
         val url: String,
-        val thumbnailUrl: String
+        val thumbnailUrl: String,
+        val year: Int? = null,
+        val displayInches: Double = 0.0
     )
 
     companion object {
@@ -2122,6 +2253,37 @@ class GsmArenaRepository private constructor(context: Context) {
         fun getInstance(context: Context): GsmArenaRepository {
             return instance ?: synchronized(this) {
                 instance ?: GsmArenaRepository(context.applicationContext).also { instance = it }
+            }
+        }
+
+        internal fun extractModelYear(text: String): Int? =
+            MODEL_YEAR_EXACT_REGEX.find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()
+
+        internal fun extractModelRegionTag(text: String): String? =
+            MODEL_REGION_TAG_REGEX.find(text)?.groupValues?.getOrNull(1)?.uppercase(Locale.ROOT)?.let { raw ->
+                when (raw) {
+                    "INDIAN", "IN" -> "INDIA"
+                    "CN" -> "CHINA"
+                    "INTERNATIONAL" -> "INTL"
+                    else -> raw
+                }
+            }
+
+        internal fun extractGsmReleaseId(url: String): Int =
+            GSM_RELEASE_ID_REGEX.find(url)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+
+        /**
+         * Generation- and region-aware cache key so `Model (2021)` or `Model (China)` never
+         * overwrites (or gets overwritten by) an older/different release sharing the same base name.
+         */
+        internal fun buildGenerationCacheKey(rawModel: String): String {
+            val base = SmartQueryEngine.normalizeModelKeyForMatch(rawModel)
+            val year = extractModelYear(rawModel)
+            val region = extractModelRegionTag(rawModel)
+            return buildString {
+                append(base)
+                if (year != null) append("_Y").append(year)
+                if (!region.isNullOrBlank()) append("_R").append(region)
             }
         }
 
@@ -2177,6 +2339,13 @@ class GsmArenaRepository private constructor(context: Context) {
                     if (title.length < 2) continue
 
                     val imgEl = a.selectFirst("img")
+                    val imgTitle = imgEl?.attr("title")?.trim().orEmpty()
+                    val parsedYear = extractModelYear(title)
+                        ?: extractModelYear(imgTitle)
+                        ?: extractModelYear(fullUrl)
+                    val parsedInches = QUICK_INCHES_REGEX.find(imgTitle)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+                        ?: 0.0
+
                     val rawThumb = imgEl?.absUrl("src")?.trim().orEmpty()
                         .ifBlank { imgEl?.attr("src")?.trim().orEmpty() }
                         .ifBlank { imgEl?.absUrl("data-src")?.trim().orEmpty() }
@@ -2185,33 +2354,82 @@ class GsmArenaRepository private constructor(context: Context) {
                         .takeIf { isTrustedDeviceImageUrl(it) }
                         .orEmpty()
 
-                    out.add(GsmSearchResultLink(title = title, url = fullUrl, thumbnailUrl = thumbHttps))
+                    out.add(
+                        GsmSearchResultLink(
+                            title = title,
+                            url = fullUrl,
+                            thumbnailUrl = thumbHttps,
+                            year = parsedYear,
+                            displayInches = parsedInches
+                        )
+                    )
                 }
             }
             return out
         }
 
         /**
-         * Exact Variant Link Picker: selects ONLY the link whose device title matches the exact
-         * searched variant (e.g., `"vivo T5"` or `"T5"` picks `"vivo T5"`, never `"vivo T5 Pro"`
-         * or `"vivo T5x"`).
+         * Generation- & Display-Size-Aware Exact Variant Link Picker:
+         * - When [query] includes an explicit year (e.g. `(2021)`), prioritizes that exact year.
+         * - Otherwise, prefers the candidate whose display size is closest to [masterDisplayInches]
+         *   (when known) and the **newest release** (year descending, then highest GSMArena ID).
+         * - Never blindly picks the oldest / shortest result `[0]`.
          */
         internal fun pickExactVariantSearchLink(
             query: String,
-            links: List<GsmSearchResultLink>
+            links: List<GsmSearchResultLink>,
+            masterDisplayInches: Double? = null
         ): GsmSearchResultLink? {
             if (links.isEmpty()) return null
             val exactMatches = links.filter { link ->
                 SmartQueryEngine.matchesExactModelVariant(link.title, query)
             }
             if (exactMatches.isEmpty()) return null
+            val targetYear = extractModelYear(query)
             val targetCanonical = SmartQueryEngine.canonicalVariantKey(query)
-            return exactMatches.sortedWith(
-                compareByDescending<GsmSearchResultLink> {
-                    if (SmartQueryEngine.canonicalVariantKey(it.title) == targetCanonical) 1 else 0
+            val pool = if (targetYear != null) {
+                val sameYear = exactMatches.filter { link ->
+                    (link.year ?: extractModelYear(link.title) ?: extractModelYear(link.url)) == targetYear
                 }
-                    .thenBy { it.title.length }
+                if (sameYear.isNotEmpty()) sameYear else exactMatches
+            } else {
+                exactMatches
+            }
+
+            fun sizeMatchTier(link: GsmSearchResultLink): Int {
+                if (masterDisplayInches == null || masterDisplayInches <= 4.0) return 0
+                if (link.displayInches <= 3.5) return 1 // unknown size — allow scraping to verify
+                val diff = abs(link.displayInches - masterDisplayInches)
+                return when {
+                    diff <= 0.12 -> 3
+                    diff < EXTREME_DISPLAY_MISMATCH_INCHES -> 2
+                    else -> -1 // wild mismatch (e.g. 4.50" vs 6.58")
+                }
+            }
+
+            return pool.sortedWith(
+                compareByDescending<GsmSearchResultLink> { link ->
+                    if (targetYear != null &&
+                        (link.year ?: extractModelYear(link.title) ?: extractModelYear(link.url)) == targetYear
+                    ) 1 else 0
+                }
+                    .thenByDescending { link -> sizeMatchTier(link) }
+                    .thenBy { link ->
+                        if (masterDisplayInches != null && masterDisplayInches > 4.0 && link.displayInches > 3.5) {
+                            abs(link.displayInches - masterDisplayInches)
+                        } else {
+                            99.0
+                        }
+                    }
+                    .thenByDescending { link ->
+                        link.year ?: extractModelYear(link.title) ?: extractModelYear(link.url) ?: 0
+                    }
+                    .thenByDescending { link -> extractGsmReleaseId(link.url) }
+                    .thenByDescending { link ->
+                        if (SmartQueryEngine.canonicalVariantKey(link.title) == targetCanonical) 1 else 0
+                    }
                     .thenByDescending { if (it.thumbnailUrl.isNotBlank()) 1 else 0 }
+                    .thenBy { it.title.length }
             ).firstOrNull()
         }
 
@@ -2412,7 +2630,7 @@ class GsmArenaRepository private constructor(context: Context) {
             parseKnownAsPhrases(commentAndVersionText, title).forEach { knownAs.add(it) }
             parseMiscModelCodes(miscModelsText, title).forEach { knownAs.add(it) }
 
-            val key = SmartQueryEngine.normalizeModelKeyForMatch(title)
+            val key = buildGenerationCacheKey(title)
             return DeviceSpecEntity(
                 modelKey = key,
                 model = title,
@@ -2580,26 +2798,68 @@ class GsmArenaRepository private constructor(context: Context) {
         }
 
         /**
-         * Exact Variant Link Picker for Smartprix: selects ONLY the product card matching the
-         * exact searched model variant (e.g. `"vivo T5"` selects `"Vivo T5"`, never `"Vivo T5 Pro"`
-         * or `"Vivo T5x"`).
+         * Generation- & Display-Size-Aware Exact Variant Picker for Smartprix:
+         * - Matches exact year when [query] specifies one (e.g. `(2021)`).
+         * - Otherwise prefers closest display size to [masterDisplayInches] and newest release year.
          */
         internal fun pickExactSmartprixCard(
             query: String,
-            cards: List<SmartprixProductCard>
+            cards: List<SmartprixProductCard>,
+            masterDisplayInches: Double? = null
         ): SmartprixProductCard? {
             if (cards.isEmpty()) return null
             val exactMatches = cards.filter { card ->
                 SmartQueryEngine.matchesExactModelVariant(card.title, query)
             }
             if (exactMatches.isEmpty()) return null
+            val targetYear = extractModelYear(query)
             val targetCanonical = SmartQueryEngine.canonicalVariantKey(query)
-            return exactMatches.sortedWith(
-                compareByDescending<SmartprixProductCard> {
-                    if (SmartQueryEngine.canonicalVariantKey(it.title) == targetCanonical) 1 else 0
+            val pool = if (targetYear != null) {
+                val sameYear = exactMatches.filter { card ->
+                    (extractModelYear(card.title) ?: extractModelYear(card.summaryText)) == targetYear
                 }
-                    .thenBy { it.title.length }
+                if (sameYear.isNotEmpty()) sameYear else exactMatches
+            } else {
+                exactMatches
+            }
+
+            fun cardInches(card: SmartprixProductCard): Double =
+                DISPLAY_INCHES_REGEX.find(card.summaryText)?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: 0.0
+
+            fun cardYear(card: SmartprixProductCard): Int =
+                extractModelYear(card.title) ?: extractModelYear(card.summaryText) ?: 0
+
+            fun sizeMatchTier(card: SmartprixProductCard): Int {
+                if (masterDisplayInches == null || masterDisplayInches <= 4.0) return 0
+                val inches = cardInches(card)
+                if (inches <= 3.5) return 1
+                val diff = abs(inches - masterDisplayInches)
+                return when {
+                    diff <= 0.12 -> 3
+                    diff < EXTREME_DISPLAY_MISMATCH_INCHES -> 2
+                    else -> -1
+                }
+            }
+
+            return pool.sortedWith(
+                compareByDescending<SmartprixProductCard> { card ->
+                    if (targetYear != null && cardYear(card) == targetYear) 1 else 0
+                }
+                    .thenByDescending { sizeMatchTier(it) }
+                    .thenBy { card ->
+                        val inches = cardInches(card)
+                        if (masterDisplayInches != null && masterDisplayInches > 4.0 && inches > 3.5) {
+                            abs(inches - masterDisplayInches)
+                        } else {
+                            99.0
+                        }
+                    }
+                    .thenByDescending { cardYear(it) }
+                    .thenByDescending {
+                        if (SmartQueryEngine.canonicalVariantKey(it.title) == targetCanonical) 1 else 0
+                    }
                     .thenByDescending { if (it.thumbnailUrl.isNotBlank()) 1 else 0 }
+                    .thenBy { it.title.length }
             ).firstOrNull()
         }
 
@@ -2889,7 +3149,7 @@ class GsmArenaRepository private constructor(context: Context) {
             val indiaPrice = extractSmartprixIndiaPrice(doc, card?.price)
                 ?: fallback?.indiaPrice
 
-            val key = SmartQueryEngine.normalizeModelKeyForMatch(rawTitle)
+            val key = buildGenerationCacheKey(rawTitle)
             return DeviceSpecEntity(
                 modelKey = key,
                 model = rawTitle,
@@ -3053,7 +3313,7 @@ class GsmArenaRepository private constructor(context: Context) {
             ) ?: partialSpec?.networkSupport
 
             return DeviceSpecEntity(
-                modelKey = SmartQueryEngine.normalizeModelKeyForMatch(pageTitle).ifBlank { best?.modelKey ?: "" },
+                modelKey = buildGenerationCacheKey(pageTitle).ifBlank { best?.modelKey ?: "" },
                 model = pageTitle,
                 brand = extractBrandFromModel(pageTitle).ifBlank { best?.brand.orEmpty() },
                 deviceType = resolvedType,

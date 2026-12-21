@@ -737,7 +737,7 @@ class DisplayComboEngineTest {
         assertEquals(listOf("V2456A"), result.partCodes)
 
         val names = result.compatibleModels.map { it.name }
-        assertTrue("Expected Vivo Y300 Pro+ 5G (China variant) preserved verbatim, got $names", names.contains("Vivo Y300 Pro+ 5G (China variant)"))
+        assertFalse("Expected 'variant' junk string dropped from $names", names.contains("Vivo Y300 Pro+ 5G (China variant)"))
         assertTrue("Expected Vivo Y300 Pro+ 5G (India) preserved verbatim, got $names", names.contains("Vivo Y300 Pro+ 5G (India)"))
         assertTrue("Expected Vivo Y29 (4G / 5G) preserved verbatim, got $names", names.contains("Vivo Y29 (4G / 5G)"))
 
@@ -982,5 +982,117 @@ class DisplayComboEngineTest {
         )
         assertTrue(ccExtracted.contains("FPC-A5401"))
         assertTrue(ccExtracted.contains("SUB-V240"))
+    }
+
+    @Test
+    fun cleanModelNames_dropDescriptiveJunkAndStandaloneCodes_keepTrailingIndiaRegion() {
+        val bullets = listOf(
+            "Vivo Y58 5G (India)",
+            "India Vivo T2x",
+            "Vivo T2x code",
+            "Vivo T2x variant",
+            "Vivo T2x listing",
+            "Vivo T2x listings",
+            "Vivo T2x family",
+            "Vivo T2x sibling",
+            "Vivo T2x series",
+            "Vivo T2x page",
+            "Vivo T2x specification",
+            "Vivo T2x specific",
+            "Vivo T2x guide",
+            "Vivo T2x chart",
+            "Vivo T2x list",
+            "Vivo T2x model",
+            "Vivo T2x models",
+            "B-X7",
+            "V2407",
+            "Vivo B-X7",
+            "OPPO CPH2725"
+        )
+        val result = DisplayComboParser.extractComboResultForPart(
+            rawText = bullets.joinToString("\n"),
+            queryModel = "Vivo Y56 5G",
+            sparePart = SparePartType.BATTERY,
+            sourceUrl = "https://www.google.com/search?q=test&udm=50",
+            bullets = bullets
+        )
+        val names = result.compatibleModels.map { it.name }
+        assertEquals(listOf("Vivo Y58 5G (India)"), names)
+        assertTrue(result.partCodes.contains("B-X7"))
+        assertFalse(DisplayComboParser.isValidDeviceModelName("Vivo T2x display frame"))
+        assertFalse(DisplayComboParser.isValidDeviceModelName("Vivo T2x battery"))
+        assertFalse(DisplayComboParser.isValidDeviceModelName("Vivo T2x charging board"))
+    }
+
+    @Test
+    fun hardwareCompatibilityGate_enforcesStrictCoverAndDisplayDeltas() {
+        val master = DeviceSpecEntity(
+            modelKey = "MASTER",
+            model = "Master Phone",
+            brand = "Vivo",
+            displayInches = 6.58,
+            heightMm = 164.0,
+            widthMm = 76.0,
+            thicknessMm = 8.0f,
+            lastUpdated = 0L
+        )
+        val exactCover = master.copy(modelKey = "EXACT", displayInches = 6.52, heightMm = 164.8, widthMm = 76.8, thicknessMm = 8.9f)
+        val badInchCover = master.copy(modelKey = "BAD_IN", displayInches = 6.49, heightMm = 164.0, widthMm = 76.0, thicknessMm = 8.0f)
+        val badHeightCover = master.copy(modelKey = "BAD_H", displayInches = 6.58, heightMm = 165.5, widthMm = 76.0, thicknessMm = 8.0f)
+        val badWidthCover = master.copy(modelKey = "BAD_W", displayInches = 6.58, heightMm = 164.0, widthMm = 77.5, thicknessMm = 8.0f)
+        val badThickCover = master.copy(modelKey = "BAD_T", displayInches = 6.58, heightMm = 164.0, widthMm = 76.0, thicknessMm = 9.2f)
+
+        assertTrue(DisplayComboEngine.passesHardwareCompatibilityGate(SparePartType.BACK_COVER, master, null))
+        assertTrue(DisplayComboEngine.passesHardwareCompatibilityGate(SparePartType.BACK_COVER, master, exactCover))
+        assertFalse(DisplayComboEngine.passesHardwareCompatibilityGate(SparePartType.BACK_COVER, master, badInchCover))
+        assertFalse(DisplayComboEngine.passesHardwareCompatibilityGate(SparePartType.FLIP_COVER, master, badHeightCover))
+        assertFalse(DisplayComboEngine.passesHardwareCompatibilityGate(SparePartType.BACK_COVER, master, badWidthCover))
+        assertFalse(DisplayComboEngine.passesHardwareCompatibilityGate(SparePartType.BACK_COVER, master, badThickCover))
+
+        val okDisplay = master.copy(modelKey = "OK_DISP", displayInches = 6.72)
+        val badDisplay = master.copy(modelKey = "BAD_DISP", displayInches = 6.75)
+        assertTrue(DisplayComboEngine.passesHardwareCompatibilityGate(SparePartType.DISPLAY, master, okDisplay))
+        assertFalse(DisplayComboEngine.passesHardwareCompatibilityGate(SparePartType.DISPLAY, master, badDisplay))
+        // Non-display/non-cover spare parts are unaffected by screen-size delta
+        assertTrue(DisplayComboEngine.passesHardwareCompatibilityGate(SparePartType.BATTERY, master, badDisplay))
+    }
+
+    @Test
+    fun gsmArenaReleaseSelection_prefersRequestedYearOrNewestMatchingSizeAndSeparatesCacheKeys() {
+        val old2015 = GsmArenaRepository.GsmSearchResultLink(
+            title = "Vivo Y21",
+            url = "https://www.gsmarena.com/vivo_y21-7905.php",
+            thumbnailUrl = "https://fdn2.gsmarena.com/vv/bigpic/old.jpg",
+            year = 2015,
+            displayInches = 4.50
+        )
+        val newer2021 = GsmArenaRepository.GsmSearchResultLink(
+            title = "Vivo Y21",
+            url = "https://www.gsmarena.com/vivo_y21-11063.php",
+            thumbnailUrl = "https://fdn2.gsmarena.com/vv/bigpic/new.jpg",
+            year = 2021,
+            displayInches = 6.51
+        )
+        // Explicit year matches 2021 even when 2015 is listed first
+        val pickedByYear = GsmArenaRepository.pickExactVariantSearchLink(
+            query = "Vivo Y21 (2021)",
+            links = listOf(old2015, newer2021)
+        )
+        assertEquals(newer2021.url, pickedByYear?.url)
+
+        // Without explicit year, prefers closest displayInches to master + newest release ID
+        val pickedBySize = GsmArenaRepository.pickExactVariantSearchLink(
+            query = "Vivo Y21",
+            links = listOf(old2015, newer2021),
+            masterDisplayInches = 6.52
+        )
+        assertEquals(newer2021.url, pickedBySize?.url)
+
+        // Generation/region cache keys stay distinct
+        val baseKey = GsmArenaRepository.buildGenerationCacheKey("Vivo Y21")
+        val yearKey = GsmArenaRepository.buildGenerationCacheKey("Vivo Y21 (2021)")
+        val indiaKey = GsmArenaRepository.buildGenerationCacheKey("Vivo Y21 (India)")
+        val chinaKey = GsmArenaRepository.buildGenerationCacheKey("Vivo Y21 (China)")
+        assertEquals(4, setOf(baseKey, yearKey, indiaKey, chinaKey).size)
     }
 }

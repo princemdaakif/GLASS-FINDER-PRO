@@ -201,8 +201,16 @@ private fun hasSheetMasterDimensionMismatch(
     masterSpec: DeviceSpecEntity?,
     candidateSpec: DeviceSpecEntity?
 ): Boolean {
-    val masterDims = masterSpec?.extractBodyDimensionsMm() ?: return false
-    val candDims = candidateSpec?.extractBodyDimensionsMm() ?: return false
+    if (masterSpec == null || candidateSpec == null) return false
+    val mIn = masterSpec.verifiedInches?.toDouble()?.takeIf { it > 3.5 }
+        ?: masterSpec.displayInches.takeIf { it > 3.5 }
+    val cIn = candidateSpec.verifiedInches?.toDouble()?.takeIf { it > 3.5 }
+        ?: candidateSpec.displayInches.takeIf { it > 3.5 }
+    if (mIn != null && cIn != null && abs(cIn - mIn) > 0.08) {
+        return true
+    }
+    val masterDims = masterSpec.extractBodyDimensionsMm() ?: return false
+    val candDims = candidateSpec.extractBodyDimensionsMm() ?: return false
     val hDiff = abs(candDims.heightMm - masterDims.heightMm)
     val wDiff = abs(candDims.widthMm - masterDims.widthMm)
     val tDiff = if (masterDims.thicknessMm != null && candDims.thicknessMm != null) {
@@ -257,9 +265,18 @@ fun DeviceSpecActionSheet(
         }
         isHydrating = true
         val lookupSlug = DisplayComboParser.buildLookupSlug(model.name).ifBlank { model.name }
+        val masterInches = if (sparePart == SparePartType.DISPLAY || sparePart.isCover) {
+            masterSpec?.let { ms ->
+                ms.verifiedInches?.toDouble()?.takeIf { it > 3.5 } ?: ms.displayInches.takeIf { it > 3.5 }
+            }
+        } else {
+            null
+        }
         val fetched = try {
             withContext(Dispatchers.IO) {
-                runCatching { gsmRepo.getOrFetchDeviceSpec(lookupSlug) }.getOrNull()
+                runCatching {
+                    gsmRepo.getOrFetchDeviceSpec(lookupSlug, masterDisplayInches = masterInches)
+                }.getOrNull()
             }
         } catch (ce: CancellationException) {
             throw ce

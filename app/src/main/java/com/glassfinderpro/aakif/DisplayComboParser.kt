@@ -388,7 +388,20 @@ object DisplayComboParser {
         "sources & citations",
         "web sources",
         "related searches",
-        "people also ask"
+        "people also ask",
+        "other models from",
+        "more from this brand",
+        "more models from",
+        "similar phones",
+        "popular phones",
+        "you may also like",
+        "explore more",
+        "also consider",
+        "latest phones",
+        "upcoming phones",
+        "recommended phones",
+        "other devices",
+        "compare with"
     )
 
     private val CONVERSATIONAL_NOTE_REJECTIONS = listOf(
@@ -463,6 +476,18 @@ object DisplayComboParser {
     )
     private val STRICT_ACCESSORY_PRODUCT_REGEX = Regex(
         """\b(?:back\s+cover|flip\s+cover|case|pouch|bumper|tempered\s+glass|screen\s+guard|charger|cable|skin|film)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val BANNED_DESCRIPTIVE_MODEL_WORDS_REGEX = Regex(
+        """\b(?:code|codes|variant|variants|listing|listings|family|sibling|siblings|series|page|specification|specifications|specific|frame|frames|display|combo|folder|battery|board|guide|chart|list|model|models)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val INDIA_GLUED_OUTSIDE_PAREN_REGEX = Regex(
+        """\bindia\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val LEADING_INDIA_PREFIX_REGEX = Regex(
+        """^india\s+""",
         RegexOption.IGNORE_CASE
     )
     private val SPARE_PART_SUFFIX_WORDS_REGEX = Regex(
@@ -1003,12 +1028,29 @@ object DisplayComboParser {
             if (resultsByKey.size >= 250) break
         }
         // Priority 2: fallback lines from cleaned non-echo answer text (tracking headings as we scan)
+        // When structured DOM bullets/tables are already present, only accept explicit list/colon/multi-model lines
+        // so unrelated snippet titles or "other models from this brand" mentions never sneak in.
+        val hasStructuredBullets = effectiveStructuredBullets.isNotEmpty()
         if (resultsByKey.size < 250) {
             var currentHeading = ""
             for (line in cleanedLines) {
                 if (isHeadingLine(line)) {
                     currentHeading = line
                     continue
+                }
+                if (isSkippedHeading(currentHeading)) continue
+                if (hasStructuredBullets) {
+                    val isExplicitStructured = TEXT_BULLET_PREFIX_REGEX.containsMatchIn(line) ||
+                        line.startsWith("•") || line.startsWith("-") ||
+                        line.startsWith("▪") || line.startsWith("▸") ||
+                        line.contains('|') || line.contains('/') || line.contains(',') ||
+                        (line.contains(':') && PHONE_BRAND_REGEX.containsMatchIn(line))
+                    if (!isExplicitStructured) {
+                        if (isGenuineTechnicianNote(line, isCoverPart = isCoverPart) && noteLines.size < 2) {
+                            noteLines.add(cleanBulletPrefix(line))
+                        }
+                        continue
+                    }
                 }
                 consumeCandidateLine(line, currentHeading, fromDomBullet = false)
                 if (resultsByKey.size >= 250) break
@@ -1819,6 +1861,9 @@ object DisplayComboParser {
         if (trimmed.contains(':')) return false
         if (containsCssSyntax(trimmed)) return false
         if (ACCESSORY_WORDS_REGEX.containsMatchIn(trimmed)) return false
+        if (BANNED_DESCRIPTIVE_MODEL_WORDS_REGEX.containsMatchIn(trimmed)) return false
+        if (LEADING_INDIA_PREFIX_REGEX.containsMatchIn(trimmed)) return false
+        if (isKnownOemPartCode(trimmed) || isRealHardwareOrModelSku(trimmed) || looksLikePartCode(trimmed)) return false
         return normalizeCandidateModel(trimmed) != null
     }
 
@@ -2032,6 +2077,9 @@ object DisplayComboParser {
         if (MAH_VALUE_REGEX.containsMatchIn(working)) return null
         if (containsJunk(working)) return null
         if (ACCESSORY_WORDS_REGEX.containsMatchIn(working)) return null
+        if (BANNED_DESCRIPTIVE_MODEL_WORDS_REGEX.containsMatchIn(working)) return null
+        if (LEADING_INDIA_PREFIX_REGEX.containsMatchIn(working)) return null
+        if (INDIA_GLUED_OUTSIDE_PAREN_REGEX.containsMatchIn(working)) return null
         if (STORE_DOMAIN_ONLY_REGEX.matches(working)) return null
         if (INNER_PROSE_WORDS_REGEX.containsMatchIn(working)) return null
 
@@ -2058,14 +2106,25 @@ object DisplayComboParser {
         }
         if (normalizedWords.size < 2 || normalizedWords.size > 6) return null
 
-        // Reject standalone IP ratings or hardware/SKU codes disguised as "Brand <SKU>" (e.g. "Vivo V2502", "OPPO CPH2725")
+        // Reject standalone IP ratings or hardware/OEM/SKU codes disguised as "Brand <SKU>" (e.g. "Vivo V2502", "OPPO CPH2725", "Vivo B-X7")
         val modelTokens = normalizedWords.drop(1)
         if (modelTokens.any { isIpRating(it) }) return null
         if (modelTokens.size == 1) {
             val soleToken = modelTokens[0].uppercase(Locale.US)
-            if (isRealHardwareOrModelSku(soleToken) || PHONE_MODEL_NUMBER_CODE.matches(soleToken)) {
+            if (isKnownOemPartCode(soleToken) ||
+                isRealHardwareOrModelSku(soleToken) ||
+                looksLikePartCode(soleToken) ||
+                PHONE_MODEL_NUMBER_CODE.matches(soleToken)
+            ) {
                 return null
             }
+        }
+        if (modelTokens.any { tok ->
+                val upper = tok.uppercase(Locale.US)
+                isKnownBatteryOemCode(upper) || isKnownCcBoardOemCode(upper) || PHONE_MODEL_NUMBER_CODE.matches(upper)
+            }
+        ) {
+            return null
         }
 
         // Require at least one alphanumeric model identifier (letter+digit/digit) OR recognized tablet series
@@ -2095,6 +2154,8 @@ object DisplayComboParser {
             }
         }.trim()
         if (finalCandidate.length > 64 || finalCandidate.endsWith('.') || finalCandidate.contains(':')) return null
+        if (BANNED_DESCRIPTIVE_MODEL_WORDS_REGEX.containsMatchIn(finalCandidate)) return null
+        if (isKnownOemPartCode(finalCandidate) || isRealHardwareOrModelSku(finalCandidate) || looksLikePartCode(finalCandidate)) return null
         return finalCandidate
     }
 
