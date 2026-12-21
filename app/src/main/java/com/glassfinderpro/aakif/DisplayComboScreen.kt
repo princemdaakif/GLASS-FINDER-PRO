@@ -1738,7 +1738,7 @@ fun DisplayComboScreen(
                                                         } else {
                                                             "Search ${selectedPart.label.lowercase(Locale.US)} by phone model"
                                                         },
-                                                        style = partsTextStyle(14.5f, color = colors.textSecondary.copy(alpha = 0.8f)),
+                                                        style = partsTextStyle(14.5f, color = colors.textSecondary.copy(alpha = 0.90f)),
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis
                                                     )
@@ -1910,12 +1910,16 @@ fun DisplayComboScreen(
                                                             ) {
                                                                 Text(
                                                                     text = if (showMoreParts) "Fewer parts" else "More parts",
-                                                                    style = partsTextStyle(12f, FontWeight.SemiBold, colors.textSecondary)
+                                                                    style = partsTextStyle(
+                                                                        12f,
+                                                                        FontWeight.SemiBold,
+                                                                        if (colors.isDark) Color(0xFFC7D3E8) else colors.textSecondary
+                                                                    )
                                                                 )
                                                                 Icon(
                                                                     imageVector = if (showMoreParts) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                                                                     contentDescription = null,
-                                                                    tint = colors.textSecondary,
+                                                                    tint = if (colors.isDark) Color(0xFFC7D3E8) else colors.textSecondary,
                                                                     modifier = Modifier.size(16.dp)
                                                                 )
                                                             }
@@ -2552,7 +2556,11 @@ private fun SparePartGridTile(
         label = "part_tile_border"
     )
     val labelColor by animateColorAsState(
-        targetValue = if (selected) (if (colors.isDark) Color(0xFFF1F5FB) else colors.accent) else colors.textSecondary,
+        targetValue = if (selected) {
+            if (colors.isDark) Color(0xFFF5F8FF) else colors.accent
+        } else {
+            if (colors.isDark) Color(0xFFB4C1D8) else colors.textSecondary
+        },
         animationSpec = tween(200),
         label = "part_tile_fg"
     )
@@ -4389,7 +4397,7 @@ private fun ComboActionPill(
                 indication = ripple(color = tint.copy(alpha = 0.2f)),
                 onClick = onClick
             )
-            .padding(horizontal = 6.dp, vertical = 9.dp),
+            .padding(horizontal = 8.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
         Column(

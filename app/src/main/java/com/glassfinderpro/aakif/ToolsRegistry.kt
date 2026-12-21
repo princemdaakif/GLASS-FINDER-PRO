@@ -137,47 +137,6 @@ object AppToolsRegistry {
  * - Photo section: ONLY ONE prominent "AI Photo Shop Tools" card (no outside shortcuts)
  * - App section: Settings unchanged
  */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun ToolsMenuDialog(
-    onActionSelected: (ToolAction) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val colors = NeoTheme.colors
-    val scope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val sheetShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        shape = sheetShape,
-        containerColor = colors.background,
-        contentColor = colors.textPrimary,
-        tonalElevation = 0.dp,
-        scrimColor = Color.Black.copy(alpha = 0.56f),
-        dragHandle = {
-            BottomSheetDefaults.DragHandle(
-                color = colors.border,
-                modifier = Modifier.testTag("tools_sheet_drag_handle")
-            )
-        },
-        contentWindowInsets = { WindowInsets(0, 0, 0, 0) }
-    ) {
-        ToolkitSheetContent(
-            onActionSelected = onActionSelected,
-            onCloseClick = {
-                scope.launch { sheetState.hide() }.invokeOnCompletion {
-                    if (!sheetState.isVisible) {
-                        onDismiss()
-                    }
-                }
-            },
-            modifier = Modifier.navigationBarsPadding()
-        )
-    }
-}
-
 @Composable
 internal fun ToolkitSheetContent(
     onActionSelected: (ToolAction) -> Unit,

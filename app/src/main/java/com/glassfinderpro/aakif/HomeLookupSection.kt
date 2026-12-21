@@ -279,7 +279,7 @@ fun HomeLookupSearchScreen(
                                             fontSize = 15.sp,
                                             lineHeight = 20.sp
                                         ),
-                                        color = if (isListening) colors.accent else colors.textSecondary.copy(alpha = 0.78f),
+                                        color = if (isListening) colors.accent else colors.textSecondary.copy(alpha = 0.90f),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -501,17 +501,18 @@ fun HomeLookupSearchScreen(
                                         fontSize = 12.5.sp,
                                         fontWeight = FontWeight.SemiBold
                                     ),
-                                    color = colors.textSecondary
+                                    color = if (colors.isDark) Color(0xFFA8B5CC) else colors.textSecondary
                                 )
 
                                 Box(
                                     modifier = Modifier
+                                        .minimumInteractiveComponentSize()
                                         .clip(RoundedCornerShape(8.dp))
                                         .clickable {
                                             performConfiguredHaptic(view, uiConfig.hapticStrength)
                                             onClearAllRecentSearches()
                                         }
-                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
                                         .testTag("clear_recent_searches_button"),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -550,7 +551,8 @@ fun HomeLookupSearchScreen(
                                         color = colors.secondaryCard,
                                         border = BorderStroke(1.dp, colors.border),
                                         modifier = Modifier
-                                            .heightIn(min = 40.dp)
+                                            .minimumInteractiveComponentSize()
+                                            .heightIn(min = 42.dp)
                                             .testTag("recent_search_chip_$index")
                                     ) {
                                         Row(

@@ -516,7 +516,8 @@ object DisplayComboEngine {
         limit = 1,
         isCoverPart = partType?.isCover == true,
         queryModel = queryModel,
-        alreadyPivoted = alreadyPivoted
+        alreadyPivoted = alreadyPivoted,
+        partType = partType
     ).firstOrNull()
 
     /**

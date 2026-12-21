@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -176,9 +177,10 @@ fun AppModeHeader(
                     Row(
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .clickable(onClick = onTitleClick)
-                            .padding(vertical = 2.dp, horizontal = 2.dp)
+                            .padding(vertical = 3.dp, horizontal = 4.dp)
                             .testTag("app_mode_brand_title"),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -455,13 +457,14 @@ private fun UnderlineModeTab(
         animationSpec = tween(durationMillis = if (uiConfig.animationsDisabled) 0 else 200),
         label = "tab_press_scale"
     )
+    val inactiveTabFg = if (colors.isDark) Color(0xFFA8B5CC) else colors.textSecondary
     val iconColor by animateColorAsState(
-        targetValue = if (selected) colors.accent else colors.textSecondary,
+        targetValue = if (selected) colors.accent else inactiveTabFg,
         animationSpec = tween(durationMillis = if (uiConfig.animationsDisabled) 0 else 200),
         label = "tab_icon_color"
     )
     val labelColor by animateColorAsState(
-        targetValue = if (selected) colors.textPrimary else colors.textSecondary,
+        targetValue = if (selected) colors.textPrimary else inactiveTabFg,
         animationSpec = tween(durationMillis = if (uiConfig.animationsDisabled) 0 else 200),
         label = "tab_label_color"
     )

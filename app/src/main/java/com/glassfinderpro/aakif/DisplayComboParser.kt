@@ -140,40 +140,50 @@ object DisplayComboParser {
         "tier breakdown"
     )
 
-    // Stage 1: Hardware / chassis / battery / board / OEM codes (100% universal, all brands)
+    // Stage 1: Hardware / chassis / battery / CC board / OEM codes (100% universal, all brands)
     private val KNOWN_OEM_BATTERY_PART_CODE_REGEX = Regex(
-        """\b(B-[A-Z0-9]{2,4}|BLP\d{3,4}[A-Z]?|BLP-\d{3}|EB-B[A-Z0-9]{4,8}|HQ-\d{2,4}|BM\d[A-Z0-9]{1,3}|BN\d{2,3}|BP\d[A-Z0-9]{1,3}|SB18[A-Z0-9]+|BA\d{3,4}|BB\d{2,3})\b"""
+        """\b(B-[A-Z0-9]{2,4}|BLPA\d{2,3}|BLPB\d{2,3}|BLP\d{3,4}[A-Z]?|BLP-\d{3}|BLT\d{3}|BL-\d{2}[A-Z]{2}|EB-B[A-Z0-9]{4,8}|HB\d{2}[A-Z0-9]{4,8}|HQ-\d{2,4}[A-Z]?|BM\d[A-Z0-9]{1,3}|BN\d{2,3}|BP\d[A-Z0-9]{1,3}|SB18[A-Z0-9]+|BA\d{3,4}|BB\d{2,3}|LIP\d{4}[A-Z]{0,4}|HE\d{3}|WT\d{3})\b"""
+    )
+    private val KNOWN_OEM_CC_BOARD_PART_CODE_REGEX = Regex(
+        """\b(GH96-\d{5}[A-Z]?|GH82-\d{5}[A-Z]?|GH59-\d{5}[A-Z]?|SUB-?[A-Z0-9]{2,6}|FPC-?[A-Z0-9]{3,10}|PCB-?[A-Z0-9]{3,8}|CHG-?[A-Z0-9]{3,8}|SPB-?[A-Z0-9]{3,8}|CC-[A-Z0-9]{2,8}|USB-[A-Z0-9]{2,6}|[A-Z0-9]{3,8}-SUB)\b"""
     )
     private val MOTO_LENOVO_BATTERY_CODE_REGEX = Regex("""\b([A-Z]{2}\d{2})\b""")
+    private val MOTO_LENOVO_BATTERY_CODE_EXACT = Regex("""^(?:JK|KZ|MC|NC|NE|NH|NT|PC|PG|QB|QS|LC|HG|GA|KE|KG|KS|PM)\d{2}$""")
     private val HARDWARE_PART_CODE_REGEX = Regex(
-        """\b(B-[A-Z0-9]{2,4}|BLP\d{3,4}[A-Z]?|BLP-\d{3}|EB-B[A-Z0-9]{4,8}|HQ-\d{2,4}|BM\d[A-Z0-9]{1,3}|BN\d{2,3}|BP\d[A-Z0-9]{1,3}|SB18[A-Z0-9]+|BA\d{3,4}|BB\d{2,3}|V\d{4}[A-Z]?|I\d{4}|CPH\d{4}|RMX\d{4}|SM-[A-Z]\d{3}[A-Z0-9]*|M\d{4}[A-Z0-9]+|2\d{3}[A-Z0-9]{4,6})\b"""
+        """\b(B-[A-Z0-9]{2,4}|BLPA\d{2,3}|BLPB\d{2,3}|BLP\d{3,4}[A-Z]?|BLP-\d{3}|BLT\d{3}|BL-\d{2}[A-Z]{2}|EB-B[A-Z0-9]{4,8}|HB\d{2}[A-Z0-9]{4,8}|HQ-\d{2,4}[A-Z]?|BM\d[A-Z0-9]{1,3}|BN\d{2,3}|BP\d[A-Z0-9]{1,3}|SB18[A-Z0-9]+|BA\d{3,4}|BB\d{2,3}|LIP\d{4}[A-Z]{0,4}|HE\d{3}|WT\d{3}|GH96-\d{5}[A-Z]?|GH82-\d{5}[A-Z]?|GH59-\d{5}[A-Z]?|SUB-?[A-Z0-9]{2,6}|FPC-?[A-Z0-9]{3,10}|PCB-?[A-Z0-9]{3,8}|CHG-?[A-Z0-9]{3,8}|SPB-?[A-Z0-9]{3,8}|CC-[A-Z0-9]{2,8}|USB-[A-Z0-9]{2,6}|[A-Z0-9]{3,8}-SUB|V\d{4}[A-Z]?|I\d{4}|CPH\d{4}|RMX\d{4}|SM-[A-Z]\d{3}[A-Z0-9]*|M\d{4}[A-Z0-9]+|2\d{3}[A-Z0-9]{4,6})\b"""
     )
-    private val PART_CODE_REGEX = Regex("""\b(B-[A-Z0-9]{2,4}|[A-Z]{2,3}-?[A-Z0-9]{2,11})\b""")
+    private val PART_CODE_REGEX = Regex("""\b(B-[A-Z0-9]{2,4}|[A-Z]{2,4}-?[A-Z0-9]{2,11})\b""")
     private val PHONE_MODEL_NUMBER_CODE = Regex("""^(?:CPH\d{4}|RMX\d{4}|SM-[A-Z]\d{3}[A-Z0-9]*|M\d{4}[A-Z0-9]{2,5}|V\d{4}[A-Z]?|I\d{4}|2\d{3}[A-Z0-9]{4,6})$""")
 
     private val CODE_LIST_KEYWORDS = listOf(
         "chassis", "internal", "code", "codes", "aggregator", "aggregators",
         "cited", "sku", "oem", "model number", "model numbers", "part code",
         "part codes", "board code", "battery code", "model code", "part number",
-        "cell code"
+        "cell code", "sub-board", "sub board", "charging board", "fpc", "pcb"
     )
     private val BATTERY_CODE_LINE_KEYWORDS = listOf(
         "battery", "battery code", "battery model", "cell code", "oem battery",
         "model code", "part code", "part number", "oem code", "replacement battery"
     )
     private val EXPLICIT_CODE_LABEL_REGEX = Regex(
-        """(?i)\b(?:model\s*(?:code|number|no\.?)|battery\s*(?:code|model|number|no\.?)|part\s*(?:code|number|no\.?)|oem\s*(?:code|number)|chassis\s*(?:code|number)|cell\s*code)\s*[:\-–]"""
+        """(?i)\b(?:model\s*(?:code|number|no\.?)|battery\s*(?:code|model|number|no\.?)|part\s*(?:code|number|no\.?)|oem\s*(?:code|number)|chassis\s*(?:code|number)|cell\s*code|board\s*(?:code|number)|sub[\s-]?board\s*(?:code|number)|fpc\s*code)\s*[:\-–]"""
     )
 
     // Generic shape filters replacing any hardcoded phone-model list
+    private val KNOWN_BATTERY_CODE_PREFIX_REGEX = Regex(
+        """^(?:B-[A-Z0-9]{2,4}|BLPA\d{2,3}|BLPB\d{2,3}|BLP\d{3,4}[A-Z]?|BLP-\d{3}|BLT\d{3}|BL-\d{2}[A-Z]{2}|EB-B[A-Z0-9]{4,8}|HB\d{2}[A-Z0-9]{4,8}|HQ-\d{2,4}[A-Z]?|BM\d[A-Z0-9]{1,3}|BN\d{2,3}|BP\d[A-Z0-9]{1,3}|SB18[A-Z0-9]+|BA\d{3,4}|BB\d{2,3}|LIP\d{4}[A-Z]{0,4}|HE\d{3}|WT\d{3})$"""
+    )
+    private val KNOWN_CC_BOARD_CODE_PREFIX_REGEX = Regex(
+        """^(?:GH96-\d{5}[A-Z]?|GH82-\d{5}[A-Z]?|GH59-\d{5}[A-Z]?|SUB-?[A-Z0-9]{2,6}|FPC-?[A-Z0-9]{3,10}|PCB-?[A-Z0-9]{3,8}|CHG-?[A-Z0-9]{3,8}|SPB-?[A-Z0-9]{3,8}|CC-[A-Z0-9]{2,8}|USB-[A-Z0-9]{2,6}|[A-Z0-9]{3,8}-SUB)$"""
+    )
     private val KNOWN_PART_CODE_PREFIX_REGEX = Regex(
-        """^(?:B-[A-Z0-9]{2,4}|BLP\d{3,4}[A-Z]?|BLP-\d{3}|EB-B[A-Z0-9]{4,8}|HQ-\d{2,4}|BM\d[A-Z0-9]{1,3}|BN\d{2,3}|BP\d[A-Z0-9]{1,3}|SB18[A-Z0-9]+|BA\d{3,4}|BB\d{2,3})$"""
+        """^(?:B-[A-Z0-9]{2,4}|BLPA\d{2,3}|BLPB\d{2,3}|BLP\d{3,4}[A-Z]?|BLP-\d{3}|BLT\d{3}|BL-\d{2}[A-Z]{2}|EB-B[A-Z0-9]{4,8}|HB\d{2}[A-Z0-9]{4,8}|HQ-\d{2,4}[A-Z]?|BM\d[A-Z0-9]{1,3}|BN\d{2,3}|BP\d[A-Z0-9]{1,3}|SB18[A-Z0-9]+|BA\d{3,4}|BB\d{2,3}|LIP\d{4}[A-Z]{0,4}|HE\d{3}|WT\d{3}|GH96-\d{5}[A-Z]?|GH82-\d{5}[A-Z]?|GH59-\d{5}[A-Z]?|SUB-?[A-Z0-9]{2,6}|FPC-?[A-Z0-9]{3,10}|PCB-?[A-Z0-9]{3,8}|CHG-?[A-Z0-9]{3,8}|SPB-?[A-Z0-9]{3,8}|CC-[A-Z0-9]{2,8}|USB-[A-Z0-9]{2,6}|[A-Z0-9]{3,8}-SUB)$"""
     )
     private val GENERIC_MODEL_SHORTHAND_CODE_REGEX = Regex("""^(?:[A-Z]\d{1,3}[A-Z]?|\d{1,3}[RX]|20\d{2}|\d{2,4}(?:HZ|W|GB|MB|TB|MAH|MM))$""")
     private val IP_RATING_REGEX = Regex("""^IP\d{1,2}[A-Z]?$|^IP(?:X\d|\dX)[A-Z]?$""")
     private val SPEC_TOKEN_CODE_REGEX = Regex("""^(?:BT\d{1,2}|UFS\d{1,2}|LPDDR\dX?|DDR\dX?|LP\dX?|PD\d{2,3}W?|QC\d{1,2}|USB\d{1,2}|WIFI\d{1,2}|OS\d{1,2}|MIUI\d{1,2}|FHD\d*|HD\d*|MIL\d+[A-Z]?|STD\d+[A-Z]?|\d{2,5}MAH|\d{1,3}W|\d{2,3}HZ)$""")
     private val STRICT_MODEL_OR_HW_SKU_REGEX = Regex(
-        """^(?:B-[A-Z0-9]{2,4}|BLP\d{3,4}[A-Z]?|BLP-\d{3}|EB-B[A-Z0-9]{4,8}|HQ-\d{2,4}|BM\d[A-Z0-9]{1,3}|BN\d{2,3}|BP\d[A-Z0-9]{1,3}|SB18[A-Z0-9]+|BA\d{3,4}|BB\d{2,3}|V\d{4}[A-Z]?|I\d{4}|CPH\d{4}|RMX\d{4}|SM-[A-Z]\d{3}[A-Z0-9]*|M\d{4}[A-Z0-9]{2,5}|2\d{3}[A-Z0-9]{4,6}|[A-Z]{2,4}-[A-Z0-9]{3,10})$"""
+        """^(?:B-[A-Z0-9]{2,4}|BLPA\d{2,3}|BLPB\d{2,3}|BLP\d{3,4}[A-Z]?|BLP-\d{3}|BLT\d{3}|BL-\d{2}[A-Z]{2}|EB-B[A-Z0-9]{4,8}|HB\d{2}[A-Z0-9]{4,8}|HQ-\d{2,4}[A-Z]?|BM\d[A-Z0-9]{1,3}|BN\d{2,3}|BP\d[A-Z0-9]{1,3}|SB18[A-Z0-9]+|BA\d{3,4}|BB\d{2,3}|LIP\d{4}[A-Z]{0,4}|HE\d{3}|WT\d{3}|GH96-\d{5}[A-Z]?|GH82-\d{5}[A-Z]?|GH59-\d{5}[A-Z]?|SUB-?[A-Z0-9]{2,6}|FPC-?[A-Z0-9]{3,10}|PCB-?[A-Z0-9]{3,8}|CHG-?[A-Z0-9]{3,8}|SPB-?[A-Z0-9]{3,8}|CC-[A-Z0-9]{2,8}|USB-[A-Z0-9]{2,6}|[A-Z0-9]{3,8}-SUB|V\d{4}[A-Z]?|I\d{4}|CPH\d{4}|RMX\d{4}|SM-[A-Z]\d{3}[A-Z0-9]*|M\d{4}[A-Z0-9]{2,5}|2\d{3}[A-Z0-9]{4,6}|[A-Z]{2,4}-[A-Z0-9]{3,10})$"""
     )
 
     private val EXCLUDED_PART_CODES = setOf(
@@ -536,6 +546,22 @@ object DisplayComboParser {
      * Returns true for recognized OEM battery/spare-part codes (e.g. `B-X7`, `B-Z5`, `BLP923`,
      * `BLP-923`, `EB-BA546ABY`, `HQ-50`, `BM5T`, `BN57`, `BP4K`, `SB18C...`, `BA957`, `BB50`).
      */
+    fun isKnownBatteryOemCode(raw: String): Boolean {
+        val clean = raw.trim().uppercase(Locale.US)
+        if (clean.contains(' ') || clean.length !in 4..14) return false
+        if (!clean.any { it.isLetter() } || !clean.any { it.isDigit() }) return false
+        if (isIpRating(clean) || clean in EXCLUDED_PART_CODES || SPEC_TOKEN_CODE_REGEX.matches(clean)) return false
+        return KNOWN_BATTERY_CODE_PREFIX_REGEX.matches(clean) || MOTO_LENOVO_BATTERY_CODE_EXACT.matches(clean)
+    }
+
+    fun isKnownCcBoardOemCode(raw: String): Boolean {
+        val clean = raw.trim().uppercase(Locale.US)
+        if (clean.contains(' ') || clean.length !in 4..14) return false
+        if (!clean.any { it.isLetter() } || !clean.any { it.isDigit() }) return false
+        if (isIpRating(clean) || clean in EXCLUDED_PART_CODES || SPEC_TOKEN_CODE_REGEX.matches(clean)) return false
+        return KNOWN_CC_BOARD_CODE_PREFIX_REGEX.matches(clean)
+    }
+
     fun isKnownOemPartCode(raw: String): Boolean {
         val clean = raw.trim().uppercase(Locale.US)
         if (clean.contains(' ') || clean.length !in 4..14) return false
@@ -543,7 +569,7 @@ object DisplayComboParser {
         if (isIpRating(clean) || clean in EXCLUDED_PART_CODES) return false
         if (SPEC_TOKEN_CODE_REGEX.matches(clean)) return false
         if (clean.endsWith("MAH") || clean.endsWith("HZ") || clean.endsWith("MM") || clean.endsWith("GB")) return false
-        return KNOWN_PART_CODE_PREFIX_REGEX.matches(clean)
+        return KNOWN_PART_CODE_PREFIX_REGEX.matches(clean) || MOTO_LENOVO_BATTERY_CODE_EXACT.matches(clean)
     }
 
     /**
@@ -1079,12 +1105,18 @@ object DisplayComboParser {
                     }
                 }
             } else {
-                // On regular model/prose lines, still capture recognized OEM battery & spare-part codes
-                // (B-X7, B-Z5, BLP923, BLP-923, EB-BA546ABY, HQ-50, BM5T, BN57, BP4K, SB18...)
+                // On regular model/prose lines, capture recognized OEM battery & CC-board hardware codes
                 KNOWN_OEM_BATTERY_PART_CODE_REGEX.findAll(line).forEach { match ->
                     val rawTok = match.value
                     if (rawTok.any { it.isLowerCase() }) return@forEach
                     if (isKnownOemPartCode(rawTok) && addCode(rawTok)) {
+                        return found.values.toList()
+                    }
+                }
+                KNOWN_OEM_CC_BOARD_PART_CODE_REGEX.findAll(line).forEach { match ->
+                    val rawTok = match.value
+                    if (rawTok.any { it.isLowerCase() }) return@forEach
+                    if (isKnownCcBoardOemCode(rawTok) && addCode(rawTok)) {
                         return found.values.toList()
                     }
                 }
@@ -2140,7 +2172,8 @@ object DisplayComboParser {
         limit: Int = 2,
         isCoverPart: Boolean = false,
         queryModel: String = "",
-        alreadyPivoted: Set<String> = emptySet()
+        alreadyPivoted: Set<String> = emptySet(),
+        partType: SparePartType? = null
     ): List<String> {
         if (limit <= 0) return emptyList()
         val normQuery = if (queryModel.isNotBlank()) normalizeModelKey(queryModel) else ""
@@ -2156,7 +2189,7 @@ object DisplayComboParser {
             }
             .distinct()
 
-        if (isCoverPart) {
+        if (isCoverPart || partType?.isCover == true) {
             return filtered
                 .filter { isRealHardwareOrModelSku(it) }
                 .sortedBy { if (looksLikePartCode(it)) 0 else 1 }
@@ -2166,11 +2199,27 @@ object DisplayComboParser {
         return filtered
             .filter { isKnownOemPartCode(it) || isRealHardwareOrModelSku(it) || looksLikePartCode(it) }
             .sortedBy { code ->
-                when {
-                    isKnownOemPartCode(code) -> 0
-                    isRealHardwareOrModelSku(code) && looksLikePartCode(code) -> 1
-                    looksLikePartCode(code) -> 2
-                    else -> 3
+                when (partType) {
+                    SparePartType.BATTERY -> when {
+                        isKnownBatteryOemCode(code) -> 0
+                        isKnownOemPartCode(code) -> 1
+                        isRealHardwareOrModelSku(code) && looksLikePartCode(code) -> 2
+                        looksLikePartCode(code) -> 3
+                        else -> 4
+                    }
+                    SparePartType.CC_BOARD -> when {
+                        isKnownCcBoardOemCode(code) -> 0
+                        isKnownOemPartCode(code) -> 1
+                        isRealHardwareOrModelSku(code) && looksLikePartCode(code) -> 2
+                        looksLikePartCode(code) -> 3
+                        else -> 4
+                    }
+                    else -> when {
+                        isKnownOemPartCode(code) -> 0
+                        isRealHardwareOrModelSku(code) && looksLikePartCode(code) -> 1
+                        looksLikePartCode(code) -> 2
+                        else -> 3
+                    }
                 }
             }
             .take(limit)

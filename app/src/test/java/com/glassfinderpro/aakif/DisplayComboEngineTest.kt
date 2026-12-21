@@ -941,4 +941,46 @@ class DisplayComboEngineTest {
         assertTrue(merged.models.any { it.displayModel == "iQOO Z9 5G" && it.crossBrandRelation == CrossBrandRelation.SIBLING_BRAND })
         assertTrue(merged.models.size >= round1.models.size + 1)
     }
+
+    @Test
+    fun oemCodePivots_prioritizeRealBatteryAndCcBoardCodesOverChassisSkus() {
+        // Battery lookup: real OEM battery codes (including Transsion BL-49FX, Huawei HB*, Oppo BLPA*, Moto JK50)
+        // must outrank chassis SKUs (V2407, CPH2725, SM-A546B) and CC-board codes (GH96-14215A).
+        val batteryPivot = DisplayComboEngine.selectTopCodePivot(
+            codes = listOf("V2407", "CPH2725", "GH96-14215A", "BL-49FX", "IP68"),
+            alreadyPivoted = emptySet(),
+            queryModel = "Tecno Spark",
+            partType = SparePartType.BATTERY
+        )
+        assertEquals("BL-49FX", batteryPivot)
+
+        val motoBatteryPivot = DisplayComboEngine.selectTopCodePivot(
+            codes = listOf("SM-A546B", "FPC-1234", "JK50"),
+            alreadyPivoted = emptySet(),
+            queryModel = "Moto G",
+            partType = SparePartType.BATTERY
+        )
+        assertEquals("JK50", motoBatteryPivot)
+
+        val huaweiBatteryExtracted = DisplayComboParser.extractPartCodes(
+            lines = listOf("OEM battery model: HB406689ECW and BLPA09 dual cell")
+        )
+        assertTrue(huaweiBatteryExtracted.contains("HB406689ECW"))
+        assertTrue(huaweiBatteryExtracted.contains("BLPA09"))
+
+        // CC Board lookup: real charging sub-board / FPC / service-pack codes must outrank chassis SKUs & battery codes.
+        val ccPivot = DisplayComboEngine.selectTopCodePivot(
+            codes = listOf("SM-A546B", "B-X7", "GH96-14215A", "IP67"),
+            alreadyPivoted = emptySet(),
+            queryModel = "Samsung A54",
+            partType = SparePartType.CC_BOARD
+        )
+        assertEquals("GH96-14215A", ccPivot)
+
+        val ccExtracted = DisplayComboParser.extractPartCodes(
+            lines = listOf("Charging board uses FPC-A5401 or SUB-V240 sub-board")
+        )
+        assertTrue(ccExtracted.contains("FPC-A5401"))
+        assertTrue(ccExtracted.contains("SUB-V240"))
+    }
 }

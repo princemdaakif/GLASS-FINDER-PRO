@@ -468,12 +468,6 @@ fun forestSlateColors(accent: Color): NeoColors = buildColors(
     accent = accent
 )
 
-// Backward-compatible builder aliases
-fun neoLightColors(accent: Color): NeoColors = pureLightColors(accent)
-fun neoCreamColors(accent: Color): NeoColors = warmPaperColors(accent)
-fun neoDarkColors(accent: Color): NeoColors = proDarkColors(accent)
-fun neoAmoledColors(accent: Color): NeoColors = amoledColors(accent)
-
 fun resolveColorsForTheme(
     themeMode: String,
     accentKey: String,
