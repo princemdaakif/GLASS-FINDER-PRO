@@ -479,7 +479,7 @@ object DisplayComboParser {
         RegexOption.IGNORE_CASE
     )
     private val BANNED_DESCRIPTIVE_MODEL_WORDS_REGEX = Regex(
-        """\b(?:code|codes|variant|variants|listing|listings|family|sibling|siblings|series|page|specification|specifications|specific|frame|frames|display|combo|folder|battery|board|guide|chart|list|model|models)\b""",
+        """\b(?:code|codes|variant|variants|listing|listings|family|sibling|siblings|series|page|specification|specifications|specific|specs|price|efficiency|helpers|dimensity|snapdragon|helio|refresh|hz|fastcharge|camera-lens|sliding|bumper|case|cover|covers|pouch|combo|folder|frame|frames|display|battery|board|guide|chart|list|model|models|amzon|amazon|flipkart|meesho)\b""",
         RegexOption.IGNORE_CASE
     )
     private val INDIA_GLUED_OUTSIDE_PAREN_REGEX = Regex(
@@ -490,8 +490,20 @@ object DisplayComboParser {
         """^india\s+""",
         RegexOption.IGNORE_CASE
     )
+    private val PRODUCT_PANEL_SUFFIX_REGEX = Regex(
+        """(?:[-/\s]+(?:amoled|lcd|oled|ips|tft|display|battery|frame|cover|combo|folder|original|oem|fastcharge|specs))+\s*$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val DUPLICATE_NETWORK_PAREN_REGEX = Regex(
+        """\b(4G|5G)\s*\(\s*\1\s*\)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val TRAILING_MODEL_CODE_PAREN_REGEX = Regex(
+        """\s*\((?:V\d{4}[A-Z]?|I\d{4}|CPH\d{4}|RMX\d{4}|SM-[A-Z]\d{3}[A-Z0-9]*|M\d{4}[A-Z0-9]{2,5}|2\d{3}[A-Z0-9]{4,6}|B-[A-Z0-9]{2,4}|BLP[A-Z0-9\-]{2,6}|BM\d[A-Z0-9]{1,3}|BN\d{2,3}|EB-B[A-Z0-9]{4,8}|GH\d{2}-\d{5}[A-Z]?|SUB-?[A-Z0-9]{2,6}|FPC-?[A-Z0-9]{3,10}|PCB-?[A-Z0-9]{3,8})\)\s*$""",
+        RegexOption.IGNORE_CASE
+    )
     private val SPARE_PART_SUFFIX_WORDS_REGEX = Regex(
-        """(?:\s+(?:internal\s+)?(?:battery|cell|display|combo|folder|lcd|oled|amoled|touch\s+glass|charging\s+board|cc\s+board|sub[- ]?board|middle\s+frame|frame|housing|sim\s+tray|ringer|loudspeaker|buzzer|ear\s+speaker|earpiece|back\s+panel|rear\s+panel|back\s+glass|camera\s+lens\s+glass|camera\s+glass|power\s+(?:volume\s+)?flex|volume\s+flex|flex|pcb|unit|replacement|compatible))+\s*$""",
+        """(?:\s+(?:internal\s+)?(?:battery|cell|display|combo|folder|lcd|oled|amoled|ips|tft|touch\s+glass|charging\s+board|cc\s+board|sub[- ]?board|middle\s+frame|frame|housing|sim\s+tray|ringer|loudspeaker|buzzer|ear\s+speaker|earpiece|back\s+panel|rear\s+panel|back\s+glass|camera\s+lens\s+glass|camera\s+glass|power\s+(?:volume\s+)?flex|volume\s+flex|flex|pcb|unit|original|oem|fastcharge|specs|replacement|compatible))+\s*$""",
         RegexOption.IGNORE_CASE
     )
     private val STORE_DOMAIN_ONLY_REGEX = Regex(
@@ -1932,7 +1944,10 @@ object DisplayComboParser {
         "pocket friendly", "everyday protection", "all-round protection", "360 protection",
         "bumper protection", "air cushion", "wallet style", "magnetic closure",
         "card slot", "lanyard", "available in", "multiple colors", "multiple colours",
-        "wireless charging friendly", "gift for"
+        "wireless charging friendly", "gift for",
+        "dimensity", "snapdragon", "helio", "refresh rate", "120hz", "90hz", "144hz",
+        "specs & price", "efficiency helpers", "fastcharge", "fast charge",
+        "raised or sliding", "sliding cover", "raised cover", "price in india", "₹"
     )
 
     private val COVER_CONCRETE_FITMENT_MARKERS = listOf(
@@ -2027,11 +2042,13 @@ object DisplayComboParser {
         if (STORE_DOMAIN_ONLY_REGEX.matches(rawTrimmed)) return null
         if (BARE_NUMBER_REGEX.matches(rawTrimmed)) return null
 
-        var working = stripTrailingDomain(rawTrimmed.replace("**", ""))
-            .substringBefore('–')
-            .substringBefore(" — ")
-            .substringBefore(" - ")
-            .trim()
+        var working = cleanModelSuffixesAndDupes(
+            stripTrailingDomain(rawTrimmed.replace("**", ""))
+                .substringBefore('–')
+                .substringBefore(" — ")
+                .substringBefore(" - ")
+                .trim()
+        )
 
         if (working.length > 60 || working.endsWith('.')) return null
         if (working.startsWith('-') || working.startsWith('.') || working.contains(':')) return null
@@ -2041,7 +2058,8 @@ object DisplayComboParser {
         // Reject prose sentences on the cleaned chunk before stripping tags
         if (INNER_PROSE_WORDS_REGEX.containsMatchIn(working)) return null
 
-        // Peel trailing bracket tag (`[G]`, `[IN]`) and trailing paren tag (`(V2029)`, `(2021)`, `(China V2034A)`)
+        // Peel trailing bracket tag (`[G]`, `[IN]`) and trailing paren tag (`(2021)`, `(China)`, `(India)`, `(Global)`).
+        // Standalone hardware/model-code parens (`(V2321)`, `(I2301)`, `(CPH2725)`) are stripped from displayed names.
         var preservedBracket: String? = null
         var preservedParen: String? = null
         repeat(2) {
@@ -2055,7 +2073,12 @@ object DisplayComboParser {
             if (pMatch != null && preservedParen == null) {
                 val inner = pMatch.groupValues[1].trim()
                 working = working.removeRange(pMatch.range).trim()
-                if (isPreservedParenTag(inner) && !isIpRating(inner)) {
+                val isStandaloneModelCode = isKnownOemPartCode(inner.uppercase(Locale.US)) ||
+                    isRealHardwareOrModelSku(inner.uppercase(Locale.US)) ||
+                    PHONE_MODEL_NUMBER_CODE.matches(inner.uppercase(Locale.US))
+                val isRedundantNetTag = (inner.equals("5G", ignoreCase = true) && working.endsWith("5G", ignoreCase = true)) ||
+                    (inner.equals("4G", ignoreCase = true) && working.endsWith("4G", ignoreCase = true))
+                if (!isStandaloneModelCode && !isRedundantNetTag && isPreservedParenTag(inner) && !isIpRating(inner)) {
                     preservedParen = "($inner)"
                 }
             }
@@ -2066,6 +2089,7 @@ object DisplayComboParser {
             .trim(' ', ',', '.', ';', '-', '/', '*', '•')
 
         working = stripTrailingDomain(working)
+        working = cleanModelSuffixesAndDupes(working)
         // Strip trailing spare-part label attached after a real model (e.g. "Vivo Y200 5G battery" -> "Vivo Y200 5G")
         val strippedPartSuffix = working.replace(SPARE_PART_SUFFIX_WORDS_REGEX, "").trim()
         if (strippedPartSuffix.length >= 3 && strippedPartSuffix != working) {
@@ -2203,18 +2227,44 @@ object DisplayComboParser {
     }
 
     /**
+     * Strips product/panel/duplicate suffixes (`-AMOLED`, `-LCD`, `-OLED`, `-IPS`, `-TFT`,
+     * `-Display`, `-Battery`, `-Frame`, `-Cover`, `-Combo`, `-Folder`, `-Original`, `-OEM`,
+     * `-FastCharge`, `-Specs`), redundant `(5G)`/`(4G)` duplicates, and trailing standalone
+     * model-code parentheticals like `(V2321)` / `(I2301)` / `(CPH2725)`.
+     */
+    fun cleanModelSuffixesAndDupes(raw: String): String {
+        var cur = raw.trim()
+        if (cur.isEmpty()) return ""
+        cur = cur.replace(DUPLICATE_NETWORK_PAREN_REGEX, "$1")
+        while (TRAILING_MODEL_CODE_PAREN_REGEX.containsMatchIn(cur)) {
+            cur = cur.replace(TRAILING_MODEL_CODE_PAREN_REGEX, "").trim()
+        }
+        cur = cur.replace(DUPLICATE_NETWORK_PAREN_REGEX, "$1")
+        var prev: String
+        do {
+            prev = cur
+            // Preserve genuine core names: strip only when suffix is attached after a model identifier
+            val candidate = cur.replace(PRODUCT_PANEL_SUFFIX_REGEX, "").trim()
+            if (candidate.length >= 4 && candidate.any { it.isDigit() }) {
+                cur = candidate
+            }
+        } while (cur != prev)
+        return cur.replace(MULTI_SPACE, " ").trim()
+    }
+
+    /**
      * Produces a clean GSMArena / Smartprix lookup slug for photo & spec hydration while
-     * preserving the richer display label (including `(China)`, `(V2321)`, `[G]`, `Moto`) in UI.
+     * stripping panel/part suffixes, duplicate `(5G)` tags, trailing model codes, expanding
+     * `Moto ` -> `Motorola Moto `, and `+` -> ` Plus `.
      */
     fun buildLookupSlug(model: String): String {
-        val stripped = model
-            .trim()
+        val stripped = cleanModelSuffixesAndDupes(model)
             .replace(ALL_PAREN_OR_BRACKET_REGEX, " ")
             .replace(MULTI_SPACE, " ")
             .trim()
         if (stripped.isEmpty()) return ""
         val expandedMoto = if (LEADING_MOTO_SLUG_REGEX.containsMatchIn(stripped)) {
-            "Motorola " + stripped.replaceFirst(LEADING_MOTO_SLUG_REGEX, "")
+            "Motorola Moto " + stripped.replaceFirst(LEADING_MOTO_SLUG_REGEX, "")
         } else {
             stripped
         }
@@ -2228,6 +2278,7 @@ object DisplayComboParser {
      * Ranks extracted OEM hardware codes so genuine battery/board codes (`B-`, `BLP`, `EB-B`,
      * `HQ-`, `BM`, `BN`, `BP`, `SB18`, `BA`, `BB`) ALWAYS precede chassis/phone SKUs
      * (`V2407`, `I2214`, `CPH2725`, `RMX3890`, `SM-A546B`), while rejecting IP ratings.
+     * For Covers, NEVER pivot on bare phone model numbers like `V2321` / `I2301` / `CPH2725`.
      */
     fun prioritizePivotCodes(
         codes: List<String>,
@@ -2253,8 +2304,7 @@ object DisplayComboParser {
 
         if (isCoverPart || partType?.isCover == true) {
             return filtered
-                .filter { isRealHardwareOrModelSku(it) }
-                .sortedBy { if (looksLikePartCode(it)) 0 else 1 }
+                .filter { isKnownOemPartCode(it) && !PHONE_MODEL_NUMBER_CODE.matches(it) }
                 .take(limit)
         }
 

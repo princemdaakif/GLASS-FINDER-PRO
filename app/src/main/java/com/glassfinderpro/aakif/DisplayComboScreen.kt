@@ -345,18 +345,8 @@ internal fun isExtremeCoverSizeOutlier(
     return false
 }
 
-private val TRAILING_HW_CODE_PAREN_REGEX = Regex(
-    """\s*\((?:V\d{4}[A-Z]?|I\d{4}|CPH\d{4}|RMX\d{4}|SM-[A-Z]\d{3}[A-Z0-9]*|M\d{4}[A-Z0-9]{2,5}|2\d{3}[A-Z0-9]{4,6}|B-[A-Z0-9]{2,4}|BLP[A-Z0-9\-]{2,6}|BM\d[A-Z0-9]{1,3}|BN\d{2,3}|EB-B[A-Z0-9]{4,8}|GH\d{2}-\d{5}[A-Z]?|SUB-?[A-Z0-9]{2,6}|FPC-?[A-Z0-9]{3,10}|PCB-?[A-Z0-9]{3,8})\)\s*$""",
-    RegexOption.IGNORE_CASE
-)
-
-private fun formatCardDisplayName(rawName: String): String {
-    var cleaned = rawName.trim()
-    while (TRAILING_HW_CODE_PAREN_REGEX.containsMatchIn(cleaned)) {
-        cleaned = cleaned.replace(TRAILING_HW_CODE_PAREN_REGEX, "").trim()
-    }
-    return cleaned.ifBlank { rawName.trim() }
-}
+private fun formatCardDisplayName(rawName: String): String =
+    DisplayComboParser.cleanModelSuffixesAndDupes(rawName).ifBlank { rawName.trim() }
 
 private fun shouldSuppressMismatchedImage(
     part: SparePartType,
@@ -983,16 +973,14 @@ fun DisplayComboScreen(
 
         val hasRealModels = finalResult.compatibleModels.isNotEmpty()
         val hasPartCodes = finalResult.partCodes.isNotEmpty()
-        if (hasRealModels || hasPartCodes) {
+        if (hasRealModels) {
             scope.launch(sweepExceptionHandler) {
                 try {
                     withContext(Dispatchers.IO) {
                         val existing = repository.getCachedForPart(model, targetPart)
                         val shouldSave = when {
                             isPartialStop && existing != null && existing.compatibleModels.size > finalResult.compatibleModels.size -> false
-                            hasRealModels -> true
-                            existing == null || existing.compatibleModels.isEmpty() -> true
-                            else -> false
+                            else -> true
                         }
                         if (shouldSave) {
                             repository.savePartResult(finalResult)
@@ -1043,7 +1031,8 @@ fun DisplayComboScreen(
         val dynamicPlan = plan.toMutableList()
         val pendingQueue = ArrayDeque(startIndices)
         val pivotedCodes = dynamicPlan.mapNotNull { it.pivotCode?.uppercase(Locale.US) }.toMutableSet()
-        var dynamicPivotsAdded = dynamicPlan.count { it.isCodePivot && it.index >= 8 }
+        var dynamicPivotsAdded = dynamicPlan.count { it.isCodePivot && it.index >= 5 }
+        var verificationQueued = dynamicPlan.any { it.isVerification }
         var completedCount = sweepCompletedRounds
         val isSingleCodeOnlyPlan = dynamicPlan.size == 1 && dynamicPlan.first().isCodePivot
 
@@ -1190,6 +1179,16 @@ fun DisplayComboScreen(
 
                     if (hitBlock) {
                         if (isDisposed.get() || !isActive || sweepGeneration != gen) return@launch
+                        // Safety fallback: if the optional final verification pass hits a block,
+                        // keep the strictly-sanitized local results from Steps 1–6 instead of stalling.
+                        if (roundSpec.isVerification && accumulatedModels.isNotEmpty()) {
+                            completedCount++
+                            sweepCompletedRounds = completedCount
+                            sweepStatuses = sweepStatuses.mapIndexed { i, st ->
+                                if (i == roundIdx) SweepRoundStatus.DONE_EMPTY else st
+                            }
+                            continue
+                        }
                         AiModeWebViewPool.markCaptchaTriggered()
                         sweepPausedAtIndex = roundIdx
                         isSweepPaused = true
@@ -1230,7 +1229,33 @@ fun DisplayComboScreen(
                     var gainedInRound = false
                     val prevModels = accumulatedModels.size
                     val roundPayload = lastPayload
-                    if (roundPayload != null) {
+                    if (roundSpec.isVerification) {
+                        // Step 7: Parse & reconcile verified phone/tablet model list; on empty/timeout fallback to Steps 1–6 output
+                        if (roundPayload != null) {
+                            val verifiedParsed = withContext(Dispatchers.Default) {
+                                DisplayComboParser.extractComboResultForPart(
+                                    rawText = roundPayload.text,
+                                    queryModel = model,
+                                    sparePart = targetPart,
+                                    sourceUrl = currentUrl,
+                                    bullets = roundPayload.bullets,
+                                    bulletItems = roundPayload.bulletItems,
+                                    defaultTierTag = "Direct"
+                                )
+                            }
+                            if (verifiedParsed.compatibleModels.isNotEmpty()) {
+                                val reconciled = withContext(Dispatchers.Default) {
+                                    DisplayComboEngine.reconcileVerifiedModels(
+                                        accumulated = accumulatedModels,
+                                        verifiedPayloadModels = verifiedParsed.compatibleModels,
+                                        masterModel = model
+                                    )
+                                }
+                                accumulatedModels = reconciled
+                                gainedInRound = reconciled.isNotEmpty()
+                            }
+                        }
+                    } else if (roundPayload != null) {
                         val (rm, rc) = mergeParsedRoundIntoAccumulator(
                             payload = roundPayload,
                             roundSpec = roundSpec,
@@ -1241,8 +1266,8 @@ fun DisplayComboScreen(
                         gainedInRound = (accumulatedModels.size > prevModels) || (rm > 0 || rc > 0)
                     }
 
-                    // Trigger dynamic OEM/battery/board Code-Pivot #1 & #2 IMMEDIATELY once extracted
-                    if (!isSingleCodeOnlyPlan && dynamicPivotsAdded < DisplayComboEngine.MAX_DYNAMIC_CODE_PIVOTS && dynamicPlan.size < 10) {
+                    // Trigger dynamic OEM/battery/board Code-Pivot #1 & #2 IMMEDIATELY once extracted (never on verification step)
+                    if (!roundSpec.isVerification && !isSingleCodeOnlyPlan && dynamicPivotsAdded < DisplayComboEngine.MAX_DYNAMIC_CODE_PIVOTS && dynamicPlan.size < 8) {
                         val nextCode = DisplayComboEngine.selectTopCodePivot(
                             codes = accumulatedCodes,
                             alreadyPivoted = pivotedCodes,
@@ -1262,6 +1287,21 @@ fun DisplayComboScreen(
                             sweepStatuses = sweepStatuses + SweepRoundStatus.PENDING
                             dynamicPivotsAdded++
                         }
+                    }
+
+                    // Step 7: Enqueue silent final AI format & cross-check pass once Steps 1–6 finish
+                    if (!roundSpec.isVerification && !verificationQueued && pendingQueue.isEmpty() && accumulatedModels.isNotEmpty()) {
+                        verificationQueued = true
+                        val verifySpec = DisplayComboEngine.buildVerificationRoundSpec(
+                            masterModel = model,
+                            partType = targetPart,
+                            rawCandidates = accumulatedModels.map { it.name },
+                            index = dynamicPlan.size
+                        )
+                        dynamicPlan.add(verifySpec)
+                        pendingQueue.addLast(verifySpec.index)
+                        sweepQueue = dynamicPlan.toList()
+                        sweepStatuses = sweepStatuses + SweepRoundStatus.PENDING
                     }
 
                     completedCount++
@@ -1284,7 +1324,11 @@ fun DisplayComboScreen(
                     }
                     statusText = if (pendingQueue.isNotEmpty()) {
                         val nextSpec = dynamicPlan.getOrNull(pendingQueue.first())
-                        "Step ${(completedCount + 1).coerceAtMost(dynamicPlan.size)}/${dynamicPlan.size} • ${nextSpec?.label ?: "Finding models…"}"
+                        if (nextSpec?.isVerification == true) {
+                            "Verifying ${accumulatedModels.size} models…"
+                        } else {
+                            "Step ${(completedCount + 1).coerceAtMost(dynamicPlan.size)}/${dynamicPlan.size} • ${nextSpec?.label ?: "Finding models…"}"
+                        }
                     } else {
                         "Finalizing ${accumulatedModels.size} models…"
                     }

@@ -28,11 +28,11 @@ class DisplayComboEngineTest {
             DisplayComboEngine.buildPartPrompt("vivo t5 pro", SparePartType.BATTERY)
         )
         assertEquals(
-            "BB50 battery compatible phone models list",
+            "BB50 battery compatible phone models list only",
             DisplayComboEngine.buildCodePrompt("bb50", SparePartType.BATTERY)
         )
         assertEquals(
-            "BB50 battery compatible phone models list",
+            "BB50 battery compatible phone models list only",
             DisplayComboEngine.buildPartPrompt("BB50", SparePartType.BATTERY)
         )
     }
@@ -135,7 +135,7 @@ class DisplayComboEngineTest {
 
         val modelNames = result.compatibleModels.map { it.name }
         assertEquals(
-            listOf("Vivo V70 FE 5G (V2558)", "Vivo Y29 (4G / 5G)"),
+            listOf("Vivo V70 FE 5G", "Vivo Y29 (4G / 5G)"),
             modelNames
         )
         assertEquals(
@@ -218,7 +218,7 @@ class DisplayComboEngineTest {
 
         val names = result.compatibleModels.map { it.name }
         assertEquals(
-            listOf("Vivo Y28s 5G (V2338)", "OPPO A3 (4G / 5G)", "Redmi Note 13 (India)"),
+            listOf("Vivo Y28s 5G", "OPPO A3 (4G / 5G)", "Redmi Note 13 (India)"),
             names
         )
         assertTrue("Phone model numbers inside parens must not leak into partCodes", result.partCodes.isEmpty())
@@ -323,7 +323,7 @@ class DisplayComboEngineTest {
 
         val names = result.compatibleModels.map { it.name }
         assertEquals("Expected all 15 unique Vivo T2 Pro cross-compatible models, got: $names", 15, names.size)
-        assertTrue(names.contains("Vivo T2 Pro 5G (V2321)"))
+        assertTrue(names.contains("Vivo T2 Pro 5G"))
         assertTrue(names.contains("iQOO Z7 Pro 5G"))
         assertTrue(names.contains("Vivo V27 5G"))
         assertTrue(names.contains("Vivo V27 Pro 5G"))
@@ -340,9 +340,10 @@ class DisplayComboEngineTest {
         assertTrue(names.contains("Vivo Y78 Plus"))
         assertFalse(names.any { it.contains("V99") })
 
-        val t2Entry = result.compatibleModels.first { it.name == "Vivo T2 Pro 5G (V2321)" }
+        val t2Entry = result.compatibleModels.first { it.name == "Vivo T2 Pro 5G" }
         assertEquals("India", t2Entry.marketTag)
-        assertEquals("Aftermarket / Universal", t2Entry.fitTag)
+        val v27Entry = result.compatibleModels.first { it.name == "Vivo V27 5G" }
+        assertEquals("India", v27Entry.marketTag)
 
         val s16Entry = result.compatibleModels.first { it.name == "Vivo S16" }
         assertEquals("Global", s16Entry.marketTag)
@@ -493,7 +494,7 @@ class DisplayComboEngineTest {
         )
 
         val names = result.compatibleModels.map { it.name }
-        assertTrue("Expected Vivo Y20 (V2029), got $names", names.contains("Vivo Y20 (V2029)"))
+        assertTrue("Expected Vivo Y20 (stripped standalone code), got $names", names.contains("Vivo Y20"))
         assertTrue("Expected exact casing Vivo Y20A, got $names", names.contains("Vivo Y20A"))
         assertTrue("Expected exact casing Vivo Y20i, got $names", names.contains("Vivo Y20i"))
         assertTrue("Expected exact casing Vivo Y20G, got $names", names.contains("Vivo Y20G"))
@@ -507,7 +508,7 @@ class DisplayComboEngineTest {
         assertTrue("Expected OPPO A16K, got $names", names.contains("OPPO A16K"))
         assertTrue("Expected Realme C25s, got $names", names.contains("Realme C25s"))
 
-        assertEquals("Direct", result.compatibleModels.first { it.name == "Vivo Y20 (V2029)" }.tierTag)
+        assertEquals("Direct", result.compatibleModels.first { it.name == "Vivo Y20" }.tierTag)
         assertEquals("Universal", result.compatibleModels.first { it.name == "OPPO A16s" }.tierTag)
         assertFalse("Tier Breakdown must not leak into Fitment Notes", result.notes.contains("Tier Breakdown", ignoreCase = true))
         assertFalse("Important Fitment prose must not leak into Fitment Notes", result.notes.contains("With-frame", ignoreCase = true))
@@ -709,9 +710,9 @@ class DisplayComboEngineTest {
             )
         )
         assertEquals(
-            "V2456A",
+            null,
             DisplayComboEngine.selectTopCodePivot(
-                codes = listOf("IP68", "V2456A"),
+                codes = listOf("IP68", "V2456A", "V2321", "CPH2725"),
                 alreadyPivoted = emptySet(),
                 queryModel = "VIVO Y300 PRO+ 5G",
                 partType = SparePartType.BACK_COVER
@@ -835,17 +836,17 @@ class DisplayComboEngineTest {
         )
         assertEquals("B-X7", firstPivot)
 
-        // All 10 spare parts must start with the bare ultra-short prompt & use threshold < 8
-        assertEquals(8, DisplayComboEngine.LOW_RECALL_SITE_FALLBACK_THRESHOLD)
-        for (part in SparePartType.sparePartEntries) {
+        // All 12 types use the exact clean 5-step high-recall prompt ladder + Step 6 OEM code-pivot
+        for (part in SparePartType.entries) {
             val plan = DisplayComboEngine.buildMaxRecallSweepPlan("Vivo T3x", part)
-            assertEquals("Expected 8 core steps for ${part.name}", 8, plan.size)
+            assertEquals("Expected 5 core steps for ${part.name}", 5, plan.size)
             assertEquals("VIVO T3X ${part.shortQueryTerm}", plan[0].prompt)
-            assertEquals("VIVO T3X ${part.shortQueryTerm} list without extra message", plan[1].prompt)
-            assertTrue("Step 8 must be site fallback for ${part.name}", plan[7].isSiteFallback)
-            val pivot = DisplayComboEngine.buildCodePivotRoundSpec("B-X7", part, 8)
-            assertEquals("B-X7 ${part.shortQueryTerm} compatible phone models list", pivot.prompt)
-            assertEquals("B-X7 ${part.shortQueryTerm} compatible phone models list", part.buildCodeLookupPrompt("B-X7"))
+            assertEquals("VIVO T3X compatible ${part.shortQueryTerm} phone models list only without extra message", plan[1].prompt)
+            assertEquals("VIVO T3X cross brand compatible ${part.shortQueryTerm} models list", plan[3].prompt)
+            assertEquals("VIVO T3X ${part.shortQueryTerm} universaldisplay combodekho mobilepartsfinder proglide", plan[4].prompt)
+            val pivot = DisplayComboEngine.buildCodePivotRoundSpec("B-X7", part, 5)
+            assertEquals("B-X7 ${part.shortQueryTerm} compatible phone models list only", pivot.prompt)
+            assertEquals("B-X7 ${part.shortQueryTerm} compatible phone models list only", part.buildCodeLookupPrompt("B-X7"))
         }
 
         // Heading mentioning "sources" as context must NOT wipe out real model lists
@@ -910,7 +911,7 @@ class DisplayComboEngineTest {
         // Moto -> Motorola canonicalization & lookupSlug
         val motoMatch = round1.models.first { it.displayModel == "Moto G54 5G" }
         assertEquals("motorola", motoMatch.canonicalBrand)
-        assertEquals("Motorola G54 5G", motoMatch.lookupSlug)
+        assertEquals("Motorola Moto G54 5G", motoMatch.lookupSlug)
         assertEquals(CrossBrandRelation.CROSS_BRAND, motoMatch.crossBrandRelation)
         assertEquals("Vivo Y300 Pro Plus 5G", DisplayComboParser.buildLookupSlug("Vivo Y300 Pro+ 5G (India)"))
 
@@ -1115,5 +1116,60 @@ class DisplayComboEngineTest {
         val indiaKey = GsmArenaRepository.buildGenerationCacheKey("Vivo Y21 (India)")
         val chinaKey = GsmArenaRepository.buildGenerationCacheKey("Vivo Y21 (China)")
         assertEquals(4, setOf(baseKey, yearKey, indiaKey, chinaKey).size)
+    }
+
+    @Test
+    fun permanentCleanup_stripsPanelAndDuplicateSuffixes_blocksNoisyNotes_andReconcilesStep7Verification() {
+        // Suffixes, duplicate (5G), and trailing model codes cleaned identically for UI + GSMArena
+        assertEquals("Vivo T3 5G", DisplayComboParser.cleanModelSuffixesAndDupes("Vivo T3 5G-AMOLED"))
+        assertEquals("Vivo T3 5G", DisplayComboParser.cleanModelSuffixesAndDupes("Vivo T3 5G-LCD"))
+        assertEquals("Vivo T3 5G", DisplayComboParser.cleanModelSuffixesAndDupes("Vivo T3 5G (5G)"))
+        assertEquals("Vivo T2 Pro 5G", DisplayComboParser.cleanModelSuffixesAndDupes("Vivo T2 Pro 5G (V2321)"))
+        assertEquals("Vivo Y58 5G (India)", DisplayComboParser.cleanModelSuffixesAndDupes("Vivo Y58 5G (India)"))
+        assertEquals("Vivo Y21 (2021)", DisplayComboParser.cleanModelSuffixesAndDupes("Vivo Y21 (2021)"))
+        assertEquals("Motorola Moto G54 5G", DisplayComboParser.buildLookupSlug("Moto G54 5G-AMOLED (V2321)"))
+
+        // Noisy Fitment Notes rejected cleanly
+        assertFalse(DisplayComboParser.isGenuineTechnicianNote("Powered by Dimensity 7200 chipset with 120Hz display"))
+        assertFalse(DisplayComboParser.isGenuineTechnicianNote("Snapdragon 695 5G specs & price ₹19,999 in India"))
+        assertFalse(DisplayComboParser.isGenuineTechnicianNote("Efficiency helpers and FastCharge support built in"))
+        assertFalse(DisplayComboParser.isGenuineTechnicianNote("Raised or sliding cover protects rear camera lens", isCoverPart = true))
+
+        // Step 7 verification prompt + reconciliation & safe fallback
+        val verifySpec = DisplayComboEngine.buildVerificationRoundSpec(
+            masterModel = "Vivo T3 5G",
+            partType = SparePartType.DISPLAY,
+            rawCandidates = listOf("Vivo T3 5G-AMOLED", "iQOO Z9 5G", "V2321", "Specs & Price"),
+            index = 5
+        )
+        assertTrue(verifySpec.isVerification)
+        assertTrue(verifySpec.prompt.contains("From this list:"))
+        assertTrue(verifySpec.prompt.contains("compatible display with Vivo T3 5G?"))
+        assertTrue(verifySpec.prompt.contains("No codes, no specs, no AMOLED/LCD suffixes"))
+
+        val rawAccumulated = listOf(
+            CompatibleComboModel("iQOO Z9 5G", ComboConfidence.DIRECT_FIT, hitCount = 3, tierTag = "Direct", canonicalBrand = "vivo", crossBrandRelation = CrossBrandRelation.SIBLING_BRAND),
+            CompatibleComboModel("Vivo V29e 5G", ComboConfidence.VERIFY_FLEX, hitCount = 1, tierTag = "Universal")
+        )
+        // Valid Step 7 output cleans names & keeps accumulated metadata
+        val reconciled = DisplayComboEngine.reconcileVerifiedModels(
+            accumulated = rawAccumulated,
+            verifiedPayloadModels = listOf(
+                CompatibleComboModel("iQOO Z9 5G-AMOLED"),
+                CompatibleComboModel("V2321")
+            ),
+            masterModel = "Vivo T3 5G"
+        )
+        assertEquals(listOf("iQOO Z9 5G"), reconciled.map { it.name })
+        assertEquals(3, reconciled.first().hitCount)
+        assertEquals(CrossBrandRelation.SIBLING_BRAND, reconciled.first().crossBrandRelation)
+
+        // Empty / timed-out Step 7 falls back cleanly to rawAccumulated
+        val fallback = DisplayComboEngine.reconcileVerifiedModels(
+            accumulated = rawAccumulated,
+            verifiedPayloadModels = emptyList(),
+            masterModel = "Vivo T3 5G"
+        )
+        assertEquals(rawAccumulated, fallback)
     }
 }

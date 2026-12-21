@@ -20,7 +20,8 @@ data class PromptStep(
     val defaultTierTag: String? = null,
     val isSiteFallback: Boolean = false,
     val isCodePivot: Boolean = false,
-    val pivotCode: String? = null
+    val pivotCode: String? = null,
+    val isVerification: Boolean = false
 )
 
 /**
@@ -160,10 +161,10 @@ enum class SparePartType(
     fun buildQueryPrompt(model: String): String = "\"$model\" $promptPhrase"
 
     fun buildCodeLookupPrompt(code: String): String =
-        "${code.trim()} $shortQueryTerm compatible phone models list"
+        "${code.trim()} $shortQueryTerm compatible phone models list only"
 
     fun buildCodePivotPrompt(code: String): String =
-        "${code.trim()} $shortQueryTerm compatible phone models list"
+        "${code.trim()} $shortQueryTerm compatible phone models list only"
 
     fun buildSearchPrompts(model: String): List<String> = buildSearchPrompts(model, this)
 
@@ -175,80 +176,59 @@ enum class SparePartType(
             get() = entries.filter { it.group == PartGroup.COVER }
 
         /**
-         * Universal short 8-prompt max-recall ladder (Steps 1–7 always run; Step 8 runs
-         * automatically when merged models `< 8`). Up to 2 dynamic OEM code-pivot steps (9–10)
-         * are appended at runtime via [buildCodePivotStep] whenever OEM/part codes are found.
+         * Universal clean 5-step high-recall prompt ladder used identically across ALL 10 Spare Parts
+         * and BOTH Cover types:
+         * 1. Bare Chrome winner
+         * 2. Clean bullet list without prose
+         * 3. OEM/part code discovery (exact body fit for covers)
+         * 4. Cross-brand & sibling brands
+         * 5. India catalog databases
+         * Dynamic Step 6 appends up to 2 genuine OEM code-pivot lookups via [buildCodePivotStep],
+         * followed silently by Step 7 ([buildVerificationStep]) for final AI format & cross-check.
          */
         fun buildMaxRecallPrompts(model: String, part: SparePartType): List<PromptStep> {
             val clean = model.trim()
             val term = part.shortQueryTerm
-            val catalogPrompt = if (part.isCover) {
-                "$clean $term compatible models mobilepartsfinder combodekho flipkart amazon meesho"
+            val step3Prompt = if (part.isCover) {
+                "$clean $term exact body fit compatible phone models list"
             } else {
-                "$clean $term compatibility universaldisplay combodekho mobilepartsfinder proglide"
-            }
-            val siteFallbackPrompt = if (part.isCover) {
-                "site:mobilepartsfinder.com OR site:combodekho.com OR site:proglide.in \"$clean\" $term"
-            } else {
-                "site:universaldisplay.in OR site:combodekho.com OR site:mobilepartsfinder.com OR site:proglide.in \"$clean\" $term"
+                "$clean $term OEM code compatible models list"
             }
             return listOf(
-                // Step 1 (PROVEN WINNER — shortest query, highest recall!)
+                // Step 1 (Bare Chrome winner — shortest query, highest recall)
                 PromptStep(
                     index = 0,
                     label = "Quick Exact",
                     prompt = "$clean $term",
                     defaultTierTag = "Direct"
                 ),
-                // Step 2 (Exact Chrome-style clean list without prose)
+                // Step 2 (Clean bullet list, no prose)
                 PromptStep(
                     index = 1,
                     label = "Clean List",
-                    prompt = "$clean $term list without extra message",
+                    prompt = "$clean compatible $term phone models list only without extra message",
                     defaultTierTag = "Direct"
                 ),
-                // Step 3 (Exact OEM part code discovery)
+                // Step 3 (OEM/part code discovery)
                 PromptStep(
                     index = 2,
-                    label = "OEM Part Codes",
-                    prompt = "$clean $term model code part number compatible models",
+                    label = if (part.isCover) "Body Fit" else "OEM Part Codes",
+                    prompt = step3Prompt,
                     defaultTierTag = if (part.isCover) "Verify Cutout" else "Verify IC"
                 ),
-                // Step 4 (India wholesale / aftermarket compatibility charts)
+                // Step 4 (Cross-brand & sibling brands)
                 PromptStep(
                     index = 3,
-                    label = "Universal / Aftermarket",
-                    prompt = "$clean universal aftermarket $term compatible models list India",
+                    label = "Cross-Brand",
+                    prompt = "$clean cross brand compatible $term models list",
                     defaultTierTag = "Universal"
                 ),
-                // Step 5 (All cross-brand sibling & unrelated brands)
+                // Step 5 (India catalogs)
                 PromptStep(
                     index = 4,
-                    label = "All Cross-Brand",
-                    prompt = "$clean cross brand compatible $term models other brands list",
-                    defaultTierTag = "Universal"
-                ),
-                // Step 6 (Spare parts catalog databases)
-                PromptStep(
-                    index = 5,
-                    label = "Catalog Databases",
-                    prompt = catalogPrompt,
+                    label = "India Catalogs",
+                    prompt = "$clean $term universaldisplay combodekho mobilepartsfinder proglide",
                     defaultTierTag = null
-                ),
-                // Step 7 (All series, China/global rebrands & suffix variants)
-                PromptStep(
-                    index = 6,
-                    label = "All Variants",
-                    prompt = "$clean all matching $term models 4G 5G Pro Plus s e t i a China global",
-                    defaultTierTag = null
-                ),
-                // Step 8 (Site search fallback when < 8 models found)
-                PromptStep(
-                    index = 7,
-                    label = "Site Search",
-                    prompt = siteFallbackPrompt,
-                    defaultTierTag = null,
-                    isSiteFallback = true
                 )
             )
         }
@@ -264,6 +244,41 @@ enum class SparePartType(
                 pivotCode = cleanCode
             )
         }
+
+        /**
+         * Final silent background AI format & cross-check pass run after Steps 1–6 on the merged
+         * raw candidate list so only clean, verified phone/tablet model names reach the UI.
+         */
+        fun buildVerificationCrossCheckPrompt(
+            masterModel: String,
+            part: SparePartType,
+            rawCandidates: List<String>
+        ): String {
+            val cleanMaster = masterModel.trim()
+            val cleanList = rawCandidates
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .take(40)
+                .joinToString(", ")
+            return "From this list: $cleanList " +
+                "Which ones are REAL phone or tablet models that actually share a compatible ${part.shortQueryTerm} with $cleanMaster? " +
+                "Reply ONLY with clean phone model names, one per bullet. " +
+                "No codes, no specs, no AMOLED/LCD suffixes, no notes, no extra message."
+        }
+
+        fun buildVerificationStep(
+            masterModel: String,
+            part: SparePartType,
+            rawCandidates: List<String>,
+            index: Int
+        ): PromptStep = PromptStep(
+            index = index,
+            label = "Cross-Check",
+            prompt = buildVerificationCrossCheckPrompt(masterModel, part, rawCandidates),
+            defaultTierTag = "Direct",
+            isVerification = true
+        )
 
         fun buildSearchPrompts(model: String, part: SparePartType): List<String> {
             val clean = model.trim()

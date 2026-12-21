@@ -125,7 +125,8 @@ data class SweepRoundSpec(
     val defaultTierTag: String? = null,
     val isSiteFallback: Boolean = false,
     val isCodePivot: Boolean = false,
-    val pivotCode: String? = null
+    val pivotCode: String? = null,
+    val isVerification: Boolean = false
 )
 
 @Immutable
@@ -303,10 +304,65 @@ object DisplayComboEngine {
             label = step.label,
             prompt = step.prompt,
             defaultTierTag = step.defaultTierTag,
-            isSiteFallback = false,
-            isCodePivot = true,
-            pivotCode = step.pivotCode
+            isSiteFallback = step.isSiteFallback,
+            isCodePivot = step.isCodePivot,
+            pivotCode = step.pivotCode,
+            isVerification = step.isVerification
         )
+    }
+
+    fun buildVerificationRoundSpec(
+        masterModel: String,
+        partType: SparePartType,
+        rawCandidates: List<String>,
+        index: Int
+    ): SweepRoundSpec {
+        val step = SparePartType.buildVerificationStep(masterModel, partType, rawCandidates, index)
+        return SweepRoundSpec(
+            index = step.index,
+            label = step.label,
+            prompt = step.prompt,
+            defaultTierTag = step.defaultTierTag,
+            isSiteFallback = false,
+            isCodePivot = false,
+            pivotCode = null,
+            isVerification = true
+        )
+    }
+
+    /**
+     * Reconciles the silent Step 7 AI cross-check output with the accumulated raw candidates.
+     * - If Step 7 returns >= 1 valid clean phone/tablet model names, uses them (inheriting metadata
+     *   such as hitCount, relation, and tierTag from matching accumulated entries).
+     * - Safety fallback: if Step 7 times out, stalls, or returns empty, keeps [accumulated] intact.
+     */
+    fun reconcileVerifiedModels(
+        accumulated: List<CompatibleComboModel>,
+        verifiedPayloadModels: List<CompatibleComboModel>,
+        masterModel: String
+    ): List<CompatibleComboModel> {
+        val cleanVerified = verifiedPayloadModels
+            .mapNotNull { item ->
+                val cleanName = DisplayComboParser.cleanModelSuffixesAndDupes(item.name)
+                if (!DisplayComboParser.isValidDeviceModelName(cleanName)) return@mapNotNull null
+                item.copy(name = cleanName)
+            }
+            .distinctBy { DisplayComboParser.dedupComparisonKey(it.name) }
+        if (cleanVerified.isEmpty()) return accumulated
+
+        val accumulatedByKey = accumulated.associateBy { DisplayComboParser.dedupComparisonKey(it.name) }
+        return cleanVerified.map { verified ->
+            val key = DisplayComboParser.dedupComparisonKey(verified.name)
+            val prev = accumulatedByKey[key]
+            if (prev != null) {
+                prev.copy(name = verified.name)
+            } else {
+                verified.copy(
+                    canonicalBrand = verified.canonicalBrand.ifBlank { DisplayComboParser.canonicalBrandKey(verified.name) },
+                    crossBrandRelation = DisplayComboParser.resolveCrossBrandRelation(masterModel, verified.name)
+                )
+            }
+        }
     }
 
     /**
@@ -886,7 +942,11 @@ object DisplayComboEngine {
                     'matching phone models list without extra message',
                     'ai mode reply for',
                     'ask anything',
-                    'all mode'
+                    'all mode',
+                    'from this list:',
+                    'which ones are real phone or tablet models',
+                    'reply only with clean phone model names',
+                    'no codes, no specs, no amoled/lcd suffixes'
                 ];
 
                 var noDataPhrases = [
@@ -1013,8 +1073,11 @@ object DisplayComboEngine {
                                     if (cs.display === 'none' || cs.visibility === 'hidden') {
                                         return true;
                                     }
-                                    if (!isInTable && tag !== 'body' && tag !== 'html' && tag !== 'main' &&
-                                        (cs.overflowX === 'auto' || cs.overflowX === 'scroll')) {
+                                    var isHorizontalCarousel = !isInTable && tag !== 'body' && tag !== 'html' && tag !== 'main' &&
+                                        (cs.overflowX === 'auto' || cs.overflowX === 'scroll') &&
+                                        cs.display === 'flex' && cs.flexDirection === 'row' &&
+                                        !(cur.querySelector && cur.querySelector('ul, ol'));
+                                    if (isHorizontalCarousel) {
                                         return true;
                                     }
                                 }
@@ -1258,7 +1321,8 @@ object DisplayComboEngine {
                     }
 
                     // 3. Remove ONLY genuine citation/source buttons & links.
-                    // CRITICAL: DO NOT remove dotted-underline inline entity <a>/<button>/<span>/<mark> nodes containing phone model names!
+                    // CRITICAL: DO NOT remove dotted-underline inline entity <a>/<button>/<span>/<mark> nodes containing phone model names
+                    // even if their aria-label starts with "Learn more about <Phone>"!
                     var interactiveNodes = clone.querySelectorAll('a, button');
                     for (var a = interactiveNodes.length - 1; a >= 0; a--) {
                         var node = interactiveNodes[a];
@@ -1266,13 +1330,15 @@ object DisplayComboEngine {
                         var nText = (node.textContent || '').replace(/[\u00A0\s]+/g, ' ').trim();
                         var nAria = node.getAttribute('aria-label') || '';
                         var isBrandEntity = phoneBrandHint.test(nText) && !citationBadgeTextRegex.test(nText);
-                        if (isBrandEntity && !isCitationAriaLabel(nAria)) {
+                        var isPureSourceOnly = isDomainOrCountBadge(nText) ||
+                            /^(?:source|sources|citation|citations|view source|learn more)$/i.test(nAria.trim());
+                        if (isBrandEntity && !isPureSourceOnly) {
                             // Keep dotted-underline entity node intact!
                             continue;
                         }
                         var isCitation = !nText ||
                             isDomainOrCountBadge(nText) ||
-                            isCitationAriaLabel(nAria);
+                            (!isBrandEntity && isCitationAriaLabel(nAria));
                         if (isCitation) {
                             if (isDomainOrCountBadge(nText) && !countBadgeRegex.test(nText)) {
                                 pushSource(nText);
