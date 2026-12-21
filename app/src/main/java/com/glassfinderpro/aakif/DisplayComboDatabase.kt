@@ -83,11 +83,13 @@ class DisplayComboRepository(private val dao: DisplayComboDao) {
     }
 
     suspend fun saveResult(result: DisplayComboResult) {
+        if (result.compatibleModels.isEmpty() && result.partCodes.isEmpty()) return
         val entity = DisplayComboEngine.resultToEntity(result)
         dao.upsert(entity)
     }
 
     suspend fun savePartResult(result: DisplayComboResult) {
+        if (result.compatibleModels.isEmpty() && result.partCodes.isEmpty()) return
         val entity = DisplayComboEngine.resultToPartEntity(result)
         dao.upsert(entity)
     }

@@ -471,11 +471,11 @@ object DisplayComboParser {
     private val LEADING_MOTO_SLUG_REGEX = Regex("""^moto\s+""", RegexOption.IGNORE_CASE)
     private val ALL_PAREN_OR_BRACKET_REGEX = Regex("""\s*(?:\([^()]*\)|\[[^\[\]]*])""")
     private val ACCESSORY_WORDS_REGEX = Regex(
-        """\b(?:back\s+cover|flip\s+cover|case|pouch|bumper|tempered\s+glass|screen\s+guard|combo|folder|display|battery|charger|cable|skin|film)\b""",
+        """\b(?:back\s+cover|flip\s+cover|covers?|case|pouch|bumper|tempered\s+glass|screen\s+guard|combo|folder|display|battery|charger|cable|skin|film)\b""",
         RegexOption.IGNORE_CASE
     )
     private val STRICT_ACCESSORY_PRODUCT_REGEX = Regex(
-        """\b(?:back\s+cover|flip\s+cover|case|pouch|bumper|tempered\s+glass|screen\s+guard|charger|cable|skin|film)\b""",
+        """\b(?:back\s+cover|flip\s+cover|covers?|case|pouch|bumper|tempered\s+glass|screen\s+guard|charger|cable|skin|film)\b""",
         RegexOption.IGNORE_CASE
     )
     private val BANNED_DESCRIPTIVE_MODEL_WORDS_REGEX = Regex(
@@ -1863,6 +1863,7 @@ object DisplayComboParser {
         if (ACCESSORY_WORDS_REGEX.containsMatchIn(trimmed)) return false
         if (BANNED_DESCRIPTIVE_MODEL_WORDS_REGEX.containsMatchIn(trimmed)) return false
         if (LEADING_INDIA_PREFIX_REGEX.containsMatchIn(trimmed)) return false
+        if (isIpRating(trimmed)) return false
         if (isKnownOemPartCode(trimmed) || isRealHardwareOrModelSku(trimmed) || looksLikePartCode(trimmed)) return false
         return normalizeCandidateModel(trimmed) != null
     }

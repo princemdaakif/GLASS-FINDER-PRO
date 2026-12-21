@@ -867,7 +867,8 @@ class GsmArenaRepository private constructor(context: Context) {
         preferredDetailUrl: String? = null,
         forceRefresh: Boolean = false,
         resolvedBrandHint: String? = null,
-        masterDisplayInches: Double? = null
+        masterDisplayInches: Double? = null,
+        strictSizeReject: Boolean = true
     ): DeviceSpecEntity? = withContext(Dispatchers.IO) {
         purgeLegacyOfflineSeedsOnce()
         val norm = SmartQueryEngine.normalizeQueryForAi(query)
@@ -888,7 +889,7 @@ class GsmArenaRepository private constructor(context: Context) {
                 val specYear = extractModelYear(model) ?: extractModelYear(launchDate.orEmpty())
                 if (specYear != null && specYear != targetYear) return false
             }
-            if (masterDisplayInches != null && masterDisplayInches > 4.0) {
+            if (strictSizeReject && masterDisplayInches != null && masterDisplayInches > 4.0) {
                 val candIn = effectiveInchesValue()
                 if (candIn > 3.0 && abs(candIn - masterDisplayInches) >= EXTREME_DISPLAY_MISMATCH_INCHES) {
                     return false
@@ -1073,7 +1074,7 @@ class GsmArenaRepository private constructor(context: Context) {
                         }
                         if (retryHit != null) {
                             accumulated = retryHit
-                        } else if (currentInches > 3.0 && abs(currentInches - masterDisplayInches) >= EXTREME_DISPLAY_MISMATCH_INCHES) {
+                        } else if (strictSizeReject && currentInches > 3.0 && abs(currentInches - masterDisplayInches) >= EXTREME_DISPLAY_MISMATCH_INCHES) {
                             // Never return or cache the wrong old generation's photo/specs
                             accumulated = null
                         }

@@ -265,17 +265,18 @@ fun DeviceSpecActionSheet(
         }
         isHydrating = true
         val lookupSlug = DisplayComboParser.buildLookupSlug(model.name).ifBlank { model.name }
-        val masterInches = if (sparePart == SparePartType.DISPLAY || sparePart.isCover) {
-            masterSpec?.let { ms ->
-                ms.verifiedInches?.toDouble()?.takeIf { it > 3.5 } ?: ms.displayInches.takeIf { it > 3.5 }
-            }
-        } else {
-            null
+        val enforceStrictSizeMatch = sparePart == SparePartType.DISPLAY || sparePart.isCover
+        val masterInches = masterSpec?.let { ms ->
+            ms.verifiedInches?.toDouble()?.takeIf { it > 3.5 } ?: ms.displayInches.takeIf { it > 3.5 }
         }
         val fetched = try {
             withContext(Dispatchers.IO) {
                 runCatching {
-                    gsmRepo.getOrFetchDeviceSpec(lookupSlug, masterDisplayInches = masterInches)
+                    gsmRepo.getOrFetchDeviceSpec(
+                        lookupSlug,
+                        masterDisplayInches = masterInches,
+                        strictSizeReject = enforceStrictSizeMatch
+                    )
                 }.getOrNull()
             }
         } catch (ce: CancellationException) {

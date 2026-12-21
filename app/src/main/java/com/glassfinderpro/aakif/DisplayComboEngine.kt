@@ -571,6 +571,29 @@ object DisplayComboEngine {
             return true
         }
 
+        // Soft/contextual gate for the 9 non-display mechanical/electrical spare parts:
+        // exclude obvious phone-vs-tablet or extreme off-generation outliers while preserving
+        // verified sibling & cross-brand matches that naturally differ slightly in outer size.
+        if (masterSpec.isTablet() != candidateSpec.isTablet()) {
+            return false
+        }
+        if (mIn != null && cIn != null && kotlin.math.abs(cIn - mIn) > 1.2) {
+            return false
+        }
+        val mH = masterSpec.verifiedHeightMm?.toDouble()?.takeIf { it in 100.0..360.0 }
+            ?: masterSpec.heightMm.takeIf { it in 100.0..360.0 }
+        val mW = masterSpec.verifiedWidthMm?.toDouble()?.takeIf { it in 45.0..260.0 }
+            ?: masterSpec.widthMm.takeIf { it in 45.0..260.0 }
+        val cH = candidateSpec.verifiedHeightMm?.toDouble()?.takeIf { it in 100.0..360.0 }
+            ?: candidateSpec.heightMm.takeIf { it in 100.0..360.0 }
+        val cW = candidateSpec.verifiedWidthMm?.toDouble()?.takeIf { it in 45.0..260.0 }
+            ?: candidateSpec.widthMm.takeIf { it in 45.0..260.0 }
+        if (mH != null && cH != null && kotlin.math.abs(cH - mH) > 18.0) {
+            return false
+        }
+        if (mW != null && cW != null && kotlin.math.abs(cW - mW) > 12.0) {
+            return false
+        }
         return true
     }
 

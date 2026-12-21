@@ -1022,6 +1022,9 @@ class DisplayComboEngineTest {
         assertFalse(DisplayComboParser.isValidDeviceModelName("Vivo T2x display frame"))
         assertFalse(DisplayComboParser.isValidDeviceModelName("Vivo T2x battery"))
         assertFalse(DisplayComboParser.isValidDeviceModelName("Vivo T2x charging board"))
+        assertFalse(DisplayComboParser.isValidDeviceModelName("Vivo T2x cover"))
+        assertFalse(DisplayComboParser.isValidDeviceModelName("IP68"))
+        assertFalse(DisplayComboParser.isValidDeviceModelName("Vivo T2x 12px"))
     }
 
     @Test
@@ -1053,8 +1056,26 @@ class DisplayComboEngineTest {
         val badDisplay = master.copy(modelKey = "BAD_DISP", displayInches = 6.75)
         assertTrue(DisplayComboEngine.passesHardwareCompatibilityGate(SparePartType.DISPLAY, master, okDisplay))
         assertFalse(DisplayComboEngine.passesHardwareCompatibilityGate(SparePartType.DISPLAY, master, badDisplay))
-        // Non-display/non-cover spare parts are unaffected by screen-size delta
-        assertTrue(DisplayComboEngine.passesHardwareCompatibilityGate(SparePartType.BATTERY, master, badDisplay))
+
+        // Soft/contextual gate for the 9 remaining spare parts: preserves sibling size delta (~0.2-0.6")
+        // while rejecting phone-vs-tablet or extreme off-generation outliers (>1.2" / >18mm H / >12mm W).
+        val siblingDeltaPhone = master.copy(modelKey = "SIBLING", displayInches = 6.20, heightMm = 158.0, widthMm = 72.0)
+        val tabletOutlier = master.copy(
+            modelKey = "TAB",
+            model = "Pad Air",
+            displayInches = 11.0,
+            heightMm = 250.0,
+            widthMm = 160.0,
+            deviceType = DeviceSpecEntity.DEVICE_TYPE_TABLET
+        )
+        val hugeOffGenOutlier = master.copy(modelKey = "OLD_MINI", displayInches = 4.50, heightMm = 132.0, widthMm = 64.0)
+        val nonDisplayParts = SparePartType.sparePartEntries.filter { it != SparePartType.DISPLAY }
+        assertEquals(9, nonDisplayParts.size)
+        for (part in nonDisplayParts) {
+            assertTrue("Expected sibling allowed for $part", DisplayComboEngine.passesHardwareCompatibilityGate(part, master, siblingDeltaPhone))
+            assertFalse("Expected tablet outlier rejected for $part", DisplayComboEngine.passesHardwareCompatibilityGate(part, master, tabletOutlier))
+            assertFalse("Expected extreme off-gen outlier rejected for $part", DisplayComboEngine.passesHardwareCompatibilityGate(part, master, hugeOffGenOutlier))
+        }
     }
 
     @Test

@@ -363,13 +363,18 @@ private fun shouldSuppressMismatchedImage(
     masterSpec: DeviceSpecEntity?,
     candidateSpec: DeviceSpecEntity?
 ): Boolean {
-    if (part != SparePartType.DISPLAY && !part.isCover) return false
     if (masterSpec == null || candidateSpec == null) return false
+    if (masterSpec.isTablet() != candidateSpec.isTablet()) return true
     val mIn = masterSpec.verifiedInches?.toDouble()?.takeIf { it > 3.5 }
         ?: masterSpec.displayInches.takeIf { it > 3.5 } ?: return false
     val cIn = candidateSpec.verifiedInches?.toDouble()?.takeIf { it > 3.5 }
         ?: candidateSpec.displayInches.takeIf { it > 3.5 } ?: return false
-    return kotlin.math.abs(cIn - mIn) >= 0.45
+    val delta = kotlin.math.abs(cIn - mIn)
+    return if (part == SparePartType.DISPLAY || part.isCover) {
+        delta >= 0.45
+    } else {
+        delta >= 1.2
+    }
 }
 
 private fun normalizeDisplayTech(panel: String?): String? {
@@ -690,12 +695,8 @@ fun DisplayComboScreen(
             }
         }
 
-        val masterInches = if (enforceSizeMatch) {
-            deviceSpecs[masterKey]?.let { ms ->
-                ms.verifiedInches?.toDouble()?.takeIf { it > 3.5 } ?: ms.displayInches.takeIf { it > 3.5 }
-            }
-        } else {
-            null
+        val masterInches = deviceSpecs[masterKey]?.let { ms ->
+            ms.verifiedInches?.toDouble()?.takeIf { it > 3.5 } ?: ms.displayInches.takeIf { it > 3.5 }
         }
 
         val stillMissing = targets.filter { modelName ->
@@ -721,7 +722,8 @@ fun DisplayComboScreen(
                         val spec = try {
                             gsmRepo.getOrFetchDeviceSpec(
                                 lookupSlug,
-                                masterDisplayInches = masterInches
+                                masterDisplayInches = masterInches,
+                                strictSizeReject = enforceSizeMatch
                             )
                         } catch (ce: CancellationException) {
                             throw ce
