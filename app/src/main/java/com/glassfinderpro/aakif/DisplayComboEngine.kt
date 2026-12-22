@@ -2372,6 +2372,64 @@ object DisplayComboEngine {
             promptsTotal = entity.promptsTotal.coerceAtLeast(1)
         )
     }
+
+    /**
+     * Produces crisp, never-truncated pill labels for all 1..10 steps in the live sweep row
+     * and appends `+N` (discovery) or `· N` (cross-check confirmed) counts on completed steps.
+     */
+    fun formatCompactStepPillLabel(
+        spec: SweepRoundSpec?,
+        index: Int,
+        status: SweepRoundStatus,
+        gainedCount: Int = 0
+    ): String {
+        val stepNum = index + 1
+        val baseLabel = when {
+            spec == null -> "Step $stepNum"
+            spec.isVerification && spec.verificationPass >= 2 -> "CC 2/2"
+            spec.isVerification -> "CC 1/2"
+            spec.isCodePivot -> spec.pivotCode?.trim()?.uppercase(Locale.US)?.take(6)?.ifBlank { "OEM" } ?: "OEM"
+            spec.label.equals("Matching List", ignoreCase = true) -> "$stepNum Match"
+            spec.label.equals("Clean List", ignoreCase = true) -> "$stepNum List"
+            spec.label.equals("Same Size", ignoreCase = true) -> "$stepNum Size"
+            spec.label.equals("Cross-Brand", ignoreCase = true) -> "$stepNum Brand"
+            spec.label.equals("Universal Twins", ignoreCase = true) -> "$stepNum Twins"
+            spec.label.equals("OEM Part Codes", ignoreCase = true) -> "$stepNum OEM"
+            spec.label.equals("Body Fit", ignoreCase = true) -> "$stepNum Body"
+            spec.label.equals("Exact Spec Match", ignoreCase = true) -> "$stepNum Spec"
+            spec.label.equals("Online Fits-Also", ignoreCase = true) -> "$stepNum Store"
+            else -> "$stepNum ${spec.label.substringBefore(' ').trimEnd('-').take(5)}"
+        }
+        if (status == SweepRoundStatus.DONE_WITH_MODELS && gainedCount > 0) {
+            return if (spec?.isVerification == true) {
+                "$baseLabel · $gainedCount"
+            } else {
+                "$baseLabel +$gainedCount"
+            }
+        }
+        return baseLabel
+    }
+
+    /**
+     * Computes monotonic 0f..1f progress across the dynamic 8..10 step sweep so appending dynamic
+     * Code-Pivot or Cross-Check rounds never causes the linear bar to jump backwards.
+     */
+    fun computeSmoothSweepProgress(
+        completedRounds: Int,
+        totalRounds: Int,
+        activeLaneProgress: Int,
+        previousProgress: Float
+    ): Float {
+        val safeTotal = totalRounds.coerceAtLeast(1)
+        val clampedCompleted = completedRounds.coerceIn(0, safeTotal)
+        val inFlightFraction = if (clampedCompleted < safeTotal) {
+            (activeLaneProgress.coerceIn(8, 96) / 100f) * 0.72f
+        } else {
+            0f
+        }
+        val raw = ((clampedCompleted.toFloat() + inFlightFraction) / safeTotal.toFloat()).coerceIn(0.06f, 1f)
+        return maxOf(previousProgress.coerceIn(0f, 1f), raw)
+    }
 }
 
 /**

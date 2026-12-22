@@ -51,6 +51,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -103,6 +104,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -132,6 +134,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -156,6 +159,7 @@ import com.glassfinderpro.aakif.ui.NeoDivider
 import com.glassfinderpro.aakif.ui.PremiumGradientCard
 import com.glassfinderpro.aakif.ui.PremiumPrimaryButton
 import com.glassfinderpro.aakif.ui.theme.InterFontFamily
+import com.glassfinderpro.aakif.ui.theme.LocalAppUiConfig
 import com.glassfinderpro.aakif.ui.theme.NeoTheme
 import com.glassfinderpro.aakif.ui.theme.PremiumCardBorder
 import com.glassfinderpro.aakif.ui.theme.PremiumTileBottom
@@ -579,6 +583,8 @@ fun DisplayComboScreen(
     var sweepGeneration by remember { mutableIntStateOf(0) }
     var sweepQueue by remember { mutableStateOf<List<SweepRoundSpec>>(emptyList()) }
     var sweepStatuses by remember { mutableStateOf<List<SweepRoundStatus>>(emptyList()) }
+    var sweepRoundGains by remember { mutableStateOf<Map<Int, Int>>(emptyMap()) }
+    var sweepHighWaterProgress by remember { mutableFloatStateOf(0f) }
     var sweepCompletedRounds by remember { mutableIntStateOf(0) }
     var sweepPausedAtIndex by remember { mutableIntStateOf(-1) }
     var isSweepPaused by remember { mutableStateOf(false) }
@@ -802,6 +808,8 @@ fun DisplayComboScreen(
         lane1Progress = 0
         sweepQueue = emptyList()
         sweepStatuses = emptyList()
+        sweepRoundGains = emptyMap()
+        sweepHighWaterProgress = 0f
         sweepCompletedRounds = 0
         sweepPausedAtIndex = -1
         if (showCaptchaSheet) {
@@ -1326,6 +1334,7 @@ fun DisplayComboScreen(
                         runCatching { wv.url ?: url }.getOrDefault(url)
                     }
                     var gainedInRound = false
+                    var roundGainCount = 0
                     val prevModels = accumulatedModels.size
                     val roundPayload = lastPayload
                     if (roundSpec.isVerification) {
@@ -1354,6 +1363,7 @@ fun DisplayComboScreen(
                                     )
                                 }
                                 gainedInRound = true
+                                roundGainCount = parsedVerified.size
                             }
                             // Enqueue independent Cross-Check 2/2 immediately!
                             if (!verificationPass2Queued && accumulatedModels.isNotEmpty()) {
@@ -1385,6 +1395,7 @@ fun DisplayComboScreen(
                                 )
                             }
                             gainedInRound = accumulatedModels.isNotEmpty()
+                            roundGainCount = accumulatedModels.size
                         }
                     } else if (roundPayload != null) {
                         val (rm, rc) = mergeParsedRoundIntoAccumulator(
@@ -1394,7 +1405,9 @@ fun DisplayComboScreen(
                             targetPart = targetPart,
                             currentUrl = currentUrl
                         )
-                        gainedInRound = (accumulatedModels.size > prevModels) || (rm > 0 || rc > 0)
+                        val newlyAdded = (accumulatedModels.size - prevModels).coerceAtLeast(0)
+                        gainedInRound = (newlyAdded > 0) || (rm > 0 || rc > 0)
+                        roundGainCount = if (newlyAdded > 0) newlyAdded else rm
                     }
 
                     // Trigger dynamic OEM/battery/board Code-Pivot #1 & #2 IMMEDIATELY once extracted (never on verification step)
@@ -1441,6 +1454,9 @@ fun DisplayComboScreen(
 
                     completedCount++
                     sweepCompletedRounds = completedCount
+                    if (gainedInRound && roundGainCount > 0) {
+                        sweepRoundGains = sweepRoundGains + (roundIdx to roundGainCount)
+                    }
                     sweepStatuses = sweepStatuses.mapIndexed { i, st ->
                         if (i == roundIdx) {
                             if (gainedInRound) SweepRoundStatus.DONE_WITH_MODELS else SweepRoundStatus.DONE_EMPTY
@@ -1560,6 +1576,8 @@ fun DisplayComboScreen(
         sweepCompletedRounds = 0
         sweepPausedAtIndex = -1
         sweepStatuses = plan.indices.map { SweepRoundStatus.PENDING }
+        sweepRoundGains = emptyMap()
+        sweepHighWaterProgress = 0f
         isSweepPaused = false
 
         activeLookupModel = normalized
@@ -1695,6 +1713,8 @@ fun DisplayComboScreen(
             sweepCompletedRounds = 0
             sweepPausedAtIndex = -1
             sweepStatuses = listOf(SweepRoundStatus.PENDING)
+            sweepRoundGains = emptyMap()
+            sweepHighWaterProgress = 0f
             isSweepPaused = false
             isSearching = true
             lookupStartedAtMs = System.currentTimeMillis()
@@ -1760,6 +1780,8 @@ fun DisplayComboScreen(
         sweepCompletedRounds = 0
         sweepPausedAtIndex = -1
         sweepStatuses = plan.indices.map { SweepRoundStatus.PENDING }
+        sweepRoundGains = emptyMap()
+        sweepHighWaterProgress = 0f
         isSweepPaused = false
         isSearching = true
         lookupStartedAtMs = System.currentTimeMillis()
@@ -2365,10 +2387,30 @@ fun DisplayComboScreen(
                                         enter = fadeIn(tween(180)) + expandVertically(tween(200)),
                                         exit = fadeOut(tween(140)) + shrinkVertically(tween(160))
                                     ) {
+                                        val reduceMotion = LocalAppUiConfig.current.animationsDisabled
                                         val totalRounds = sweepQueue.size.coerceAtLeast(1)
-                                        val maxLaneProgress = maxOf(lane0Progress, lane1Progress).coerceIn(10, 95) / 100f
-                                        val overallProgress = ((sweepCompletedRounds.toFloat() + if (sweepCompletedRounds < totalRounds) maxLaneProgress * 0.65f else 0f) / totalRounds.toFloat())
-                                            .coerceIn(0.08f, 1f)
+                                        val maxLaneProgress = maxOf(lane0Progress, lane1Progress)
+                                        val targetProgress = remember(
+                                            sweepCompletedRounds,
+                                            totalRounds,
+                                            maxLaneProgress,
+                                            sweepGeneration
+                                        ) {
+                                            DisplayComboEngine.computeSmoothSweepProgress(
+                                                completedRounds = sweepCompletedRounds,
+                                                totalRounds = totalRounds,
+                                                activeLaneProgress = maxLaneProgress,
+                                                previousProgress = sweepHighWaterProgress
+                                            ).also { sweepHighWaterProgress = it }
+                                        }
+                                        val animatedProgress by animateFloatAsState(
+                                            targetValue = targetProgress,
+                                            animationSpec = tween(durationMillis = if (reduceMotion) 0 else 220),
+                                            label = "sweep_overall_progress"
+                                        )
+                                        val activeStepDisplay = (sweepStatuses.indexOfFirst { it == SweepRoundStatus.RUNNING }
+                                            .takeIf { it >= 0 }?.plus(1)
+                                            ?: (sweepCompletedRounds + 1)).coerceIn(1, totalRounds)
                                         Surface(
                                             shape = RoundedCornerShape(18.dp),
                                             color = colors.card,
@@ -2394,7 +2436,7 @@ fun DisplayComboScreen(
                                                             overflow = TextOverflow.Ellipsis
                                                         )
                                                         Text(
-                                                            text = "${activeLookupPart.groupTitle} • ${lookupElapsedSec}s",
+                                                            text = "${activeLookupPart.groupTitle} • Step $activeStepDisplay/$totalRounds • ${lookupElapsedSec}s",
                                                             style = partsTextStyle(11.5f, color = colors.textSecondary, tabular = true)
                                                         )
                                                     }
@@ -2419,93 +2461,16 @@ fun DisplayComboScreen(
                                                     }
                                                 }
 
-                                                // Compact live step pills showing real-time discovery & 2-pass cross-check progress
-                                                LazyRow(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .testTag("sweep_live_step_pills"),
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    itemsIndexed(
-                                                        items = sweepStatuses,
-                                                        key = { idx, _ -> "step_pill_$idx" }
-                                                    ) { idx, st ->
-                                                        val spec = sweepQueue.getOrNull(idx)
-                                                        val shortLabel = when {
-                                                            spec == null -> "${idx + 1}"
-                                                            spec.isVerification && spec.verificationPass >= 2 -> "CC 2/2"
-                                                            spec.isVerification -> "CC 1/2"
-                                                            spec.isCodePivot -> spec.pivotCode?.take(6) ?: "OEM"
-                                                            else -> "${idx + 1} ${spec.label.substringBefore(' ').take(6)}"
-                                                        }
-                                                        val pillTint = when (st) {
-                                                            SweepRoundStatus.DONE_WITH_MODELS -> Color(0xFF22C55E)
-                                                            SweepRoundStatus.DONE_EMPTY -> colors.textSecondary
-                                                            SweepRoundStatus.PAUSED_BLOCKED -> Color(0xFFF59E0B)
-                                                            SweepRoundStatus.RUNNING -> colors.accent
-                                                            SweepRoundStatus.PENDING -> inactiveTileBg
-                                                        }
-                                                        val pillBg = when (st) {
-                                                            SweepRoundStatus.RUNNING -> colors.accent
-                                                            SweepRoundStatus.DONE_WITH_MODELS -> Color(0xFF22C55E).copy(alpha = if (colors.isDark) 0.16f else 0.12f)
-                                                            SweepRoundStatus.PAUSED_BLOCKED -> Color(0xFFF59E0B).copy(alpha = 0.16f)
-                                                            SweepRoundStatus.DONE_EMPTY -> if (colors.isDark) Color(0xFF152036) else colors.secondaryCard
-                                                            SweepRoundStatus.PENDING -> Color.Transparent
-                                                        }
-                                                        val pillFg = when (st) {
-                                                            SweepRoundStatus.RUNNING -> Color.White
-                                                            SweepRoundStatus.DONE_WITH_MODELS -> if (colors.isDark) Color(0xFF4ADE80) else Color(0xFF15803D)
-                                                            SweepRoundStatus.PAUSED_BLOCKED -> if (colors.isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
-                                                            SweepRoundStatus.DONE_EMPTY -> colors.textSecondary
-                                                            SweepRoundStatus.PENDING -> colors.textSecondary.copy(alpha = 0.72f)
-                                                        }
-                                                        Surface(
-                                                            shape = RoundedCornerShape(8.dp),
-                                                            color = pillBg,
-                                                            border = BorderStroke(
-                                                                width = if (st == SweepRoundStatus.RUNNING) 1.dp else 0.8.dp,
-                                                                color = if (st == SweepRoundStatus.PENDING) colors.border else pillTint.copy(alpha = 0.55f)
-                                                            ),
-                                                            modifier = Modifier.testTag("sweep_segment_$idx")
-                                                        ) {
-                                                            Row(
-                                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                                                verticalAlignment = Alignment.CenterVertically,
-                                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                                            ) {
-                                                                if (st == SweepRoundStatus.DONE_WITH_MODELS) {
-                                                                    Icon(
-                                                                        imageVector = Icons.Default.Check,
-                                                                        contentDescription = null,
-                                                                        tint = pillFg,
-                                                                        modifier = Modifier.size(11.dp)
-                                                                    )
-                                                                } else if (st == SweepRoundStatus.RUNNING) {
-                                                                    Box(
-                                                                        modifier = Modifier
-                                                                            .size(6.dp)
-                                                                            .clip(CircleShape)
-                                                                            .background(Color.White)
-                                                                    )
-                                                                }
-                                                                Text(
-                                                                    text = shortLabel,
-                                                                    style = partsTextStyle(
-                                                                        10.5f,
-                                                                        if (st == SweepRoundStatus.RUNNING || st == SweepRoundStatus.DONE_WITH_MODELS) FontWeight.Bold else FontWeight.Medium,
-                                                                        pillFg,
-                                                                        tabular = true
-                                                                    ),
-                                                                    maxLines = 1
-                                                                )
-                                                            }
-                                                        }
-                                                    }
-                                                }
+                                                CompactLiveStepPillsRow(
+                                                    sweepQueue = sweepQueue,
+                                                    sweepStatuses = sweepStatuses,
+                                                    sweepRoundGains = sweepRoundGains,
+                                                    inactiveTileBg = inactiveTileBg,
+                                                    reduceMotion = reduceMotion
+                                                )
 
                                                 LinearProgressIndicator(
-                                                    progress = { overallProgress },
+                                                    progress = { animatedProgress },
                                                     color = colors.accent,
                                                     trackColor = inactiveTileBg,
                                                     modifier = Modifier
@@ -5183,3 +5148,155 @@ private fun buildShareText(result: DisplayComboResult): String {
         append("Glass Finder • Developed by Mohammed Aakif")
     }
 }
+
+/**
+ * Auto-scrolling compact step pill bar shown during live 10-step Spare Parts & Covers lookups.
+ * Smoothly animates color state transitions, pulses the currently executing step dot, and surfaces
+ * per-step match additions (`+N`) or cross-check confirmation counts (`· N`) in real time.
+ */
+@Composable
+internal fun CompactLiveStepPillsRow(
+    sweepQueue: List<SweepRoundSpec>,
+    sweepStatuses: List<SweepRoundStatus>,
+    sweepRoundGains: Map<Int, Int>,
+    inactiveTileBg: Color,
+    reduceMotion: Boolean = false
+) {
+    val colors = NeoTheme.colors
+    val listState = rememberLazyListState()
+    val activeRunningIndex = remember(sweepStatuses) {
+        val running = sweepStatuses.indexOfFirst { it == SweepRoundStatus.RUNNING }
+        if (running >= 0) running else sweepStatuses.indexOfLast { it != SweepRoundStatus.PENDING }
+    }
+
+    LaunchedEffect(activeRunningIndex, sweepQueue.size) {
+        if (activeRunningIndex >= 0 && sweepStatuses.isNotEmpty()) {
+            val targetIdx = (activeRunningIndex - 1).coerceIn(0, (sweepStatuses.size - 1).coerceAtLeast(0))
+            if (reduceMotion) {
+                listState.scrollToItem(targetIdx)
+            } else {
+                listState.animateScrollToItem(targetIdx)
+            }
+        }
+    }
+
+    val pulseProgress = if (reduceMotion || activeRunningIndex < 0 || sweepStatuses.getOrNull(activeRunningIndex) != SweepRoundStatus.RUNNING) {
+        1f
+    } else {
+        val transition = rememberInfiniteTransition(label = "sweep_running_dot_pulse")
+        val value by transition.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 650, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "sweep_running_dot_alpha"
+        )
+        value
+    }
+
+    LazyRow(
+        state = listState,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("sweep_live_step_pills"),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        itemsIndexed(
+            items = sweepStatuses,
+            key = { idx, _ -> "step_pill_$idx" }
+        ) { idx, st ->
+            val spec = sweepQueue.getOrNull(idx)
+            val gainedCount = sweepRoundGains[idx] ?: 0
+            val pillLabel = remember(spec, idx, st, gainedCount) {
+                DisplayComboEngine.formatCompactStepPillLabel(
+                    spec = spec,
+                    index = idx,
+                    status = st,
+                    gainedCount = gainedCount
+                )
+            }
+            val targetTint = when (st) {
+                SweepRoundStatus.DONE_WITH_MODELS -> Color(0xFF22C55E)
+                SweepRoundStatus.DONE_EMPTY -> colors.textSecondary
+                SweepRoundStatus.PAUSED_BLOCKED -> Color(0xFFF59E0B)
+                SweepRoundStatus.RUNNING -> colors.accent
+                SweepRoundStatus.PENDING -> inactiveTileBg
+            }
+            val targetBg = when (st) {
+                SweepRoundStatus.RUNNING -> colors.accent
+                SweepRoundStatus.DONE_WITH_MODELS -> Color(0xFF22C55E).copy(alpha = if (colors.isDark) 0.16f else 0.12f)
+                SweepRoundStatus.PAUSED_BLOCKED -> Color(0xFFF59E0B).copy(alpha = 0.16f)
+                SweepRoundStatus.DONE_EMPTY -> if (colors.isDark) Color(0xFF152036) else colors.secondaryCard
+                SweepRoundStatus.PENDING -> Color.Transparent
+            }
+            val targetFg = when (st) {
+                SweepRoundStatus.RUNNING -> colors.onAccent
+                SweepRoundStatus.DONE_WITH_MODELS -> if (colors.isDark) Color(0xFF4ADE80) else Color(0xFF15803D)
+                SweepRoundStatus.PAUSED_BLOCKED -> if (colors.isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
+                SweepRoundStatus.DONE_EMPTY -> colors.textSecondary
+                SweepRoundStatus.PENDING -> colors.textSecondary.copy(alpha = 0.72f)
+            }
+            val targetBorder = if (st == SweepRoundStatus.PENDING) colors.border else targetTint.copy(alpha = 0.6f)
+
+            val animDuration = if (reduceMotion) 0 else 220
+            val animatedBg by animateColorAsState(targetValue = targetBg, animationSpec = tween(animDuration), label = "pill_bg_$idx")
+            val animatedFg by animateColorAsState(targetValue = targetFg, animationSpec = tween(animDuration), label = "pill_fg_$idx")
+            val animatedBorder by animateColorAsState(targetValue = targetBorder, animationSpec = tween(animDuration), label = "pill_border_$idx")
+
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = animatedBg,
+                border = BorderStroke(
+                    width = if (st == SweepRoundStatus.RUNNING) 1.dp else 0.8.dp,
+                    color = animatedBorder
+                ),
+                modifier = Modifier
+                    .semantics(mergeDescendants = true) {}
+                    .animateContentSize(animationSpec = tween(animDuration))
+                    .testTag("sweep_segment_$idx")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (st == SweepRoundStatus.DONE_WITH_MODELS) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = null,
+                            tint = animatedFg,
+                            modifier = Modifier.size(11.dp)
+                        )
+                    } else if (st == SweepRoundStatus.RUNNING) {
+                        val dotScale = if (reduceMotion) 1f else 0.85f + (pulseProgress - 0.45f) * 0.6f
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .graphicsLayer {
+                                    scaleX = dotScale
+                                    scaleY = dotScale
+                                    alpha = pulseProgress
+                                }
+                                .clip(CircleShape)
+                                .background(colors.onAccent)
+                        )
+                    }
+                    Text(
+                        text = pillLabel,
+                        style = partsTextStyle(
+                            10.5f,
+                            if (st == SweepRoundStatus.RUNNING || st == SweepRoundStatus.DONE_WITH_MODELS) FontWeight.Bold else FontWeight.Medium,
+                            animatedFg,
+                            tabular = true
+                        ),
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
