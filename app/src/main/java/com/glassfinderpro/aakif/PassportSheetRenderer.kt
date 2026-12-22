@@ -18,9 +18,8 @@ import android.print.PrintAttributes
 import android.print.PrintDocumentAdapter
 import android.print.PrintDocumentInfo
 import android.print.PrintManager
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.face.FaceDetection
-import com.google.mlkit.vision.face.FaceDetectorOptions
+import android.graphics.PointF
+import android.media.FaceDetector as AndroidFaceDetector
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -62,8 +61,8 @@ data class PrintSheetRenderResult(
 
 /**
  * Pure offline Passport Photo & Print Sheet Renderer:
- * - ML Kit Face Detection (`16.1.7`) auto-align (straightens roll angle + frames head/shoulders inside oval)
- * - ML Kit Selfie Segmentation (`16.0.0-beta6`) background swap with edge softness
+ * - Android built-in FaceDetector auto-align (centers head/shoulders inside oval with zero APK bloat)
+ * - On-device ONNX MODNet background swap with edge softness
  * - Formal Suit & Collar vector overlay (`Canvas`/`Path`)
  * - Retouching (brightness/contrast/warmth/sharpness + B&W signature mode)
  * - Name + Date bottom strip + cut border
@@ -73,31 +72,40 @@ data class PrintSheetRenderResult(
 object PassportSheetRenderer {
 
     /**
-     * Detects primary face using bundled ML Kit Face Detection (`16.1.7`) and computes zoom/pan/roll
-     * transform to center face horizontally and place eyes ~42% from top inside the target frame.
+     * Detects primary face using Android's built-in [android.media.FaceDetector] (zero extra APK size)
+     * and computes zoom/pan transform to center the face horizontally and frame eyes near ~41% height.
      */
     suspend fun autoAlignFace(
         bitmap: Bitmap,
         targetAspectRatio: Float
     ): AutoAlignFaceResult = withContext(Dispatchers.Default) {
-        var detector: com.google.mlkit.vision.face.FaceDetector? = null
+        var workingRgb: Bitmap? = null
         try {
-            val options = FaceDetectorOptions.Builder()
-                .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
-                .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
-                .build()
-            val client = FaceDetection.getClient(options)
-            detector = client
-            val inputImage = InputImage.fromBitmap(bitmap, 0)
+            val origW = bitmap.width.coerceAtLeast(1)
+            val origH = bitmap.height.coerceAtLeast(1)
+            val maxDim = 640f
+            val scale = min(1f, maxDim / max(origW, origH).toFloat())
+            // Android FaceDetector requires even width and RGB_565 config.
+            val targetW = ((origW * scale).roundToInt().coerceAtLeast(2) / 2) * 2
+            val targetH = (origH * scale).roundToInt().coerceAtLeast(2)
 
-            val faces = suspendCancellableCoroutine { cont ->
-                client.process(inputImage)
-                    .addOnSuccessListener { result -> if (cont.isActive) cont.resume(result) }
-                    .addOnFailureListener { err -> if (cont.isActive) cont.resumeWithException(err) }
-                    .addOnCanceledListener { cont.cancel() }
+            val rgbCopy = if (bitmap.config == Bitmap.Config.RGB_565 && origW == targetW && origH == targetH) {
+                bitmap
+            } else {
+                val out = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.RGB_565)
+                val canvas = Canvas(out)
+                canvas.drawColor(Color.WHITE)
+                canvas.drawBitmap(bitmap, null, Rect(0, 0, targetW, targetH), Paint(Paint.FILTER_BITMAP_FLAG))
+                workingRgb = out
+                out
             }
 
-            if (faces.isEmpty()) {
+            val detector = AndroidFaceDetector(rgbCopy.width, rgbCopy.height, 3)
+            val results = arrayOfNulls<AndroidFaceDetector.Face>(3)
+            val foundCount = detector.findFaces(rgbCopy, results)
+            val bestFace = results.take(foundCount).filterNotNull().maxByOrNull { it.eyesDistance() }
+
+            if (bestFace == null) {
                 return@withContext AutoAlignFaceResult(
                     transform = PassportCropTransform(zoom = 1.0f),
                     faceFound = false,
@@ -105,40 +113,34 @@ object PassportSheetRenderer {
                 )
             }
 
-            // Pick largest detected face
-            val face = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }!!
-            val box = face.boundingBox
-            val w = bitmap.width.toFloat().coerceAtLeast(1f)
-            val h = bitmap.height.toFloat().coerceAtLeast(1f)
+            val mid = PointF()
+            bestFace.getMidPoint(mid)
+            val w = rgbCopy.width.toFloat().coerceAtLeast(1f)
+            val h = rgbCopy.height.toFloat().coerceAtLeast(1f)
 
-            // Straighten slight head tilt (clamp to +/- 20 deg)
-            val rollDeg = (-face.headEulerAngleZ).coerceIn(-20f, 20f)
-            val boxWFrac = (box.width() / w).coerceIn(0.08f, 0.95f)
-            val boxHFrac = (box.height() / h).coerceIn(0.08f, 0.95f)
-
-            // Passport/ID rule: face box height ~ 46%..56% of final photo height (crown-to-chin ~70%)
+            // Approximate full head/face box height from inter-ocular distance (~2.4x eye spacing)
+            val approxFaceH = (bestFace.eyesDistance() * 2.4f).coerceIn(w * 0.08f, h * 0.92f)
+            val boxHFrac = (approxFaceH / h).coerceIn(0.08f, 0.95f)
             val desiredFaceHeightFrac = 0.50f
             val baseCoverScale = max(1f, (w / h) / targetAspectRatio.coerceIn(0.3f, 3f))
-            val currentBoxFracInFit = boxHFrac * baseCoverScale
-            val targetZoom = (desiredFaceHeightFrac / currentBoxFracInFit).coerceIn(0.85f, 3.2f)
+            val targetZoom = (desiredFaceHeightFrac / (boxHFrac * baseCoverScale)).coerceIn(0.85f, 3.2f)
 
-            val faceCenterX = box.exactCenterX() / w
-            // Chin-to-crown center sits slightly higher than face bbox center when forehead/hair included
-            val faceCenterY = (box.exactCenterY() - box.height() * 0.06f) / h
+            val faceCenterX = mid.x / w
+            // Eye midpoint sits slightly above vertical face center in passport framing
+            val faceCenterY = (mid.y + approxFaceH * 0.06f) / h
 
             val panX = (0.5f - faceCenterX).coerceIn(-0.45f, 0.45f)
-            // Keep eyes at ~41% height from top (slightly above vertical center 0.45)
-            val panY = (0.44f - faceCenterY).coerceIn(-0.45f, 0.45f)
+            val panY = (0.43f - faceCenterY).coerceIn(-0.45f, 0.45f)
 
             AutoAlignFaceResult(
                 transform = PassportCropTransform(
                     zoom = targetZoom,
                     panXNorm = panX,
                     panYNorm = panY,
-                    rotationDeg = rollDeg
+                    rotationDeg = 0f
                 ),
                 faceFound = true,
-                statusMessage = "Auto-aligned face & straightened tilt"
+                statusMessage = "Auto-aligned face inside guide"
             )
         } catch (_: Throwable) {
             AutoAlignFaceResult(
@@ -147,15 +149,14 @@ object PassportSheetRenderer {
                 statusMessage = "Adjust crop manually with pinch & drag"
             )
         } finally {
-            try {
-                detector?.close()
-            } catch (_: Throwable) {
+            workingRgb?.let { bmp ->
+                if (bmp !== bitmap && !bmp.isRecycled) bmp.recycle()
             }
         }
     }
 
     /**
-     * Generates a person alpha mask using BlurBackgroundEngine's bundled ML Kit Selfie Segmentation.
+     * Generates a person alpha mask using BlurBackgroundEngine's on-device ONNX cutout engine.
      */
     suspend fun generatePersonCutoutMask(
         context: Context,

@@ -97,6 +97,25 @@ enum class ComboConfidence(val label: String) {
     VERIFY_FLEX("Verify Flex")
 }
 
+enum class ResultFilterMode(val id: String, val label: String) {
+    ALL("ALL", "All"),
+    DIRECT("DIRECT", "Direct"),
+    VERIFY("VERIFY", "Verify"),
+    NET_5G("5G", "5G"),
+    NET_4G("4G", "4G")
+}
+
+enum class ResultSortMode(val id: String, val label: String) {
+    BEST("BEST", "Best"),
+    HITS("HITS", "Hits"),
+    NAME("NAME", "A–Z");
+
+    fun next(): ResultSortMode {
+        val list = entries
+        return list[(ordinal + 1) % list.size]
+    }
+}
+
 enum class SweepMode(val id: String, val label: String, val shortLabel: String) {
     DEEP("DEEP", "Max Recall (8–10 prompts)", "Max Recall"),
     QUICK("QUICK", "Quick (1 prompt)", "Quick");
@@ -205,7 +224,10 @@ data class AiModeProbePayload(
     val hasBar: Boolean = false,
     val blocked: Boolean = false,
     val blockReason: String = "",
-    val noData: Boolean = false
+    val noData: Boolean = false,
+    val href: String = "",
+    val ready: Boolean = false,
+    val sig: String = ""
 )
 
 /**
@@ -233,18 +255,238 @@ object DisplayComboEngine {
         "pagead"
     )
 
-    const val PROBE_INTERVAL_MS = 350L
-    const val POLL_INTERVAL_MS = 350L
-    const val HARD_TIMEOUT_MS = 12_000L
-    const val PER_PROMPT_TIMEOUT_MS = 12_000L
-    const val LANE_STAGGER_DELAY_MS = 900L
-    const val SAME_LANE_HANDOFF_DELAY_MS = 850L
-    const val MIN_JITTERED_PACING_MS = 850L
-    const val MAX_JITTERED_PACING_MS = 1_450L
-    const val POST_CAPTCHA_HANDOFF_DELAY_MS = 1_300L
-    const val SWEEP_PACING_DELAY_MS = 850L
+    const val PROBE_INTERVAL_MS = 220L
+    const val POLL_INTERVAL_MS = 220L
+    const val HARD_TIMEOUT_MS = 11_000L
+    const val PER_PROMPT_TIMEOUT_MS = 10_500L
+    const val LANE_STAGGER_DELAY_MS = 320L
+    const val SAME_LANE_HANDOFF_DELAY_MS = 380L
+    const val MIN_JITTERED_PACING_MS = 350L
+    const val MAX_JITTERED_PACING_MS = 650L
+    const val POST_CAPTCHA_HANDOFF_DELAY_MS = 1_100L
+    const val SWEEP_PACING_DELAY_MS = 420L
     const val LOW_RECALL_SITE_FALLBACK_THRESHOLD = 8
     const val MAX_DYNAMIC_CODE_PIVOTS = 2
+    const val STALE_CACHE_TTL_MS = 24L * 60L * 60L * 1000L // 24 hours
+
+    fun isCacheStale(updatedAtMs: Long, nowMs: Long = System.currentTimeMillis()): Boolean {
+        return updatedAtMs <= 0L || (nowMs - updatedAtMs) > STALE_CACHE_TTL_MS
+    }
+
+    /**
+     * Derives a concise, non-fabricated source/evidence label for a compatible device card
+     * from its match hit count, verified spec presence, or first real extracted web source.
+     */
+    fun formatCardSourceBadge(
+        item: CompatibleComboModel,
+        spec: DeviceSpecEntity?,
+        sources: List<String>
+    ): String? {
+        if (item.hitCount >= 2) return "${item.hitCount}× hit"
+        if (item.confidence == ComboConfidence.SAME_CODE) return "OEM code"
+        val cleanDomain = sources.firstNotNullOfOrNull { raw ->
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || DisplayComboParser.containsScriptOrCssNoise(trimmed)) return@firstNotNullOfOrNull null
+            val host = trimmed
+                .removePrefix("https://")
+                .removePrefix("http://")
+                .removePrefix("www.")
+                .substringBefore("/")
+                .substringBefore("?")
+                .trim()
+            when {
+                host.contains("gsmarena", ignoreCase = true) -> "GSMArena"
+                host.contains("smartprix", ignoreCase = true) -> "Smartprix"
+                host.contains("maxbhi", ignoreCase = true) -> "Maxbhi"
+                host.contains("universaldisplay", ignoreCase = true) -> "UniversalDisplay"
+                host.contains("combodekho", ignoreCase = true) -> "ComboDekho"
+                host.contains("sparesindia", ignoreCase = true) -> "SparesIndia"
+                host.contains("kimovil", ignoreCase = true) -> "Kimovil"
+                host.contains("devicespecifications", ignoreCase = true) -> "DeviceSpecs"
+                host.contains("flipkart", ignoreCase = true) -> "Flipkart"
+                host.contains("amazon", ignoreCase = true) -> "Amazon"
+                host.contains("meesho", ignoreCase = true) -> "Meesho"
+                host.contains("mobilesentrix", ignoreCase = true) -> "MobileSentrix"
+                host.contains("sunsky", ignoreCase = true) -> "Sunsky"
+                host.length in 3..16 && host.contains('.') -> host.substringBefore('.').replaceFirstChar { it.uppercase() }
+                trimmed.length in 3..14 && !trimmed.contains(' ') -> trimmed
+                else -> null
+            }
+        }
+        if (cleanDomain != null) return cleanDomain
+        if (spec != null && (!spec.imageUrl.isNullOrBlank() || spec.displayInches > 0.0)) return "GSMArena"
+        return null
+    }
+
+    private val NETWORK_5G_TOKEN = Regex("""(?i)(?:^|[\s/(\-])5G(?:$|[\s/)\-])""")
+    private val NETWORK_4G_TOKEN = Regex("""(?i)(?:^|[\s/(\-])(?:4G|LTE)(?:$|[\s/)\-])""")
+
+    private fun isDirectFitMatch(item: CompatibleComboModel): Boolean {
+        if (item.confidence == ComboConfidence.SAME_CODE || item.confidence == ComboConfidence.DIRECT_FIT) return true
+        val rawTier = item.tierTag?.trim().orEmpty()
+        return rawTier.contains("direct", ignoreCase = true) || rawTier.contains("same code", ignoreCase = true)
+    }
+
+    private fun isVerifyFitMatch(item: CompatibleComboModel): Boolean {
+        if (isDirectFitMatch(item)) return false
+        val rawTier = item.tierTag?.trim().orEmpty()
+        if (rawTier.contains("universal", ignoreCase = true) || item.confidence == ComboConfidence.SAME_FRAME) return false
+        return item.confidence == ComboConfidence.VERIFY_FLEX || rawTier.contains("verify", ignoreCase = true) || rawTier.isBlank()
+    }
+
+    private fun matchesNetworkFilter(
+        item: CompatibleComboModel,
+        spec: DeviceSpecEntity?,
+        want5G: Boolean
+    ): Boolean {
+        val textBlob = listOfNotNull(item.name, item.variantNote, item.note).joinToString(" ")
+        val hasName5G = NETWORK_5G_TOKEN.containsMatchIn(textBlob)
+        val hasName4G = NETWORK_4G_TOKEN.containsMatchIn(textBlob)
+        val specNet = spec?.networkSupport.orEmpty()
+        val hasSpec5G = specNet.contains("5G", ignoreCase = true)
+        val hasSpec4G = specNet.contains("LTE", ignoreCase = true) || specNet.contains("4G", ignoreCase = true)
+        return if (want5G) {
+            hasName5G || (!hasName4G && hasSpec5G)
+        } else {
+            hasName4G || (!hasName5G && hasSpec4G && !hasSpec5G)
+        }
+    }
+
+    fun matchesFilter(
+        item: CompatibleComboModel,
+        spec: DeviceSpecEntity?,
+        filter: ResultFilterMode
+    ): Boolean = when (filter) {
+        ResultFilterMode.ALL -> true
+        ResultFilterMode.DIRECT -> isDirectFitMatch(item)
+        ResultFilterMode.VERIFY -> isVerifyFitMatch(item)
+        ResultFilterMode.NET_5G -> matchesNetworkFilter(item, spec, want5G = true)
+        ResultFilterMode.NET_4G -> matchesNetworkFilter(item, spec, want5G = false)
+    }
+
+    fun countByFilter(
+        models: List<CompatibleComboModel>,
+        deviceSpecs: Map<String, DeviceSpecEntity?>
+    ): Map<ResultFilterMode, Int> {
+        val counts = linkedMapOf<ResultFilterMode, Int>()
+        ResultFilterMode.entries.forEach { mode ->
+            counts[mode] = if (mode == ResultFilterMode.ALL) {
+                models.size
+            } else {
+                models.count { item ->
+                    val spec = deviceSpecs[normalizeModelKey(item.name)]
+                    matchesFilter(item, spec, mode)
+                }
+            }
+        }
+        return counts
+    }
+
+    fun filterAndSortModels(
+        models: List<CompatibleComboModel>,
+        deviceSpecs: Map<String, DeviceSpecEntity?>,
+        filter: ResultFilterMode,
+        sort: ResultSortMode
+    ): List<CompatibleComboModel> {
+        val filtered = if (filter == ResultFilterMode.ALL) {
+            models
+        } else {
+            models.filter { item ->
+                val spec = deviceSpecs[normalizeModelKey(item.name)]
+                matchesFilter(item, spec, filter)
+            }
+        }
+        return when (sort) {
+            ResultSortMode.BEST -> filtered.sortedWith(
+                compareByDescending<CompatibleComboModel> { confidenceRank(it) }
+                    .thenByDescending { DisplayComboParser.tierPriority(it.tierTag) }
+                    .thenByDescending { it.hitCount }
+                    .thenBy { it.name.lowercase(Locale.US) }
+            )
+            ResultSortMode.HITS -> filtered.sortedWith(
+                compareByDescending<CompatibleComboModel> { it.hitCount }
+                    .thenByDescending { confidenceRank(it) }
+                    .thenBy { it.name.lowercase(Locale.US) }
+            )
+            ResultSortMode.NAME -> filtered.sortedBy { it.name.lowercase(Locale.US) }
+        }
+    }
+
+    private fun confidenceRank(item: CompatibleComboModel): Int = when {
+        item.confidence == ComboConfidence.SAME_CODE -> 4
+        item.confidence == ComboConfidence.DIRECT_FIT -> 3
+        item.tierTag?.contains("direct", ignoreCase = true) == true -> 3
+        item.confidence == ComboConfidence.SAME_FRAME -> 2
+        item.tierTag?.contains("universal", ignoreCase = true) == true -> 2
+        else -> 1
+    }
+
+    /**
+     * Formats a clean, WhatsApp-ready compatibility summary using `*bold*` headers
+     * so shopkeepers can paste directly into customer or supplier chats.
+     */
+    fun formatWhatsAppCompatibilityText(
+        result: DisplayComboResult,
+        visibleModels: List<CompatibleComboModel> = result.compatibleModels,
+        masterSpec: DeviceSpecEntity? = null,
+        activeFilter: ResultFilterMode = ResultFilterMode.ALL
+    ): String = buildString {
+        appendLine("*${result.displayModel}* — ${result.sparePart.groupTitle}")
+        val specSummary = buildList {
+            if (masterSpec != null) {
+                val inches = masterSpec.verifiedInches?.toDouble()?.takeIf { it > 3.5 }
+                    ?: masterSpec.displayInches.takeIf { it > 3.5 }
+                if (inches != null) add(String.format(Locale.US, "%.2f\"", inches).replace(".00\"", "\""))
+                if (result.sparePart.isCover) {
+                    masterSpec.extractBodyDimensionsMm()?.let { dims -> add(dims.formatShort()) }
+                }
+            }
+        }.joinToString(" • ")
+        if (specSummary.isNotBlank()) appendLine(specSummary)
+
+        val cleanCodes = result.partCodes
+            .map { it.trim() }
+            .filter {
+                it.isNotEmpty() &&
+                    !DisplayComboParser.isIpRating(it) &&
+                    (!result.sparePart.isCover || DisplayComboParser.isRealHardwareOrModelSku(it))
+            }
+            .distinctBy { it.uppercase(Locale.US) }
+        if (cleanCodes.isNotEmpty()) {
+            appendLine("Codes: ${cleanCodes.joinToString(", ")}")
+        }
+
+        if (visibleModels.isNotEmpty()) {
+            val filterSuffix = if (activeFilter != ResultFilterMode.ALL) " (${activeFilter.label})" else ""
+            appendLine()
+            appendLine("*Compatible Models (${visibleModels.size})$filterSuffix:*")
+            visibleModels.forEachIndexed { idx, m ->
+                val badge = when {
+                    m.confidence == ComboConfidence.SAME_CODE -> "Same Code"
+                    m.tierTag?.contains("universal", ignoreCase = true) == true -> "Universal"
+                    isDirectFitMatch(m) -> "Direct"
+                    result.sparePart.isCover -> "Verify Fit"
+                    else -> "Verify IC"
+                }
+                val hits = if (m.hitCount >= 2) " • ${m.hitCount}×" else ""
+                appendLine("${idx + 1}. ${m.name} _[$badge$hits]_")
+            }
+        }
+
+        val validNotes = result.notes.lineSequence()
+            .map { it.trim().trimStart('•', '-', '*').trim() }
+            .filter { DisplayComboParser.isGenuineTechnicianNote(it, isCoverPart = result.sparePart.isCover) }
+            .distinct()
+            .take(2)
+            .toList()
+        if (validNotes.isNotEmpty()) {
+            appendLine()
+            appendLine("*Notes:*")
+            validNotes.forEach { appendLine("• $it") }
+        }
+        appendLine()
+        append("_Glass Finder • Developed by Mohammed Aakif_")
+    }.trimEnd()
 
     fun nextJitteredPacingDelayMs(): Long =
         MIN_JITTERED_PACING_MS + kotlin.random.Random.nextLong(
@@ -331,10 +573,17 @@ object DisplayComboEngine {
     }
 
     /**
-     * Reconciles the silent Step 7 AI cross-check output with the accumulated raw candidates.
-     * - If Step 7 returns >= 1 valid clean phone/tablet model names, uses them (inheriting metadata
-     *   such as hitCount, relation, and tierTag from matching accumulated entries).
-     * - Safety fallback: if Step 7 times out, stalls, or returns empty, keeps [accumulated] intact.
+     * Reconciles the silent final AI cross-check output with the accumulated raw candidates.
+     * - Cleans names & promotes confirmed models to the top (boosting `hitCount` by `+1`).
+     * - Appends any genuine *new* matching models discovered during the cross-check pass.
+     * - Non-destructive safety guard: when `>= 3` valid models were discovered across multiple
+     *   prompts, NEVER let a partial/conservative cross-check reply (e.g. `2/5` or `3/5` models,
+     *   or omitting corroborated `hitCount >= 2` models) wipe out valid discovered twins —
+     *   confirmed models move first, followed by newly rescued models, followed by the
+     *   remaining valid accumulated models.
+     * - Targeted trimming (`>= 75%` retention and no corroborated `hitCount >= 2` model dropped,
+     *   or small `< 3` candidate sets) still removes isolated wrong-part/junk outliers.
+     * - Empty/timed-out cross-check falls back cleanly to [accumulated].
      */
     fun reconcileVerifiedModels(
         accumulated: List<CompatibleComboModel>,
@@ -351,6 +600,40 @@ object DisplayComboEngine {
         if (cleanVerified.isEmpty()) return accumulated
 
         val accumulatedByKey = accumulated.associateBy { DisplayComboParser.dedupComparisonKey(it.name) }
+        val verifiedKeys = cleanVerified.map { DisplayComboParser.dedupComparisonKey(it.name) }.toSet()
+
+        val dropsCorroboratedModel = accumulated.any { prev ->
+            prev.hitCount >= 2 && DisplayComboParser.dedupComparisonKey(prev.name) !in verifiedKeys
+        }
+        val matchedExistingCount = accumulated.count { prev ->
+            DisplayComboParser.dedupComparisonKey(prev.name) in verifiedKeys
+        }
+        val isPartialOrConservativeReply = accumulated.size >= 3 && (
+            cleanVerified.size <= 2 ||
+                matchedExistingCount * 4 < accumulated.size * 3 ||
+                dropsCorroboratedModel
+            )
+
+        if (isPartialOrConservativeReply) {
+            val promotedAndAdded = cleanVerified.map { verified ->
+                val key = DisplayComboParser.dedupComparisonKey(verified.name)
+                val prev = accumulatedByKey[key]
+                if (prev != null) {
+                    prev.copy(name = verified.name, hitCount = prev.hitCount + 1)
+                } else {
+                    verified.copy(
+                        canonicalBrand = verified.canonicalBrand.ifBlank { DisplayComboParser.canonicalBrandKey(verified.name) },
+                        crossBrandRelation = DisplayComboParser.resolveCrossBrandRelation(masterModel, verified.name)
+                    )
+                }
+            }
+            val remainingValid = accumulated.filter { prev ->
+                DisplayComboParser.dedupComparisonKey(prev.name) !in verifiedKeys &&
+                    DisplayComboParser.isValidDeviceModelName(prev.name)
+            }
+            return promotedAndAdded + remainingValid
+        }
+
         return cleanVerified.map { verified ->
             val key = DisplayComboParser.dedupComparisonKey(verified.name)
             val prev = accumulatedByKey[key]
@@ -374,16 +657,20 @@ object DisplayComboEngine {
     ): List<SweepRoundSpec> = buildMaxRecallSweepPlan(model, partType)
 
     /**
-     * Phase A ultra-light O(1) DOM probe run every `350ms` with ZERO `cloneNode` allocation.
+     * Phase A ultra-light O(1) DOM probe run every `220ms` with ZERO `cloneNode` allocation.
+     * Includes `href`, `ready`, and lightweight `sig` so sequential sweeps never extract a
+     * stale DOM left over from the previous prompt before the new query URL commits.
      */
     fun buildLightProbeJs(): String = """
         (function() {
             try {
                 var href = (window.location.href || '').toLowerCase();
+                var ready = document.readyState !== 'loading';
                 var body = document.body;
-                if (!body) return JSON.stringify({len:0,hasBar:false,blocked:false,blockReason:'',noData:false});
+                if (!body) return JSON.stringify({len:0,hasBar:false,blocked:false,blockReason:'',noData:false,href:href,ready:ready,sig:''});
                 var raw = body.innerText || '';
                 var len = raw.length;
+                var sig = len + ':' + raw.slice(0, 28) + '|' + raw.slice(Math.max(0, len - 28));
                 var lower = raw.toLowerCase();
                 var blocked = false;
                 var blockReason = '';
@@ -398,7 +685,7 @@ object DisplayComboEngine {
                     blocked = true;
                     blockReason = 'consent';
                 }
-                if (blocked) return JSON.stringify({len:len,hasBar:false,blocked:true,blockReason:blockReason,noData:false});
+                if (blocked) return JSON.stringify({len:len,hasBar:false,blocked:true,blockReason:blockReason,noData:false,href:href,ready:ready,sig:sig});
                 var hasBar = !!document.querySelector(
                     'button[aria-label*="Good response" i], button[aria-label*="Bad response" i], ' +
                     'button[aria-label*="Thumbs up" i], button[aria-label*="Thumbs down" i], ' +
@@ -408,9 +695,9 @@ object DisplayComboEngine {
                     lower.indexOf('no compatible models found') !== -1 ||
                     lower.indexOf("couldn't find compatible") !== -1 ||
                     lower.indexOf('no verified compatible') !== -1;
-                return JSON.stringify({len:len,hasBar:hasBar,blocked:false,blockReason:'',noData:noData});
+                return JSON.stringify({len:len,hasBar:hasBar,blocked:false,blockReason:'',noData:noData,href:href,ready:ready,sig:sig});
             } catch (e) {
-                return JSON.stringify({len:0,hasBar:false,blocked:false,blockReason:'',noData:false});
+                return JSON.stringify({len:0,hasBar:false,blocked:false,blockReason:'',noData:false,href:'',ready:false,sig:''});
             }
         })();
     """.trimIndent()
@@ -432,7 +719,10 @@ object DisplayComboEngine {
                 hasBar = obj.optBoolean("hasBar", false),
                 blocked = obj.optBoolean("blocked", false),
                 blockReason = obj.optString("blockReason", ""),
-                noData = obj.optBoolean("noData", false)
+                noData = obj.optBoolean("noData", false),
+                href = obj.optString("href", ""),
+                ready = obj.optBoolean("ready", false),
+                sig = obj.optString("sig", "")
             )
         } catch (_: Exception) {
             AiModeProbePayload()
@@ -943,6 +1233,12 @@ object DisplayComboEngine {
                     'ai mode reply for',
                     'ask anything',
                     'all mode',
+                    'matching models without extra message send only list',
+                    'same size fitting models india list',
+                    'universal replacement twin models list',
+                    'flipkart amazon meesho fits also compatible models list',
+                    'keep genuine sibling, edition, 4g/5g, and cross-brand twin models',
+                    'also include any other genuine matching',
                     'from this list:',
                     'which ones are real phone or tablet models',
                     'reply only with clean phone model names',

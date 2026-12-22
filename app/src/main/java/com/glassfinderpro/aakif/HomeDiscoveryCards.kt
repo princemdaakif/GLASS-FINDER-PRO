@@ -40,6 +40,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -175,12 +176,13 @@ internal fun PhoneUpdatesHomeCard(
             if (showViewAll) {
                 Row(
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(10.dp))
                         .clickable {
                             performConfiguredHaptic(view, uiConfig.hapticStrength)
                             onViewAllClick(selectedTab)
                         }
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
                         .testTag("phone_updates_view_all"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -253,7 +255,8 @@ internal fun PhoneUpdatesHomeCard(
                             shape = RoundedCornerShape(9.dp),
                             color = if (isSelected) colors.accent else Color.Transparent,
                             modifier = pillModifier
-                                .heightIn(min = 38.dp)
+                                .minimumInteractiveComponentSize()
+                                .heightIn(min = 40.dp)
                                 .testTag(tab.testTag)
                         ) {
                             Box(
@@ -428,7 +431,8 @@ internal fun PhoneUpdatesHomeCard(
                                             color = if (isSelected) colors.accent else colors.border.copy(alpha = 0.75f)
                                         ),
                                         modifier = Modifier
-                                            .heightIn(min = 32.dp)
+                                            .minimumInteractiveComponentSize()
+                                            .heightIn(min = 36.dp)
                                             .testTag("price_bracket_chip_${bracket.maxPriceInr}")
                                     ) {
                                         Box(

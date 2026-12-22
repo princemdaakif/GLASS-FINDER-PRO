@@ -91,8 +91,9 @@ dependencies {
   // implementation(libs.androidx.camera.view)
   // implementation("com.google.mlkit:barcode-scanning:17.3.0")
   // implementation("com.google.mlkit:text-recognition:16.0.1")
-  implementation("com.google.mlkit:segmentation-selfie:16.0.0-beta6")
-  implementation("com.google.mlkit:face-detection:16.1.7")
+  // Removed heavy bundled ML Kit models to shrink APK size; ONNX Runtime handles cutout & Android FaceDetector handles auto-align.
+  // implementation("com.google.mlkit:segmentation-selfie:16.0.0-beta6")
+  // implementation("com.google.mlkit:face-detection:16.1.7")
   // implementation("androidx.biometric:biometric:1.2.0-alpha05")
   implementation(libs.androidx.compose.material.icons.core)
   implementation(libs.androidx.compose.material.icons.extended)

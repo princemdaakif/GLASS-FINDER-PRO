@@ -176,30 +176,36 @@ enum class SparePartType(
             get() = entries.filter { it.group == PartGroup.COVER }
 
         /**
-         * Universal clean 5-step high-recall prompt ladder used identically across ALL 10 Spare Parts
-         * and BOTH Cover types:
-         * 1. Bare Chrome winner
+         * Universal fast 7-step high-recall prompt ladder used identically across ALL 10 Spare Parts
+         * and BOTH Cover types (plus up to 2 dynamic OEM code-pivot steps and 1 silent final AI
+         * cross-check pass = 8–10 total steps):
+         * 1. Proven Chrome winner ("MATCHING MODELS without extra message send only list")
          * 2. Clean bullet list without prose
-         * 3. OEM/part code discovery (exact body fit for covers)
+         * 3. Same size fitting models (India)
          * 4. Cross-brand & sibling brands
-         * 5. India catalog databases
-         * Dynamic Step 6 appends up to 2 genuine OEM code-pivot lookups via [buildCodePivotStep],
-         * followed silently by Step 7 ([buildVerificationStep]) for final AI format & cross-check.
+         * 5. Universal replacement twins
+         * 6. Exact body fit (covers) / OEM part codes (spare parts)
+         * 7. Online wholesaler fits-also listings (covers) / India catalogs (spare parts)
          */
         fun buildMaxRecallPrompts(model: String, part: SparePartType): List<PromptStep> {
             val clean = model.trim()
             val term = part.shortQueryTerm
-            val step3Prompt = if (part.isCover) {
-                "$clean $term exact body fit compatible phone models list"
+            val step6Prompt = if (part.isCover) {
+                "$clean $term exact body fit compatible models list without extra message"
             } else {
-                "$clean $term OEM code compatible models list"
+                "$clean $term OEM code compatible models list without extra message"
+            }
+            val step7Prompt = if (part.isCover) {
+                "$clean $term Flipkart Amazon Meesho fits also compatible models list"
+            } else {
+                "$clean $term universaldisplay combodekho mobilepartsfinder proglide"
             }
             return listOf(
-                // Step 1 (Bare Chrome winner — shortest query, highest recall)
+                // Step 1 (PROVEN Chrome winner — clean dotted-underline list of matching models!)
                 PromptStep(
                     index = 0,
-                    label = "Quick Exact",
-                    prompt = "$clean $term",
+                    label = "Matching List",
+                    prompt = "$clean $term MATCHING MODELS without extra message send only list",
                     defaultTierTag = "Direct"
                 ),
                 // Step 2 (Clean bullet list, no prose)
@@ -209,12 +215,12 @@ enum class SparePartType(
                     prompt = "$clean compatible $term phone models list only without extra message",
                     defaultTierTag = "Direct"
                 ),
-                // Step 3 (OEM/part code discovery)
+                // Step 3 (Same size fitting models in India market)
                 PromptStep(
                     index = 2,
-                    label = if (part.isCover) "Body Fit" else "OEM Part Codes",
-                    prompt = step3Prompt,
-                    defaultTierTag = if (part.isCover) "Verify Cutout" else "Verify IC"
+                    label = "Same Size",
+                    prompt = "$clean $term same size fitting models India list",
+                    defaultTierTag = "Direct"
                 ),
                 // Step 4 (Cross-brand & sibling brands)
                 PromptStep(
@@ -223,12 +229,27 @@ enum class SparePartType(
                     prompt = "$clean cross brand compatible $term models list",
                     defaultTierTag = "Universal"
                 ),
-                // Step 5 (India catalogs)
+                // Step 5 (Universal replacement twins)
                 PromptStep(
                     index = 4,
-                    label = "India Catalogs",
-                    prompt = "$clean $term universaldisplay combodekho mobilepartsfinder proglide",
-                    defaultTierTag = null
+                    label = "Universal Twins",
+                    prompt = "$clean $term universal replacement twin models list",
+                    defaultTierTag = "Universal"
+                ),
+                // Step 6 (Exact body fit / OEM part code discovery)
+                PromptStep(
+                    index = 5,
+                    label = if (part.isCover) "Body Fit" else "OEM Part Codes",
+                    prompt = step6Prompt,
+                    defaultTierTag = if (part.isCover) "Verify Cutout" else "Verify IC"
+                ),
+                // Step 7 (Online wholesaler / India catalogs)
+                PromptStep(
+                    index = 6,
+                    label = if (part.isCover) "Online Fits-Also" else "India Catalogs",
+                    prompt = step7Prompt,
+                    defaultTierTag = null,
+                    isSiteFallback = false
                 )
             )
         }
@@ -246,8 +267,9 @@ enum class SparePartType(
         }
 
         /**
-         * Final silent background AI format & cross-check pass run after Steps 1–6 on the merged
-         * raw candidate list so only clean, verified phone/tablet model names reach the UI.
+         * Final silent background AI format & cross-check pass run after all discovery steps
+         * on the merged raw candidate list so only clean, verified phone/tablet model names reach
+         * the UI — keeping real sibling/edition/rebrand variants while removing junk & wrong parts.
          */
         fun buildVerificationCrossCheckPrompt(
             masterModel: String,
@@ -259,10 +281,12 @@ enum class SparePartType(
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
                 .distinct()
-                .take(40)
+                .take(60)
                 .joinToString(", ")
             return "From this list: $cleanList " +
                 "Which ones are REAL phone or tablet models that actually share a compatible ${part.shortQueryTerm} with $cleanMaster? " +
+                "Keep genuine sibling, edition, 4G/5G, and cross-brand twin models; remove only wrong-part items or non-phone junk. " +
+                "Also include any other genuine matching ${part.shortQueryTerm} models for $cleanMaster (same-brand, sibling brand, or cross-brand) that are missing from this list. " +
                 "Reply ONLY with clean phone model names, one per bullet. " +
                 "No codes, no specs, no AMOLED/LCD suffixes, no notes, no extra message."
         }

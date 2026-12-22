@@ -73,7 +73,7 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
- * Legacy-compatible delegate so existing `PhotoStudioHubScreen` seamlessly opens the new
+ * Legacy-compatible delegate so callers seamlessly open the unified
  * dedicated Offline AI Models Folder sheet.
  */
 @Composable

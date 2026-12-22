@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -164,7 +165,9 @@ fun UnifiedSearchScreen(
     onCycleLayoutMode: () -> Unit,
     showSnackbar: (String) -> Unit,
     modifier: Modifier = Modifier,
-    onCheckDisplayCombo: ((String) -> Unit)? = null
+    onCheckDisplayCombo: ((String) -> Unit)? = null,
+    onFindSpareParts: ((String) -> Unit)? = null,
+    onFindCover: ((String) -> Unit)? = null
 ) {
     val colors = NeoTheme.colors
     val uiConfig = NeoTheme.uiConfig
@@ -288,6 +291,8 @@ fun UnifiedSearchScreen(
                                 }
                             },
                             onCheckDisplayCombo = onCheckDisplayCombo,
+                            onFindSpareParts = onFindSpareParts,
+                            onFindCover = onFindCover,
                             modifier = Modifier.padding(bottom = 12.dp)
                         )
                     }
@@ -492,7 +497,9 @@ internal fun CompactDeviceSpecHeaderCard(
     modifier: Modifier = Modifier,
     photoTimeoutMs: Long = 10_000L,
     isDetailsLoading: Boolean = false,
-    onCheckDisplayCombo: ((String) -> Unit)? = null
+    onCheckDisplayCombo: ((String) -> Unit)? = null,
+    onFindSpareParts: ((String) -> Unit)? = null,
+    onFindCover: ((String) -> Unit)? = null
 ) {
     val colors = NeoTheme.colors
     val context = LocalContext.current
@@ -865,38 +872,82 @@ internal fun CompactDeviceSpecHeaderCard(
                         }
                     }
 
-                    if (onCheckDisplayCombo != null && displayTitle.isNotBlank()) {
-                        Surface(
-                            onClick = { onCheckDisplayCombo(displayTitle) },
-                            shape = CircleShape,
-                            color = colors.accent.copy(alpha = 0.12f),
-                            border = BorderStroke(0.8.dp, colors.accent.copy(alpha = 0.35f)),
+                    val partsAction = onFindSpareParts ?: onCheckDisplayCombo
+                    if ((partsAction != null || onFindCover != null) && displayTitle.isNotBlank()) {
+                        FlowRow(
                             modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .padding(top = 2.dp)
-                                .testTag("check_display_combo_pill")
+                                .fillMaxWidth()
+                                .padding(top = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Build,
-                                    contentDescription = null,
-                                    tint = colors.accent,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                                Text(
-                                    text = "Check Display Combo →",
-                                    style = NeoTextStyles.MonoSmall.copy(
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        letterSpacing = 0.sp
-                                    ),
-                                    color = colors.accent,
-                                    maxLines = 1
-                                )
+                            if (partsAction != null) {
+                                Surface(
+                                    onClick = { partsAction(displayTitle) },
+                                    shape = CircleShape,
+                                    color = colors.accent.copy(alpha = 0.12f),
+                                    border = BorderStroke(0.8.dp, colors.accent.copy(alpha = 0.35f)),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("check_display_combo_pill")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Build,
+                                            contentDescription = null,
+                                            tint = colors.accent,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Text(
+                                            text = "Spare Parts →",
+                                            style = NeoTextStyles.MonoSmall.copy(
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                letterSpacing = 0.sp
+                                            ),
+                                            color = colors.accent,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                            if (onFindCover != null) {
+                                Surface(
+                                    onClick = { onFindCover(displayTitle) },
+                                    shape = CircleShape,
+                                    color = colors.accent.copy(alpha = 0.12f),
+                                    border = BorderStroke(0.8.dp, colors.accent.copy(alpha = 0.35f)),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("check_cover_pill")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Shield,
+                                            contentDescription = null,
+                                            tint = colors.accent,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Text(
+                                            text = "Covers →",
+                                            style = NeoTextStyles.MonoSmall.copy(
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                letterSpacing = 0.sp
+                                            ),
+                                            color = colors.accent,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

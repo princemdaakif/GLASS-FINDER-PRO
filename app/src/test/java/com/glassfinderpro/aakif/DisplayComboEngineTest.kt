@@ -836,15 +836,23 @@ class DisplayComboEngineTest {
         )
         assertEquals("B-X7", firstPivot)
 
-        // All 12 types use the exact clean 5-step high-recall prompt ladder + Step 6 OEM code-pivot
+        // All 12 types use the exact clean 7-step high-recall prompt ladder + dynamic OEM code-pivot
         for (part in SparePartType.entries) {
             val plan = DisplayComboEngine.buildMaxRecallSweepPlan("Vivo T3x", part)
-            assertEquals("Expected 5 core steps for ${part.name}", 5, plan.size)
-            assertEquals("VIVO T3X ${part.shortQueryTerm}", plan[0].prompt)
+            assertEquals("Expected 7 core steps for ${part.name}", 7, plan.size)
+            assertEquals("VIVO T3X ${part.shortQueryTerm} MATCHING MODELS without extra message send only list", plan[0].prompt)
             assertEquals("VIVO T3X compatible ${part.shortQueryTerm} phone models list only without extra message", plan[1].prompt)
+            assertEquals("VIVO T3X ${part.shortQueryTerm} same size fitting models India list", plan[2].prompt)
             assertEquals("VIVO T3X cross brand compatible ${part.shortQueryTerm} models list", plan[3].prompt)
-            assertEquals("VIVO T3X ${part.shortQueryTerm} universaldisplay combodekho mobilepartsfinder proglide", plan[4].prompt)
-            val pivot = DisplayComboEngine.buildCodePivotRoundSpec("B-X7", part, 5)
+            assertEquals("VIVO T3X ${part.shortQueryTerm} universal replacement twin models list", plan[4].prompt)
+            if (part.isCover) {
+                assertEquals("VIVO T3X ${part.shortQueryTerm} exact body fit compatible models list without extra message", plan[5].prompt)
+                assertEquals("VIVO T3X ${part.shortQueryTerm} Flipkart Amazon Meesho fits also compatible models list", plan[6].prompt)
+            } else {
+                assertEquals("VIVO T3X ${part.shortQueryTerm} OEM code compatible models list without extra message", plan[5].prompt)
+                assertEquals("VIVO T3X ${part.shortQueryTerm} universaldisplay combodekho mobilepartsfinder proglide", plan[6].prompt)
+            }
+            val pivot = DisplayComboEngine.buildCodePivotRoundSpec("B-X7", part, 7)
             assertEquals("B-X7 ${part.shortQueryTerm} compatible phone models list only", pivot.prompt)
             assertEquals("B-X7 ${part.shortQueryTerm} compatible phone models list only", part.buildCodeLookupPrompt("B-X7"))
         }
@@ -1171,5 +1179,232 @@ class DisplayComboEngineTest {
             masterModel = "Vivo T3 5G"
         )
         assertEquals(rawAccumulated, fallback)
+    }
+
+    @Test
+    fun formatCardSourceBadge_returnsOnlyRealEvidenceAndRejectsNoise() {
+        val multiHit = CompatibleComboModel("Vivo Y200 5G", ComboConfidence.VERIFY_FLEX, hitCount = 3)
+        assertEquals(
+            "3× hit",
+            DisplayComboEngine.formatCardSourceBadge(multiHit, null, listOf("gsmarena.com"))
+        )
+
+        val sameCode = CompatibleComboModel("Redmi Note 13", ComboConfidence.SAME_CODE, hitCount = 1)
+        assertEquals(
+            "OEM code",
+            DisplayComboEngine.formatCardSourceBadge(sameCode, null, emptyList())
+        )
+
+        val single = CompatibleComboModel("Samsung A54 5G", ComboConfidence.DIRECT_FIT, hitCount = 1)
+        assertEquals(
+            "UniversalDisplay",
+            DisplayComboEngine.formatCardSourceBadge(single, null, listOf("https://www.universaldisplay.in/a54"))
+        )
+        assertEquals(
+            "Maxbhi",
+            DisplayComboEngine.formatCardSourceBadge(single, null, listOf("maxbhi.com/lcd"))
+        )
+
+        val specOnly = DeviceSpecEntity(
+            modelKey = "SAMSUNG A54 5G",
+            model = "Samsung A54 5G",
+            brand = "Samsung",
+            imageUrl = "https://fdn2.gsmarena.com/vv/bigpic/samsung-a54.jpg",
+            displayInches = 6.4
+        )
+        assertEquals(
+            "GSMArena",
+            DisplayComboEngine.formatCardSourceBadge(single, specOnly, emptyList())
+        )
+        assertNull(
+            DisplayComboEngine.formatCardSourceBadge(single, null, listOf(".foo{color:red}"))
+        )
+    }
+
+    @Test
+    fun isCacheStale_respects24HourTtlAndInvalidTimestamps() {
+        val now = 1_750_000_000_000L
+        assertTrue(DisplayComboEngine.isCacheStale(0L, nowMs = now))
+        assertTrue(DisplayComboEngine.isCacheStale(-10L, nowMs = now))
+        assertFalse(DisplayComboEngine.isCacheStale(now - DisplayComboEngine.STALE_CACHE_TTL_MS, nowMs = now))
+        assertTrue(DisplayComboEngine.isCacheStale(now - DisplayComboEngine.STALE_CACHE_TTL_MS - 1L, nowMs = now))
+        assertFalse(DisplayComboEngine.isCacheStale(now - 60_000L, nowMs = now))
+    }
+
+    @Test
+    fun filterAndSortModels_filtersConfidenceAndNetworkAccurately_andSortsProperly() {
+        val models = listOf(
+            CompatibleComboModel("Zebra Phone 5G", ComboConfidence.VERIFY_FLEX, hitCount = 4, tierTag = "Verify IC"),
+            CompatibleComboModel("Alpha Phone 4G", ComboConfidence.DIRECT_FIT, hitCount = 1, tierTag = "Direct"),
+            CompatibleComboModel("Beta Dual (4G / 5G)", ComboConfidence.SAME_CODE, hitCount = 2, tierTag = "Direct"),
+            CompatibleComboModel("Gamma Universal", ComboConfidence.SAME_FRAME, hitCount = 1, tierTag = "Universal")
+        )
+        val specs = mapOf(
+            DisplayComboEngine.normalizeModelKey("Gamma Universal") to DeviceSpecEntity(
+                modelKey = "GAMMA UNIVERSAL",
+                model = "Gamma Universal",
+                brand = "Gamma",
+                networkSupport = "GSM / HSPA / LTE / 5G"
+            )
+        )
+
+        val counts = DisplayComboEngine.countByFilter(models, specs)
+        assertEquals(4, counts[ResultFilterMode.ALL])
+        assertEquals(2, counts[ResultFilterMode.DIRECT])
+        assertEquals(1, counts[ResultFilterMode.VERIFY])
+        assertEquals(3, counts[ResultFilterMode.NET_5G])
+        assertEquals(2, counts[ResultFilterMode.NET_4G])
+
+        assertEquals(
+            listOf("Beta Dual (4G / 5G)", "Alpha Phone 4G"),
+            DisplayComboEngine.filterAndSortModels(models, specs, ResultFilterMode.DIRECT, ResultSortMode.BEST).map { it.name }
+        )
+        assertEquals(
+            listOf("Zebra Phone 5G", "Beta Dual (4G / 5G)", "Alpha Phone 4G", "Gamma Universal"),
+            DisplayComboEngine.filterAndSortModels(models, specs, ResultFilterMode.ALL, ResultSortMode.HITS).map { it.name }
+        )
+        assertEquals(
+            listOf("Alpha Phone 4G", "Beta Dual (4G / 5G)", "Gamma Universal", "Zebra Phone 5G"),
+            DisplayComboEngine.filterAndSortModels(models, specs, ResultFilterMode.ALL, ResultSortMode.NAME).map { it.name }
+        )
+    }
+
+    @Test
+    fun formatWhatsAppCompatibilityText_formatsFilteredListWithCodesAndBrandFooter() {
+        val result = DisplayComboResult(
+            modelKey = "VIVO T3 5G",
+            displayModel = "Vivo T3 5G",
+            partType = ComboPartType.DISPLAY_COMBO,
+            sparePart = SparePartType.DISPLAY,
+            compatibleModels = listOf(
+                CompatibleComboModel("iQOO Z9 5G", ComboConfidence.DIRECT_FIT, hitCount = 3, tierTag = "Direct"),
+                CompatibleComboModel("Vivo V29e 5G", ComboConfidence.VERIFY_FLEX, hitCount = 1, tierTag = "Verify IC")
+            ),
+            partCodes = listOf("V2334", "IP54"),
+            notes = "Check flex connector revision before pasting"
+        )
+        val filtered = listOf(result.compatibleModels.first())
+        val text = DisplayComboEngine.formatWhatsAppCompatibilityText(
+            result = result,
+            visibleModels = filtered,
+            activeFilter = ResultFilterMode.DIRECT
+        )
+        assertTrue(text.contains("*Vivo T3 5G* — Combo / Display Group"))
+        assertTrue(text.contains("Codes: V2334"))
+        assertFalse(text.contains("IP54"))
+        assertTrue(text.contains("*Compatible Models (1) (Direct):*"))
+        assertTrue(text.contains("1. iQOO Z9 5G _[Direct • 3×]_"))
+        assertFalse(text.contains("Vivo V29e 5G"))
+        assertTrue(text.contains("_Glass Finder • Developed by Mohammed Aakif_"))
+    }
+
+    @Test
+    fun screenshot2_extractionAndAntiCollapseCrossCheck_preservesAll5Models() {
+        val bullets = listOf(
+            "Vivo V50 5G",
+            "Vivo V50 Elite Edition",
+            "Vivo V50e 5G",
+            "Vivo T4R 5G",
+            "iQOO Z10R 5G Amazon.in +3"
+        )
+        val result = DisplayComboParser.extractComboResultForPart(
+            rawText = bullets.joinToString("\n"),
+            queryModel = "VIVO V50",
+            sparePart = SparePartType.BACK_COVER,
+            sourceUrl = "https://www.google.com/search?q=test&udm=50",
+            bullets = bullets
+        )
+        val names = result.compatibleModels.map { it.name }
+        assertEquals(
+            listOf(
+                "Vivo V50 5G",
+                "Vivo V50 Elite Edition",
+                "Vivo V50e 5G",
+                "Vivo T4R 5G",
+                "iQOO Z10R 5G"
+            ),
+            names
+        )
+
+        val plan = DisplayComboEngine.buildMaxRecallSweepPlan("VIVO V50", SparePartType.BACK_COVER)
+        assertEquals(7, plan.size)
+        assertTrue(plan.first().prompt.contains("MATCHING MODELS without extra message send only list"))
+
+        // If AI cross-check collapses 5 discovered models down to just 1 target model, keep all 5 (promoting confirmed first)
+        val collapsed1 = DisplayComboEngine.reconcileVerifiedModels(
+            accumulated = result.compatibleModels,
+            verifiedPayloadModels = listOf(CompatibleComboModel("Vivo V50 5G")),
+            masterModel = "VIVO V50"
+        )
+        assertEquals(5, collapsed1.size)
+        assertEquals("Vivo V50 5G", collapsed1.first().name)
+        assertEquals(2, collapsed1.first().hitCount)
+
+        // Exact Screenshot 3 regression: conservative 2/5 reply (V50 5G + V50 Elite Edition) must NOT wipe out V50e, T4R, or Z10R
+        val collapsed2 = DisplayComboEngine.reconcileVerifiedModels(
+            accumulated = result.compatibleModels,
+            verifiedPayloadModels = listOf(
+                CompatibleComboModel("Vivo V50 5G"),
+                CompatibleComboModel("Vivo V50 Elite Edition")
+            ),
+            masterModel = "VIVO V50"
+        )
+        assertEquals(
+            listOf("Vivo V50 5G", "Vivo V50 Elite Edition", "Vivo V50e 5G", "Vivo T4R 5G", "iQOO Z10R 5G"),
+            collapsed2.map { it.name }
+        )
+        assertEquals(2, collapsed2.first().hitCount)
+
+        // Partial 3/5 reply + 1 newly rescued model keeps all 5 and appends the rescued model
+        val partial3 = DisplayComboEngine.reconcileVerifiedModels(
+            accumulated = result.compatibleModels,
+            verifiedPayloadModels = listOf(
+                CompatibleComboModel("Vivo V50 5G"),
+                CompatibleComboModel("Vivo V50e 5G"),
+                CompatibleComboModel("iQOO Z10R 5G"),
+                CompatibleComboModel("Vivo T4 Pro 5G")
+            ),
+            masterModel = "VIVO V50"
+        )
+        assertEquals(
+            listOf("Vivo V50 5G", "Vivo V50e 5G", "iQOO Z10R 5G", "Vivo T4 Pro 5G", "Vivo V50 Elite Edition", "Vivo T4R 5G"),
+            partial3.map { it.name }
+        )
+
+        // Targeted 4/5 trim (when omitted item is single-hit, >= 75% retained) removes only the isolated outlier
+        val targetedTrim = DisplayComboEngine.reconcileVerifiedModels(
+            accumulated = result.compatibleModels,
+            verifiedPayloadModels = listOf(
+                CompatibleComboModel("Vivo V50 5G"),
+                CompatibleComboModel("Vivo V50 Elite Edition"),
+                CompatibleComboModel("Vivo V50e 5G"),
+                CompatibleComboModel("iQOO Z10R 5G")
+            ),
+            masterModel = "VIVO V50"
+        )
+        assertEquals(
+            listOf("Vivo V50 5G", "Vivo V50 Elite Edition", "Vivo V50e 5G", "iQOO Z10R 5G"),
+            targetedTrim.map { it.name }
+        )
+    }
+
+    @Test
+    fun parseProbePayload_decodesHrefReadyAndSig() {
+        val inner = JSONObject().apply {
+            put("len", 420)
+            put("hasBar", true)
+            put("blocked", false)
+            put("blockReason", "")
+            put("noData", false)
+            put("href", "https://www.google.com/search?q=vivo+v50&udm=50")
+            put("ready", true)
+            put("sig", "420:Vivo V50|check responses")
+        }.toString()
+        val parsed = DisplayComboEngine.parseProbePayload(JSONObject.quote(inner))
+        assertEquals(420, parsed.len)
+        assertTrue(parsed.hasBar)
+        assertTrue(parsed.ready)
+        assertEquals("https://www.google.com/search?q=vivo+v50&udm=50", parsed.href)
+        assertEquals("420:Vivo V50|check responses", parsed.sig)
     }
 }

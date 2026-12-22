@@ -1420,6 +1420,14 @@ class MainActivity : ComponentActivity() {
                                             onCheckDisplayCombo = { modelName ->
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 openSparePart(modelName, SparePartType.DISPLAY)
+                                            },
+                                            onFindSpareParts = { modelName ->
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                openSparePart(modelName, SparePartType.DISPLAY)
+                                            },
+                                            onFindCover = { modelName ->
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                openCoverLookup(modelName, SparePartType.BACK_COVER)
                                             }
                                         )
                                     }

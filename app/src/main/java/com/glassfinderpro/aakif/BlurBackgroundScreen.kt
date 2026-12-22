@@ -254,12 +254,12 @@ fun BlurBackgroundScreen(
         segmentElapsedSec = 0L
         isSlowPhoneWarning = false
         segmentProgress = BlurSegmentProgress(
-            stageName = when {
-                targetMode.usesBundledMlKit -> "ML KIT SELFIE READY"
-                OnDeviceAiModelManager.isModelReadyCached(targetMode.model) -> "LOADING ${targetMode.model.displayName.uppercase()}"
-                else -> "DOWNLOADING ${targetMode.model.displayName.uppercase()}"
+            stageName = if (OnDeviceAiModelManager.isModelReadyCached(targetMode.model)) {
+                "LOADING ${targetMode.model.displayName.uppercase()}"
+            } else {
+                "DOWNLOADING ${targetMode.model.displayName.uppercase()}"
             },
-            backendLabel = if (targetMode.usesBundledMlKit) "ML KIT OFFLINE" else "CPU (${OnDeviceAiModelManager.optimalCpuThreads()}T)",
+            backendLabel = "CPU (${OnDeviceAiModelManager.optimalCpuThreads()}T)",
             fraction = 0.05f
         )
         isUpdatingSubject = true
@@ -561,15 +561,11 @@ fun BlurBackgroundScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    val subtitle = if (observedSubject.usesBundledMlKit) {
-                        "ML KIT SELFIE · INSTANT OFFLINE"
-                    } else {
-                        when (val st = modelState) {
-                            is OnDeviceModelState.Downloading -> "DOWNLOADING ${(st.progress * 100).roundToInt()}%"
-                            is OnDeviceModelState.Ready -> "${observedModel.displayName.uppercase()} · OFFLINE"
-                            is OnDeviceModelState.Error -> "MODEL DOWNLOAD NEEDED"
-                            OnDeviceModelState.NotDownloaded -> "${observedModel.displayName.uppercase()} · ON-DEVICE"
-                        }
+                    val subtitle = when (val st = modelState) {
+                        is OnDeviceModelState.Downloading -> "DOWNLOADING ${(st.progress * 100).roundToInt()}%"
+                        is OnDeviceModelState.Ready -> "${observedModel.displayName.uppercase()} · OFFLINE"
+                        is OnDeviceModelState.Error -> "MODEL DOWNLOAD NEEDED"
+                        OnDeviceModelState.NotDownloaded -> "${observedModel.displayName.uppercase()} · ON-DEVICE"
                     }
                     Text(
                         text = subtitle,

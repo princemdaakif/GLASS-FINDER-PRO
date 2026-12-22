@@ -59,6 +59,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
@@ -552,6 +554,8 @@ fun DisplayComboScreen(
     var accumulatedSchema by remember(partGroup) { mutableStateOf<NormalizedPartSchema?>(null) }
 
     var isSearching by remember { mutableStateOf(false) }
+    var isBackgroundRefreshing by remember { mutableStateOf(false) }
+    var backgroundRefreshBaseCount by remember { mutableIntStateOf(0) }
     var statusText by remember { mutableStateOf("Step 1/5 • Finding models…") }
     var needsUserAction by remember { mutableStateOf(false) }
     var userActionBanner by remember { mutableStateOf("") }
@@ -753,6 +757,7 @@ fun DisplayComboScreen(
         sweepJob?.cancel()
         sweepJob = null
         isSearching = false
+        isBackgroundRefreshing = false
         isSweepPaused = false
         needsUserAction = false
         userActionBanner = ""
@@ -958,15 +963,20 @@ fun DisplayComboScreen(
         }
         runCatching { AiModeWebViewPool.releaseSweep(ownerTag) }
         runCatching { AiModeWebViewPool.stopAll() }
+        val wasSilentRefresh = isBackgroundRefreshing
+        val prevBaseCount = backgroundRefreshBaseCount
         isSearching = false
+        isBackgroundRefreshing = false
         isSweepPaused = false
         needsUserAction = false
         userActionBanner = ""
         activeTab = DisplayComboTab.SEARCH
         errorBanner = null
         if (finalResult.compatibleModels.isNotEmpty() || finalResult.partCodes.isNotEmpty() || activeResult == null) {
-            activeResult = finalResult
-            activeSources = accumulatedSources
+            if (!wasSilentRefresh || finalResult.compatibleModels.size >= prevBaseCount) {
+                activeResult = finalResult
+                activeSources = accumulatedSources
+            }
         }
         runCatching { focusManager.clearFocus() }
         runCatching { keyboard?.hide() }
@@ -996,6 +1006,9 @@ fun DisplayComboScreen(
         }
 
         val toastMsg = customToast ?: when {
+            wasSilentRefresh && hasRealModels && finalResult.compatibleModels.size > prevBaseCount ->
+                "Refreshed: ${finalResult.compatibleModels.size} models (+${finalResult.compatibleModels.size - prevBaseCount})"
+            wasSilentRefresh -> null
             isPartialStop && hasRealModels ->
                 "Showing ${finalResult.compatibleModels.size} models ($completed/$total steps)"
             hasRealModels && hasPartCodes ->
@@ -1007,7 +1020,7 @@ fun DisplayComboScreen(
             else ->
                 "No verified cross-compatible ${targetPart.label.lowercase(Locale.US)} models found yet"
         }
-        if (!isDisposed.get()) {
+        if (!isDisposed.get() && toastMsg != null) {
             runCatching { showSnackbar(toastMsg) }
         }
     }
@@ -1041,6 +1054,8 @@ fun DisplayComboScreen(
             try {
                 var handledCount = 0
                 val laneIdx = 0
+                var lastCompletedHref = ""
+                var lastCompletedSig = ""
                 while (isActive && !isDisposed.get() && sweepGeneration == gen && pendingQueue.isNotEmpty()) {
                     val roundIdx = pendingQueue.removeFirst()
                     if (roundIdx !in dynamicPlan.indices) continue
@@ -1098,6 +1113,19 @@ fun DisplayComboScreen(
                             needsLoadUrl = false
                         }
                     }
+                    val prevHrefSnapshot = if (needsLoadUrl) {
+                        val rawBefore = evaluateJsSuspended(wv, DisplayComboEngine.buildLightProbeJs())
+                        val beforeProbe = withContext(Dispatchers.Default) {
+                            DisplayComboEngine.parseProbePayload(rawBefore)
+                        }
+                        if (beforeProbe.href.isNotBlank()) lastCompletedHref = beforeProbe.href
+                        if (beforeProbe.sig.isNotBlank()) lastCompletedSig = beforeProbe.sig
+                        lastCompletedHref
+                    } else {
+                        ""
+                    }
+                    val prevSigSnapshot = if (needsLoadUrl) lastCompletedSig else ""
+
                     if (needsLoadUrl) {
                         withContext(Dispatchers.Main.immediate) {
                             if (!isDisposed.get() && !AiModeWebViewPool.isPoolDestroyed()) {
@@ -1110,6 +1138,7 @@ fun DisplayComboScreen(
                     var lastLen = -1
                     var lenStableTicks = 0
                     var barStableTicks = 0
+                    var sawNavigationCommit = !needsLoadUrl || prevHrefSnapshot.isBlank()
                     var lastExtractSig = ""
                     var lastPayload: AiModeExtractionPayload? = null
                     var hitBlock = false
@@ -1121,7 +1150,7 @@ fun DisplayComboScreen(
                         lane0Progress = (12 + ((elapsed * 82L) / DisplayComboEngine.PER_PROMPT_TIMEOUT_MS).toInt()).coerceIn(12, 95)
                         if (elapsed >= DisplayComboEngine.PER_PROMPT_TIMEOUT_MS) break
 
-                        // Phase A: lightweight 350ms probe
+                        // Phase A: lightweight 220ms probe
                         val rawProbe = evaluateJsSuspended(wv, DisplayComboEngine.buildLightProbeJs())
                         if (!isActive || isDisposed.get() || sweepGeneration != gen) break
                         val probe = withContext(Dispatchers.Default) {
@@ -1134,15 +1163,27 @@ fun DisplayComboScreen(
                             break
                         }
 
-                        if (probe.len > 0 && probe.len == lastLen) {
+                        // Critical guard: never extract a stale DOM left over from the previous prompt!
+                        if (!sawNavigationCommit) {
+                            val hrefChanged = probe.href.isNotBlank() && probe.href != prevHrefSnapshot
+                            val sigChanged = probe.sig.isNotBlank() && prevSigSnapshot.isNotBlank() && probe.sig != prevSigSnapshot
+                            if ((probe.ready && (hrefChanged || sigChanged)) || elapsed >= 3_200L) {
+                                sawNavigationCommit = true
+                            } else {
+                                delay(DisplayComboEngine.PROBE_INTERVAL_MS)
+                                continue
+                            }
+                        }
+
+                        if (probe.ready && probe.len > 0 && probe.len == lastLen) {
                             lenStableTicks++
                         } else {
                             lastLen = probe.len
-                            lenStableTicks = if (probe.len > 0) 1 else 0
+                            lenStableTicks = if (probe.ready && probe.len > 0) 1 else 0
                         }
                         if (probe.hasBar) barStableTicks++ else barStableTicks = 0
 
-                        val shouldExtractNow = probe.hasBar || probe.noData || (probe.len > 40 && lenStableTicks >= 2)
+                        val shouldExtractNow = probe.hasBar || probe.noData || (probe.ready && probe.len > 40 && lenStableTicks >= 2)
                         if (shouldExtractNow) {
                             // Phase B: full multi-format DOM parse on Dispatchers.Default
                             val rawExtract = evaluateJsSuspended(wv, DisplayComboEngine.buildExtractionJs())
@@ -1164,11 +1205,15 @@ fun DisplayComboScreen(
                             if (hasUsefulContent && !isStrictlyWeaker) {
                                 lastPayload = payload
                             }
-                            val hasStableExtraction = (payload.bullets.isNotEmpty() || payload.text.length >= 80) &&
-                                lenStableTicks >= 3 &&
+                            val barFinished = probe.hasBar && barStableTicks >= 2 && lenStableTicks >= 2
+                            val stableWithoutBar = elapsed >= 1_800L &&
+                                lenStableTicks >= 4 &&
                                 payload.bodySignature.isNotBlank() &&
-                                payload.bodySignature == lastExtractSig
-                            if ((probe.hasBar && barStableTicks >= 1) || payload.noDataMessage || hasStableExtraction) {
+                                payload.bodySignature == lastExtractSig &&
+                                (payload.bullets.isNotEmpty() || (elapsed >= 3_800L && payload.text.length >= 80))
+                            if (barFinished || payload.noDataMessage || stableWithoutBar) {
+                                if (probe.href.isNotBlank()) lastCompletedHref = probe.href
+                                if (probe.sig.isNotBlank()) lastCompletedSig = probe.sig
                                 break
                             }
                             lastExtractSig = payload.bodySignature
@@ -1267,7 +1312,7 @@ fun DisplayComboScreen(
                     }
 
                     // Trigger dynamic OEM/battery/board Code-Pivot #1 & #2 IMMEDIATELY once extracted (never on verification step)
-                    if (!roundSpec.isVerification && !isSingleCodeOnlyPlan && dynamicPivotsAdded < DisplayComboEngine.MAX_DYNAMIC_CODE_PIVOTS && dynamicPlan.size < 8) {
+                    if (!roundSpec.isVerification && !isSingleCodeOnlyPlan && dynamicPivotsAdded < DisplayComboEngine.MAX_DYNAMIC_CODE_PIVOTS && dynamicPlan.size < 10) {
                         val nextCode = DisplayComboEngine.selectTopCodePivot(
                             codes = accumulatedCodes,
                             alreadyPivoted = pivotedCodes,
@@ -1363,7 +1408,9 @@ fun DisplayComboScreen(
     fun triggerLiveLookup(
         rawModel: String,
         partType: SparePartType,
-        isCodeLookup: Boolean = false
+        isCodeLookup: Boolean = false,
+        silentRefresh: Boolean = false,
+        seedCachedResult: DisplayComboResult? = null
     ) {
         val normalized = DisplayComboEngine.normalizeModelKey(rawModel)
         if (normalized.length < 2) return
@@ -1384,6 +1431,7 @@ fun DisplayComboScreen(
             sweepJob?.cancel()
             sweepJob = null
             isSearching = false
+            isBackgroundRefreshing = false
             isSweepPaused = false
             needsUserAction = false
             userActionBanner = ""
@@ -1394,8 +1442,10 @@ fun DisplayComboScreen(
 
         val nowMs = System.currentTimeMillis()
         activeTab = DisplayComboTab.SEARCH
-        activeResult = null
-        activeSources = emptyList()
+        if (!silentRefresh) {
+            activeResult = null
+            activeSources = emptyList()
+        }
         if (showCaptchaSheet) {
             AiModeWebViewPool.returnLaneToRootHost(captchaLaneIndex)
             showCaptchaSheet = false
@@ -1404,11 +1454,11 @@ fun DisplayComboScreen(
         focusManager.clearFocus()
         keyboard?.hide()
 
-        accumulatedModels = emptyList()
-        accumulatedCodes = emptyList()
+        accumulatedModels = if (silentRefresh && seedCachedResult != null) seedCachedResult.compatibleModels else emptyList()
+        accumulatedCodes = if (silentRefresh && seedCachedResult != null) seedCachedResult.partCodes else emptyList()
         accumulatedSources = emptyList()
         accumulatedNotes = emptyList()
-        accumulatedPanelSummary = ""
+        accumulatedPanelSummary = if (silentRefresh && seedCachedResult != null) seedCachedResult.panelSummary else ""
         accumulatedExcerpt = ""
         accumulatedSchema = null
 
@@ -1424,6 +1474,8 @@ fun DisplayComboScreen(
         errorBanner = null
         needsUserAction = false
         userActionBanner = ""
+        isBackgroundRefreshing = silentRefresh
+        backgroundRefreshBaseCount = if (silentRefresh) seedCachedResult?.compatibleModels?.size ?: 0 else 0
         isSearching = true
         statusText = if (plan.size > 1) {
             "Step 1/${plan.size} • Finding models…"
@@ -1629,6 +1681,16 @@ fun DisplayComboScreen(
                         DisplayComboEngine.buildPartAiModeUrl(normalized, partOverride)
                     }
                     runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+                    val isStale = DisplayComboEngine.isCacheStale(cached.updatedAtMs)
+                    val online = runCatching { NetworkMonitor.isValidatedInternetAvailable(context) }.getOrDefault(false)
+                    if (isStale && online) {
+                        triggerLiveLookup(
+                            rawModel = normalized,
+                            partType = partOverride,
+                            silentRefresh = true,
+                            seedCachedResult = cached
+                        )
+                    }
                     return@launch
                 }
             }
@@ -2108,7 +2170,7 @@ fun DisplayComboScreen(
                                 // 7. Compact 5-Step Progress Card (shown while always-on 5-prompt engine runs)
                                 item(key = "progress_card") {
                                     androidx.compose.animation.AnimatedVisibility(
-                                        visible = isSearching,
+                                        visible = isSearching && !isBackgroundRefreshing,
                                         enter = fadeIn(tween(180)) + expandVertically(tween(200)),
                                         exit = fadeOut(tween(140)) + shrinkVertically(tween(160))
                                     ) {
@@ -2312,19 +2374,42 @@ fun DisplayComboScreen(
                                                 normalizedSchema = accumulatedSchema,
                                                 masterSpec = masterSpec,
                                                 deviceSpecs = deviceSpecs,
-                                                isStreaming = isSearching,
-                                                onCopyAll = {
-                                                    clipboard.setText(AnnotatedString(buildShareText(res)))
+                                                isStreaming = isSearching && !isBackgroundRefreshing,
+                                                isBackgroundRefreshing = isBackgroundRefreshing,
+                                                onCopyAll = { filtered, filterMode ->
+                                                    val text = DisplayComboEngine.formatWhatsAppCompatibilityText(
+                                                        result = res,
+                                                        visibleModels = filtered,
+                                                        masterSpec = masterSpec,
+                                                        activeFilter = filterMode
+                                                    )
+                                                    clipboard.setText(AnnotatedString(text))
                                                     showSnackbar("Copied matching list")
+                                                },
+                                                onCopyWhatsApp = { filtered, filterMode ->
+                                                    val text = DisplayComboEngine.formatWhatsAppCompatibilityText(
+                                                        result = res,
+                                                        visibleModels = filtered,
+                                                        masterSpec = masterSpec,
+                                                        activeFilter = filterMode
+                                                    )
+                                                    clipboard.setText(AnnotatedString(text))
+                                                    showSnackbar("WhatsApp list copied")
                                                 },
                                                 onCopySingle = { name ->
                                                     clipboard.setText(AnnotatedString(name))
                                                     showSnackbar("Copied: $name")
                                                 },
-                                                onShare = {
+                                                onShare = { filtered, filterMode ->
+                                                    val text = DisplayComboEngine.formatWhatsAppCompatibilityText(
+                                                        result = res,
+                                                        visibleModels = filtered,
+                                                        masterSpec = masterSpec,
+                                                        activeFilter = filterMode
+                                                    )
                                                     val intent = Intent(Intent.ACTION_SEND).apply {
                                                         type = "text/plain"
-                                                        putExtra(Intent.EXTRA_TEXT, buildShareText(res))
+                                                        putExtra(Intent.EXTRA_TEXT, text)
                                                     }
                                                     runCatching {
                                                         context.startActivity(
@@ -2993,7 +3078,9 @@ private fun DisplayComboHistoryTab(
                                     width = if (selected) 1.dp else 0.5.dp,
                                     color = if (selected) colors.accent else colors.border
                                 ),
-                                modifier = Modifier.defaultMinSize(minHeight = 40.dp)
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .defaultMinSize(minHeight = 40.dp)
                             ) {
                                 Box(
                                     contentAlignment = Alignment.Center,
@@ -3146,9 +3233,11 @@ private fun MasterCompatibilityCard(
     masterSpec: DeviceSpecEntity?,
     deviceSpecs: Map<String, DeviceSpecEntity?>,
     isStreaming: Boolean,
-    onCopyAll: () -> Unit,
+    isBackgroundRefreshing: Boolean = false,
+    onCopyAll: (List<CompatibleComboModel>, ResultFilterMode) -> Unit,
+    onCopyWhatsApp: (List<CompatibleComboModel>, ResultFilterMode) -> Unit,
     onCopySingle: (String) -> Unit,
-    onShare: () -> Unit,
+    onShare: (List<CompatibleComboModel>, ResultFilterMode) -> Unit,
     onShareWhatsApp: () -> Unit,
     onRecheckLive: () -> Unit,
     onSearchCode: (String) -> Unit,
@@ -3163,15 +3252,20 @@ private fun MasterCompatibilityCard(
     val blueHighlight = if (colors.isDark) Color(0xFF93C5FD) else colors.accent
     val cardBorderColor = if (colors.isDark) PremiumCardBorder else colors.border
     val statusLabel = when {
+        isBackgroundRefreshing -> "Updating cached list…"
         isStreaming -> "Streaming • ${result.promptsCompleted}/${result.promptsTotal}"
+        result.fromCache && DisplayComboEngine.isCacheStale(result.updatedAtMs) ->
+            "Cached • Stale • ${DisplayComboEngine.formatHistoryTimestamp(result.updatedAtMs)}"
         result.fromCache -> "Cached • ${DisplayComboEngine.formatHistoryTimestamp(result.updatedAtMs)}"
         hasLiveModels -> "Complete • ${result.promptsCompleted}/${result.promptsTotal} steps"
         result.partCodes.isNotEmpty() -> "Code Found"
         else -> "No Verified Matches"
     }
     val statusTint = when {
+        isBackgroundRefreshing -> blueHighlight
         hasLiveModels -> successGreen
         isStreaming || result.partCodes.isNotEmpty() -> colors.accent
+        result.fromCache && DisplayComboEngine.isCacheStale(result.updatedAtMs) -> amberWarningColor
         result.fromCache -> colors.textSecondary
         else -> amberWarningColor
     }
@@ -3313,18 +3407,46 @@ private fun MasterCompatibilityCard(
                 }
             }
 
-            // 3 equal action buttons (height 58.dp, radius 16.dp, icon above label)
+            val baseVisibleModels = remember(result.compatibleModels, result.sparePart, masterSpec, deviceSpecs) {
+                result.compatibleModels.filter { item ->
+                    val candSpec = deviceSpecs[DisplayComboEngine.normalizeModelKey(item.name)]
+                    DisplayComboEngine.passesHardwareCompatibilityGate(result.sparePart, masterSpec, candSpec)
+                }
+            }
+            var activeFilter by remember(result.modelKey, result.sparePart) {
+                mutableStateOf(ResultFilterMode.ALL)
+            }
+            var activeSort by remember(result.modelKey, result.sparePart) {
+                mutableStateOf(ResultSortMode.BEST)
+            }
+            val filterCounts = remember(baseVisibleModels, deviceSpecs) {
+                DisplayComboEngine.countByFilter(baseVisibleModels, deviceSpecs)
+            }
+            val visibleModels = remember(baseVisibleModels, deviceSpecs, activeFilter, activeSort) {
+                DisplayComboEngine.filterAndSortModels(baseVisibleModels, deviceSpecs, activeFilter, activeSort)
+            }
+            val waGreen = if (colors.isDark) Color(0xFF4ADE80) else Color(0xFF15803D)
+
+            // 4 compact equal action pills: Copy | WA Copy | Re-check | Share
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 ComboActionPill(
                     icon = Icons.Default.ContentCopy,
-                    label = "Copy list",
+                    label = "Copy",
                     tint = colors.textPrimary,
                     highlighted = false,
-                    onClick = onCopyAll,
+                    onClick = { onCopyAll(visibleModels, activeFilter) },
                     modifier = Modifier.weight(1f).testTag("display_combo_copy_list")
+                )
+                ComboActionPill(
+                    icon = Icons.AutoMirrored.Filled.Chat,
+                    label = "WA Copy",
+                    tint = waGreen,
+                    highlighted = false,
+                    onClick = { onCopyWhatsApp(visibleModels, activeFilter) },
+                    modifier = Modifier.weight(1f).testTag("display_combo_wa_copy")
                 )
                 ComboActionPill(
                     icon = Icons.Default.Refresh,
@@ -3339,7 +3461,7 @@ private fun MasterCompatibilityCard(
                     label = "Share",
                     tint = colors.textPrimary,
                     highlighted = false,
-                    onClick = onShare,
+                    onClick = { onShare(visibleModels, activeFilter) },
                     modifier = Modifier.weight(1f).testTag("display_combo_share")
                 )
             }
@@ -3435,15 +3557,8 @@ private fun MasterCompatibilityCard(
 
             NeoDivider()
 
-            val visibleModels = remember(result.compatibleModels, result.sparePart, masterSpec, deviceSpecs) {
-                result.compatibleModels.filter { item ->
-                    val candSpec = deviceSpecs[DisplayComboEngine.normalizeModelKey(item.name)]
-                    DisplayComboEngine.passesHardwareCompatibilityGate(result.sparePart, masterSpec, candSpec)
-                }
-            }
-
-            if (visibleModels.isNotEmpty()) {
-                // Default view is Image; only Grid and Image remain (Compare, Table, and filter chips removed)
+            if (baseVisibleModels.isNotEmpty()) {
+                // Default view is Image; only Grid and Image view modes
                 var activeViewMode by remember(result.modelKey, result.sparePart) {
                     mutableStateOf(ResultsViewMode.IMAGE)
                 }
@@ -3470,7 +3585,11 @@ private fun MasterCompatibilityCard(
                             color = colors.accent.copy(alpha = 0.18f)
                         ) {
                             Text(
-                                text = "${visibleModels.size}",
+                                text = if (activeFilter == ResultFilterMode.ALL) {
+                                    "${visibleModels.size}"
+                                } else {
+                                    "${visibleModels.size}/${baseVisibleModels.size}"
+                                },
                                 style = partsTextStyle(11f, FontWeight.Bold, blueHighlight, tabular = true),
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                             )
@@ -3538,6 +3657,114 @@ private fun MasterCompatibilityCard(
                         }
                     }
                 }
+
+                // Compact filter chips (All / Direct / Verify / 5G / 4G) + Sort cycle chip
+                val visibleFilters = remember(filterCounts, activeFilter) {
+                    ResultFilterMode.entries.filter { mode ->
+                        mode == ResultFilterMode.ALL || mode == activeFilter || (filterCounts[mode] ?: 0) > 0
+                    }
+                }
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("results_filter_sort_row"),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    item(key = "sort_cycle_chip", contentType = "sort_chip") {
+                        Surface(
+                            onClick = { activeSort = activeSort.next() },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (colors.isDark) Color(0xFF152036) else colors.secondaryCard,
+                            border = BorderStroke(1.dp, cardBorderColor),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("results_sort_chip")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Sort,
+                                    contentDescription = "Sort models",
+                                    tint = blueHighlight,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = activeSort.label,
+                                    style = partsTextStyle(11f, FontWeight.Bold, blueHighlight),
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+                    items(visibleFilters, key = { it.id }, contentType = { "result_filter_chip" }) { mode ->
+                        val selected = activeFilter == mode
+                        val count = filterCounts[mode] ?: 0
+                        Surface(
+                            onClick = { activeFilter = mode },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) {
+                                colors.accent
+                            } else if (colors.isDark) {
+                                Color(0xFF0E1626)
+                            } else {
+                                colors.background
+                            },
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (selected) colors.accent else cardBorderColor
+                            ),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("result_filter_chip_${mode.id.lowercase(Locale.US)}")
+                        ) {
+                            Text(
+                                text = if (mode == ResultFilterMode.ALL) "All $count" else "${mode.label} $count",
+                                style = partsTextStyle(
+                                    11f,
+                                    if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                                    if (selected) Color.White else colors.textSecondary,
+                                    tabular = true
+                                ),
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+
+                if (visibleModels.isEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.secondaryCard,
+                        border = BorderStroke(1.dp, cardBorderColor),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "No ${activeFilter.label} models in this list",
+                                style = partsTextStyle(12.5f, FontWeight.Medium, colors.textSecondary),
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = { activeFilter = ResultFilterMode.ALL },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("results_filter_reset")
+                            ) {
+                                Text("Show All", style = partsTextStyle(12f, FontWeight.Bold, blueHighlight))
+                            }
+                        }
+                    }
+                } else {
 
                 AnimatedContent(
                     targetState = activeViewMode,
@@ -3623,6 +3850,13 @@ private fun MasterCompatibilityCard(
                                                         overflow = TextOverflow.Ellipsis,
                                                         textAlign = TextAlign.Center
                                                     )
+                                                    DeviceConfidenceSourceRow(
+                                                        item = item,
+                                                        sparePart = result.sparePart,
+                                                        spec = spec,
+                                                        sources = sources,
+                                                        centered = true
+                                                    )
                                                 }
                                             }
                                         }
@@ -3701,13 +3935,24 @@ private fun MasterCompatibilityCard(
                                                         cornerRadius = 10.dp,
                                                         fillWidth = false
                                                     )
-                                                    Text(
-                                                        text = cardDisplayName,
-                                                        style = partsTextStyle(13f, FontWeight.Bold, colors.textPrimary),
-                                                        maxLines = 2,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                        modifier = Modifier.weight(1f)
-                                                    )
+                                                    Column(
+                                                        modifier = Modifier.weight(1f),
+                                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = cardDisplayName,
+                                                            style = partsTextStyle(13f, FontWeight.Bold, colors.textPrimary),
+                                                            maxLines = 2,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        DeviceConfidenceSourceRow(
+                                                            item = item,
+                                                            sparePart = result.sparePart,
+                                                            spec = spec,
+                                                            sources = sources,
+                                                            centered = false
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -3717,6 +3962,7 @@ private fun MasterCompatibilityCard(
                             }
                         }
                     }
+                }
                 }
             } else if (!isStreaming) {
                 Surface(
@@ -4041,6 +4287,74 @@ private fun CaptchaVerificationSheet(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DeviceConfidenceSourceRow(
+    item: CompatibleComboModel,
+    sparePart: SparePartType,
+    spec: DeviceSpecEntity?,
+    sources: List<String>,
+    centered: Boolean
+) {
+    val colors = NeoTheme.colors
+    val emeraldFg = if (colors.isDark) Color(0xFF4ADE80) else Color(0xFF15803D)
+    val amberFg = if (colors.isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
+    val blueFg = if (colors.isDark) Color(0xFF93C5FD) else colors.accent
+
+    val rawTier = item.tierTag?.trim().orEmpty()
+    val (confLabel, confColor) = when {
+        item.confidence == ComboConfidence.SAME_CODE -> "Same Code" to emeraldFg
+        rawTier.contains("universal", ignoreCase = true) -> "Universal" to blueFg
+        rawTier.contains("direct", ignoreCase = true) -> "Direct" to emeraldFg
+        rawTier.contains("verify", ignoreCase = true) && sparePart.isCover -> "Verify Fit" to amberFg
+        rawTier.contains("verify", ignoreCase = true) -> "Verify IC" to amberFg
+        item.confidence == ComboConfidence.DIRECT_FIT -> "Direct" to emeraldFg
+        item.confidence == ComboConfidence.SAME_FRAME -> "Same Frame" to blueFg
+        sparePart.isCover -> "Verify Fit" to amberFg
+        else -> "Verify IC" to amberFg
+    }
+    val sourceBadge = remember(item.hitCount, item.confidence, spec?.imageUrl, spec?.displayInches, sources) {
+        DisplayComboEngine.formatCardSourceBadge(item = item, spec = spec, sources = sources)
+    }
+
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(4.dp, if (centered) Alignment.CenterHorizontally else Alignment.Start),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("device_card_badges")
+    ) {
+        Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = confColor.copy(alpha = if (colors.isDark) 0.16f else 0.12f),
+            border = BorderStroke(0.6.dp, confColor.copy(alpha = 0.42f))
+        ) {
+            Text(
+                text = confLabel,
+                style = partsTextStyle(9.5f, FontWeight.Bold, confColor),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
+        if (!sourceBadge.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = if (colors.isDark) Color(0xFF1A253B) else colors.background,
+                border = BorderStroke(0.6.dp, colors.border)
+            ) {
+                Text(
+                    text = sourceBadge,
+                    style = partsTextStyle(9.5f, FontWeight.SemiBold, colors.textSecondary, tabular = true),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                )
             }
         }
     }

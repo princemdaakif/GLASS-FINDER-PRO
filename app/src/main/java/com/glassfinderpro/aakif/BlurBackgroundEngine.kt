@@ -6,19 +6,13 @@ import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.segmentation.Segmentation
-import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.nio.FloatBuffer
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
@@ -27,7 +21,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 enum class BlurSubjectMode(val label: String, val model: OnDeviceAiModel, val usesBundledMlKit: Boolean) {
-    PERSON("Portrait", OnDeviceAiModel.MODNET_PERSON, usesBundledMlKit = true),
+    PERSON("Portrait", OnDeviceAiModel.MODNET_PERSON, usesBundledMlKit = false),
     HD_HAIR("HD Hair", OnDeviceAiModel.MODNET_PERSON, usesBundledMlKit = false),
     PRODUCT("Object", OnDeviceAiModel.U2NETP_PRODUCT, usesBundledMlKit = false)
 }
@@ -121,59 +115,6 @@ object BlurBackgroundEngine {
             cancelFlag = cancelFlag,
             onProgress = onProgress
         )
-    }
-
-    /**
-     * Bundled 100% offline ML Kit Selfie Segmentation (`16.0.0-beta6`):
-     * zero extra model download, returns raw confidence matte in `0f..1f`.
-     */
-    private suspend fun runMlKitSelfieSegmentation(
-        segBitmap: Bitmap,
-        cancelFlag: AtomicBoolean,
-        onProgress: (BlurSegmentProgress) -> Unit
-    ): Triple<Int, Int, FloatArray> {
-        if (cancelFlag.get()) throw CancellationException("Segmentation cancelled")
-        onProgress(BlurSegmentProgress("ML KIT SELFIE SEGMENTATION", "ML KIT OFFLINE", 0.42f))
-
-        val options = SelfieSegmenterOptions.Builder()
-            .setDetectorMode(SelfieSegmenterOptions.SINGLE_IMAGE_MODE)
-            .enableRawSizeMask()
-            .build()
-        val segmenter = Segmentation.getClient(options)
-        val inputImage = InputImage.fromBitmap(segBitmap, 0)
-
-        return try {
-            val mask = suspendCancellableCoroutine { cont ->
-                segmenter.process(inputImage)
-                    .addOnSuccessListener { segmentationMask ->
-                        if (cont.isActive) cont.resume(segmentationMask)
-                    }
-                    .addOnFailureListener { e ->
-                        if (cont.isActive) cont.resumeWithException(e)
-                    }
-                    .addOnCanceledListener {
-                        cont.cancel()
-                    }
-            }
-            if (cancelFlag.get()) throw CancellationException("Segmentation cancelled")
-            onProgress(BlurSegmentProgress("REFINING CONFIDENCE MASK", "ML KIT OFFLINE", 0.78f))
-
-            val mw = mask.width.coerceAtLeast(1)
-            val mh = mask.height.coerceAtLeast(1)
-            val buf = mask.buffer
-            buf.rewind()
-            val expected = mw * mh
-            val alpha = FloatArray(expected)
-            for (i in 0 until expected) {
-                alpha[i] = if (buf.hasRemaining()) buf.float.coerceIn(0f, 1f) else 0f
-            }
-            Triple(mw, mh, alpha)
-        } finally {
-            try {
-                segmenter.close()
-            } catch (_: Throwable) {
-            }
-        }
     }
 
     /**

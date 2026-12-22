@@ -238,42 +238,6 @@ class PhotoStudioUpgradeTest {
     }
 
     @Test
-    fun photoStudioHub_rendersHeroAndAllFourCategories_andLaunchesCorrectTool() {
-        val launchedTargets = mutableListOf<HubToolLaunchTarget>()
-        composeRule.setContent {
-            MyApplicationTheme(themeMode = AppThemeMode.PRO_DARK.key) {
-                PhotoStudioHubScreen(
-                    onOpenTool = { launchedTargets.add(it) },
-                    onBackClick = {}
-                )
-            }
-        }
-        composeRule.waitForIdle()
-
-        composeRule.onNodeWithTag("passport_hero_card").assertIsDisplayed()
-        composeRule.onNodeWithTag("hub_category_passport_id").assertIsDisplayed()
-        composeRule.onNodeWithTag("hub_tool_passport_maker").performClick()
-
-        composeRule.onNodeWithTag("photo_studio_hub_list")
-            .performScrollToNode(hasTestTag("hub_category_extend_cleanup"))
-        composeRule.onNodeWithTag("hub_category_extend_cleanup").assertIsDisplayed()
-        composeRule.onNodeWithTag("photo_studio_hub_list")
-            .performScrollToNode(hasTestTag("hub_tool_ai_photo_extender"))
-        composeRule.onNodeWithTag("hub_tool_ai_photo_extender").performClick()
-
-        composeRule.onNodeWithTag("photo_studio_hub_list")
-            .performScrollToNode(hasTestTag("hub_tool_bg_color_changer"))
-        composeRule.onNodeWithTag("hub_tool_bg_color_changer").performClick()
-
-        assertEquals(3, launchedTargets.size)
-        assertEquals(AppToolId.PASSPORT_PHOTO_STUDIO, launchedTargets[0].toolId)
-        assertEquals(PassportStudioLaunchMode.PASSPORT.id, launchedTargets[0].launchArg)
-        assertEquals(AppToolId.AI_PHOTO_EXTENDER, launchedTargets[1].toolId)
-        assertEquals(AppToolId.BLUR_BACKGROUND, launchedTargets[2].toolId)
-        assertEquals("color", launchedTargets[2].launchArg)
-    }
-
-    @Test
     fun passportStudioScreen_rendersTabsPresetsAndActionsCleanly_andA4QuickPillWorks() {
         composeRule.setContent {
             MyApplicationTheme(themeMode = AppThemeMode.PRO_DARK.key) {
@@ -456,26 +420,5 @@ class PhotoStudioUpgradeTest {
 
         val alignResult = PassportSheetRenderer.autoAlignFace(small, 35f / 45f)
         assertTrue(alignResult.statusMessage.isNotBlank())
-    }
-
-    @Test
-    fun photoStudioHub_displaysTitleAndOpensOfflineModelManagerSheet() {
-        composeRule.setContent {
-            MyApplicationTheme(themeMode = AppThemeMode.PRO_DARK.key) {
-                PhotoStudioHubScreen(
-                    onOpenTool = {},
-                    onBackClick = {},
-                    showSnackbar = {}
-                )
-            }
-        }
-        composeRule.waitForIdle()
-
-        composeRule.onNodeWithText("AI PHOTO SHOP TOOLS").assertIsDisplayed()
-        composeRule.onNodeWithTag("hub_model_manager_button").assertIsDisplayed().performClick()
-        composeRule.waitForIdle()
-
-        composeRule.onNodeWithTag("offline_model_manager_sheet").assertIsDisplayed()
-        composeRule.onNodeWithTag("offline_model_row_${OfflineModelId.LAMA_INT8.id}").assertIsDisplayed()
     }
 }

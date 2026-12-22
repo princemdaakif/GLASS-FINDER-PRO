@@ -3,25 +3,18 @@ package com.glassfinderpro.aakif
 import ai.onnxruntime.OnnxTensor
 import android.content.Context
 import android.graphics.Bitmap
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.segmentation.Segmentation
-import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.nio.FloatBuffer
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * 3-Way Offline Subject Cutout Engine:
- * - Portrait (ML Kit Selfie Segmentation `16.0.0-beta6`, zero extra model)
- * - HD Hair (MODNet ONNX `[-1..1]` normalization)
+ * On-Device ONNX Subject Cutout Engine:
+ * - Portrait & HD Hair (MODNet ONNX `[-1..1]` normalization)
  * - Object / Product (U²-Netp ONNX `320x320` ImageNet normalization + min-max)
  *
  * Applies smooth 2–4px edge alpha feathering and runs strictly on Dispatchers.IO / Default.
@@ -61,20 +54,7 @@ object CutoutEngine {
         try {
             checkCancel()
             val rawTriple = when (subjectMode) {
-                BlurSubjectMode.PERSON -> {
-                    try {
-                        runMlKitPortrait(segCopy, cancelFlag, onProgress)
-                    } catch (e: Throwable) {
-                        if (e is CancellationException) throw e
-                        if (OfflineModelManager.isReadyCached(OfflineModelId.MODNET_CUTOUT) ||
-                            OnDeviceAiModelManager.isModelReadyCached(OnDeviceAiModel.MODNET_PERSON)
-                        ) {
-                            runModNetHair(context, segCopy, cancelFlag, onProgress)
-                        } else {
-                            throw e
-                        }
-                    }
-                }
+                BlurSubjectMode.PERSON,
                 BlurSubjectMode.HD_HAIR -> runModNetHair(context, segCopy, cancelFlag, onProgress)
                 BlurSubjectMode.PRODUCT -> runU2NetObject(context, segCopy, cancelFlag, onProgress)
             }
@@ -109,48 +89,6 @@ object CutoutEngine {
         } finally {
             if (segCopy !== sourceBitmap && !segCopy.isRecycled) {
                 segCopy.recycle()
-            }
-        }
-    }
-
-    private suspend fun runMlKitPortrait(
-        segBitmap: Bitmap,
-        cancelFlag: AtomicBoolean,
-        onProgress: (BlurSegmentProgress) -> Unit
-    ): Triple<Int, Int, FloatArray> {
-        if (cancelFlag.get()) throw CancellationException("Cancelled")
-        onProgress(BlurSegmentProgress("ML KIT PORTRAIT", "ML KIT OFFLINE", 0.45f))
-
-        val options = SelfieSegmenterOptions.Builder()
-            .setDetectorMode(SelfieSegmenterOptions.SINGLE_IMAGE_MODE)
-            .enableRawSizeMask()
-            .build()
-        val segmenter = Segmentation.getClient(options)
-        val inputImage = InputImage.fromBitmap(segBitmap, 0)
-
-        return try {
-            val mask = suspendCancellableCoroutine { cont ->
-                segmenter.process(inputImage)
-                    .addOnSuccessListener { if (cont.isActive) cont.resume(it) }
-                    .addOnFailureListener { if (cont.isActive) cont.resumeWithException(it) }
-                    .addOnCanceledListener { cont.cancel() }
-            }
-            if (cancelFlag.get()) throw CancellationException("Cancelled")
-            onProgress(BlurSegmentProgress("REFINING PORTRAIT", "ML KIT OFFLINE", 0.78f))
-
-            val mw = mask.width.coerceAtLeast(1)
-            val mh = mask.height.coerceAtLeast(1)
-            val buf = mask.buffer
-            buf.rewind()
-            val expected = mw * mh
-            val alpha = FloatArray(expected) {
-                if (buf.hasRemaining()) buf.float.coerceIn(0f, 1f) else 0f
-            }
-            Triple(mw, mh, alpha)
-        } finally {
-            try {
-                segmenter.close()
-            } catch (_: Throwable) {
             }
         }
     }
