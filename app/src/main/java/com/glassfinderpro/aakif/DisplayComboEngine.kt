@@ -145,7 +145,8 @@ data class SweepRoundSpec(
     val isSiteFallback: Boolean = false,
     val isCodePivot: Boolean = false,
     val pivotCode: String? = null,
-    val isVerification: Boolean = false
+    val isVerification: Boolean = false,
+    val verificationPass: Int = 0
 )
 
 @Immutable
@@ -557,9 +558,18 @@ object DisplayComboEngine {
         masterModel: String,
         partType: SparePartType,
         rawCandidates: List<String>,
-        index: Int
+        index: Int,
+        verificationPass: Int = 1,
+        masterSpecHint: String = ""
     ): SweepRoundSpec {
-        val step = SparePartType.buildVerificationStep(masterModel, partType, rawCandidates, index)
+        val step = SparePartType.buildVerificationStep(
+            masterModel = masterModel,
+            part = partType,
+            rawCandidates = rawCandidates,
+            index = index,
+            pass = verificationPass,
+            specHint = masterSpecHint
+        )
         return SweepRoundSpec(
             index = step.index,
             label = step.label,
@@ -568,8 +578,119 @@ object DisplayComboEngine {
             isSiteFallback = false,
             isCodePivot = false,
             pivotCode = null,
-            isVerification = true
+            isVerification = true,
+            verificationPass = verificationPass
         )
+    }
+
+    /**
+     * Formats real verified master device specs (e.g. `6.77" Curved AMOLED` or
+     * `163.3×76.7×7.4 mm • 6.77"`) for injection into the 2-pass AI cross-check prompts.
+     * Returns empty string if no real specs are loaded yet — never guesses.
+     */
+    fun formatMasterSpecHint(partType: SparePartType, masterSpec: DeviceSpecEntity?): String {
+        if (masterSpec == null) return ""
+        val inches = masterSpec.verifiedInches?.toDouble()?.takeIf { it > 3.5 }
+            ?: masterSpec.displayInches.takeIf { it > 3.5 }
+        val inchLabel = inches?.let { String.format(Locale.US, "%.2f\"", it).replace(".00\"", "\"") }
+        val panel = masterSpec.displayPanel?.trim()?.takeIf { it.isNotBlank() }
+        val curvature = when (masterSpec.verifiedIsCurved ?: (if (masterSpec.isCurved) true else null)) {
+            true -> "Curved"
+            false -> "Flat"
+            null -> null
+        }
+        if (partType == SparePartType.DISPLAY) {
+            return listOfNotNull(inchLabel, curvature, panel).joinToString(" ").trim()
+        }
+        if (partType.isCover) {
+            val h = masterSpec.verifiedHeightMm?.toDouble()?.takeIf { it in 100.0..360.0 }
+                ?: masterSpec.heightMm.takeIf { it in 100.0..360.0 }
+            val w = masterSpec.verifiedWidthMm?.toDouble()?.takeIf { it in 45.0..260.0 }
+                ?: masterSpec.widthMm.takeIf { it in 45.0..260.0 }
+            val t = masterSpec.thicknessMm?.toDouble()?.takeIf { it in 4.0..20.0 }
+            val dims = if (h != null && w != null) {
+                if (t != null) String.format(Locale.US, "%.1f×%.1f×%.1f mm", h, w, t)
+                else String.format(Locale.US, "%.1f×%.1f mm", h, w)
+            } else null
+            return listOfNotNull(dims, inchLabel, curvature).joinToString(" • ").trim()
+        }
+        return listOfNotNull(inchLabel, panel).joinToString(" ").trim()
+    }
+
+    /**
+     * Reconciles TWO independent AI cross-check passes against accumulated discovery candidates:
+     * - **2/2 consensus** (`inPass1 && inPass2`): ranked first, `hitCount + 2`, tagged `"2× Verified"`
+     *   (preserving `"Same Code"` when OEM-code matched).
+     * - **1/2 consensus** (`inPass1 || inPass2`): kept right below 2/2 (`hitCount + 1`) so a single
+     *   conservative AI reply never drops genuine sibling/cross-brand fits (e.g. `V50e`, `T4R`, `Z10R`).
+     * - **0/2 AI votes** (`!inPass1 && !inPass2`): **removed** (eliminates unrelated catalog leaks
+     *   such as flat LCD `Y21`/`Y21s`/`Y36` on a curved AMOLED master), unless both passes failed
+     *   completely (`pass1.isEmpty() && pass2.isEmpty()`), in which case [accumulated] is preserved.
+     * - Newly rescued valid models from either pass are appended with brand relation metadata.
+     */
+    fun reconcileDoubleVerifiedModels(
+        accumulated: List<CompatibleComboModel>,
+        pass1Models: List<CompatibleComboModel>,
+        pass2Models: List<CompatibleComboModel>,
+        masterModel: String
+    ): List<CompatibleComboModel> {
+        fun sanitize(list: List<CompatibleComboModel>): List<CompatibleComboModel> = list
+            .mapNotNull { item ->
+                val cleanName = DisplayComboParser.cleanModelSuffixesAndDupes(item.name)
+                if (!DisplayComboParser.isValidDeviceModelName(cleanName)) return@mapNotNull null
+                item.copy(name = cleanName)
+            }
+            .distinctBy { DisplayComboParser.dedupComparisonKey(it.name) }
+
+        val cleanPass1 = sanitize(pass1Models)
+        val cleanPass2 = sanitize(pass2Models)
+        if (cleanPass1.isEmpty() && cleanPass2.isEmpty()) return accumulated
+        if (cleanPass1.isEmpty()) {
+            return reconcileVerifiedModels(accumulated, cleanPass2, masterModel)
+        }
+        if (cleanPass2.isEmpty()) {
+            return reconcileVerifiedModels(accumulated, cleanPass1, masterModel)
+        }
+
+        val accByKey = accumulated.associateBy { DisplayComboParser.dedupComparisonKey(it.name) }
+        val pass1ByKey = cleanPass1.associateBy { DisplayComboParser.dedupComparisonKey(it.name) }
+        val pass2ByKey = cleanPass2.associateBy { DisplayComboParser.dedupComparisonKey(it.name) }
+        val orderedKeys = (cleanPass1 + cleanPass2)
+            .map { DisplayComboParser.dedupComparisonKey(it.name) }
+            .distinct()
+
+        val bothConfirmed = ArrayList<CompatibleComboModel>()
+        val singleConfirmed = ArrayList<CompatibleComboModel>()
+
+        for (key in orderedKeys) {
+            val in1 = key in pass1ByKey
+            val in2 = key in pass2ByKey
+            val cleanItem = pass1ByKey[key] ?: pass2ByKey[key] ?: continue
+            val prev = accByKey[key]
+            val resolved = if (prev != null) {
+                val updatedTier = when {
+                    prev.confidence == ComboConfidence.SAME_CODE -> prev.tierTag
+                    in1 && in2 -> "2× Verified"
+                    else -> prev.tierTag
+                }
+                prev.copy(
+                    name = cleanItem.name,
+                    hitCount = prev.hitCount + if (in1 && in2) 2 else 1,
+                    tierTag = updatedTier
+                )
+            } else {
+                cleanItem.copy(
+                    hitCount = if (in1 && in2) 2 else 1,
+                    tierTag = if (in1 && in2) "2× Verified" else cleanItem.tierTag,
+                    canonicalBrand = cleanItem.canonicalBrand.ifBlank { DisplayComboParser.canonicalBrandKey(cleanItem.name) },
+                    crossBrandRelation = DisplayComboParser.resolveCrossBrandRelation(masterModel, cleanItem.name)
+                )
+            }
+            if (in1 && in2) bothConfirmed.add(resolved) else singleConfirmed.add(resolved)
+        }
+
+        val combined = bothConfirmed + singleConfirmed
+        return combined.ifEmpty { accumulated }
     }
 
     /**
@@ -866,11 +987,22 @@ object DisplayComboEngine {
         partType = partType
     ).firstOrNull()
 
+    private fun normalizePanelFamily(rawPanel: String?): String? {
+        val p = rawPanel?.trim()?.uppercase(Locale.US).orEmpty()
+        if (p.isEmpty()) return null
+        return when {
+            p.contains("AMOLED") || p.contains("OLED") || p.contains("POLED") || p.contains("P-OLED") || p.contains("LTPO") -> "OLED"
+            p.contains("IPS") || p.contains("LCD") || p.contains("TFT") || p.contains("PLS") || p.contains("LTPS") -> "LCD"
+            else -> null
+        }
+    }
+
     /**
      * Hard physical compatibility gate applied once [masterSpec] and [candidateSpec] are loaded:
      * - For Covers (`BACK_COVER` / `FLIP_COVER`): rejects `|Δinches| > 0.08`, `|ΔH| > 1.2mm`,
      *   `|ΔW| > 1.2mm`, or `|ΔT| > 1.0mm`.
-     * - For `DISPLAY`: rejects `|Δinches| > 0.15`.
+     * - For `DISPLAY`: rejects tablet mismatch, **Flat vs Curved** mismatch, **OLED/AMOLED vs LCD/IPS**
+     *   mismatch, or `|Δinches| > 0.08`.
      * Un-fetched specs (null or missing fields) pass until verified.
      */
     fun passesHardwareCompatibilityGate(
@@ -911,7 +1043,23 @@ object DisplayComboEngine {
         }
 
         if (partType == SparePartType.DISPLAY) {
-            if (mIn != null && cIn != null && kotlin.math.abs(cIn - mIn) > 0.15) {
+            if (masterSpec.isTablet() != candidateSpec.isTablet()) {
+                return false
+            }
+            // Reject Flat vs Curved mismatch — a curved display never fits a flat chassis and vice versa.
+            val mCurved = masterSpec.verifiedIsCurved ?: (if (masterSpec.isCurved) true else null)
+            val cCurved = candidateSpec.verifiedIsCurved ?: (if (candidateSpec.isCurved) true else null)
+            if (mCurved != null && cCurved != null && mCurved != cCurved) {
+                return false
+            }
+            // Reject AMOLED/OLED vs IPS/LCD/TFT mismatch.
+            val mTech = normalizePanelFamily(masterSpec.displayPanel)
+            val cTech = normalizePanelFamily(candidateSpec.displayPanel)
+            if (mTech != null && cTech != null && mTech != cTech) {
+                return false
+            }
+            // Tight screen-size tolerance (±0.08").
+            if (mIn != null && cIn != null && kotlin.math.abs(cIn - mIn) > 0.08) {
                 return false
             }
             return true
@@ -1239,6 +1387,9 @@ object DisplayComboEngine {
                     'flipkart amazon meesho fits also compatible models list',
                     'keep genuine sibling, edition, 4g/5g, and cross-brand twin models',
                     'also include any other genuine matching',
+                    'second independent accuracy check',
+                    'strictly reject any flat-vs-curved',
+                    'exact same screen size panel type',
                     'from this list:',
                     'which ones are real phone or tablet models',
                     'reply only with clean phone model names',

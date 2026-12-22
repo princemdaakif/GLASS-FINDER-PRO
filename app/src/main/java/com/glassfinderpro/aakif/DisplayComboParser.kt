@@ -432,7 +432,14 @@ object DisplayComboParser {
         "service center",
         "which variant",
         "ask me",
-        "vs."
+        "vs.",
+        "shown with repair tools",
+        "repair tools",
+        "side buttons, and antenna",
+        "share photos",
+        "send photos",
+        "back-plate stamps",
+        "back plate stamp"
     )
 
     private val JUNK_SUBSTRINGS = listOf(
@@ -479,7 +486,7 @@ object DisplayComboParser {
         RegexOption.IGNORE_CASE
     )
     private val BANNED_DESCRIPTIVE_MODEL_WORDS_REGEX = Regex(
-        """\b(?:code|codes|variant|variants|listing|listings|family|sibling|siblings|series|page|specification|specifications|specific|specs|price|efficiency|helpers|dimensity|snapdragon|helio|refresh|hz|fastcharge|camera-lens|sliding|bumper|case|cover|covers|pouch|combo|folder|frame|frames|display|battery|board|guide|chart|list|model|models|amzon|amazon|flipkart|meesho)\b""",
+        """\b(?:code|codes|variant|variants|listing|listings|family|sibling|siblings|series|page|specification|specifications|specific|specs|price|efficiency|helpers|dimensity|snapdragon|helio|refresh|hz|fastcharge|camera-lens|camera|zeiss|leica|hasselblad|ois|eis|selfie|sensor|telephoto|ultrawide|bokeh|megapixel|sliding|bumper|case|cover|covers|pouch|combo|folder|frame|frames|display|battery|board|guide|chart|list|model|models|amzon|amazon|flipkart|meesho)\b|\b\d{1,3}\s*mp\b""",
         RegexOption.IGNORE_CASE
     )
     private val INDIA_GLUED_OUTSIDE_PAREN_REGEX = Regex(

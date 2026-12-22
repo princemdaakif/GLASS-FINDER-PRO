@@ -1045,7 +1045,10 @@ fun DisplayComboScreen(
         val pendingQueue = ArrayDeque(startIndices)
         val pivotedCodes = dynamicPlan.mapNotNull { it.pivotCode?.uppercase(Locale.US) }.toMutableSet()
         var dynamicPivotsAdded = dynamicPlan.count { it.isCodePivot && it.index >= 5 }
-        var verificationQueued = dynamicPlan.any { it.isVerification }
+        var verificationPass1Queued = dynamicPlan.any { it.isVerification && it.verificationPass <= 1 }
+        var verificationPass2Queued = dynamicPlan.any { it.isVerification && it.verificationPass >= 2 }
+        var pass1VerifiedModels: List<CompatibleComboModel> = emptyList()
+        var pass2VerifiedModels: List<CompatibleComboModel> = emptyList()
         var completedCount = sweepCompletedRounds
         val isSingleCodeOnlyPlan = dynamicPlan.size == 1 && dynamicPlan.first().isCodePivot
 
@@ -1275,9 +1278,8 @@ fun DisplayComboScreen(
                     val prevModels = accumulatedModels.size
                     val roundPayload = lastPayload
                     if (roundSpec.isVerification) {
-                        // Step 7: Parse & reconcile verified phone/tablet model list; on empty/timeout fallback to Steps 1–6 output
-                        if (roundPayload != null) {
-                            val verifiedParsed = withContext(Dispatchers.Default) {
+                        val parsedVerified = if (roundPayload != null) {
+                            withContext(Dispatchers.Default) {
                                 DisplayComboParser.extractComboResultForPart(
                                     rawText = roundPayload.text,
                                     queryModel = model,
@@ -1285,20 +1287,53 @@ fun DisplayComboScreen(
                                     sourceUrl = currentUrl,
                                     bullets = roundPayload.bullets,
                                     bulletItems = roundPayload.bulletItems,
-                                    defaultTierTag = "Direct"
-                                )
+                                    defaultTierTag = if (roundSpec.verificationPass >= 2) "2× Verified" else "Direct"
+                                ).compatibleModels
                             }
-                            if (verifiedParsed.compatibleModels.isNotEmpty()) {
-                                val reconciled = withContext(Dispatchers.Default) {
+                        } else emptyList()
+
+                        if (roundSpec.verificationPass <= 1) {
+                            pass1VerifiedModels = parsedVerified
+                            if (parsedVerified.isNotEmpty()) {
+                                accumulatedModels = withContext(Dispatchers.Default) {
                                     DisplayComboEngine.reconcileVerifiedModels(
                                         accumulated = accumulatedModels,
-                                        verifiedPayloadModels = verifiedParsed.compatibleModels,
+                                        verifiedPayloadModels = parsedVerified,
                                         masterModel = model
                                     )
                                 }
-                                accumulatedModels = reconciled
-                                gainedInRound = reconciled.isNotEmpty()
+                                gainedInRound = true
                             }
+                            // Enqueue independent Cross-Check 2/2 immediately!
+                            if (!verificationPass2Queued && accumulatedModels.isNotEmpty()) {
+                                verificationPass2Queued = true
+                                val masterSpecForHint = deviceSpecs[DisplayComboEngine.normalizeModelKey(model)]
+                                val specHint = DisplayComboEngine.formatMasterSpecHint(targetPart, masterSpecForHint)
+                                val pass2Candidates = (parsedVerified.map { it.name } + accumulatedModels.map { it.name }).distinct()
+                                val verifySpec2 = DisplayComboEngine.buildVerificationRoundSpec(
+                                    masterModel = model,
+                                    partType = targetPart,
+                                    rawCandidates = pass2Candidates,
+                                    index = dynamicPlan.size,
+                                    verificationPass = 2,
+                                    masterSpecHint = specHint
+                                )
+                                dynamicPlan.add(verifySpec2)
+                                pendingQueue.addLast(verifySpec2.index)
+                                sweepQueue = dynamicPlan.toList()
+                                sweepStatuses = sweepStatuses + SweepRoundStatus.PENDING
+                            }
+                        } else {
+                            pass2VerifiedModels = parsedVerified
+                            accumulatedModels = withContext(Dispatchers.Default) {
+                                DisplayComboEngine.reconcileDoubleVerifiedModels(
+                                    accumulated = accumulatedModels,
+                                    pass1Models = pass1VerifiedModels,
+                                    pass2Models = pass2VerifiedModels,
+                                    masterModel = model
+                                )
+                            }
+                            gainedInRound = accumulatedModels.isNotEmpty()
                         }
                     } else if (roundPayload != null) {
                         val (rm, rc) = mergeParsedRoundIntoAccumulator(
@@ -1334,17 +1369,21 @@ fun DisplayComboScreen(
                         }
                     }
 
-                    // Step 7: Enqueue silent final AI format & cross-check pass once Steps 1–6 finish
-                    if (!roundSpec.isVerification && !verificationQueued && pendingQueue.isEmpty() && accumulatedModels.isNotEmpty()) {
-                        verificationQueued = true
-                        val verifySpec = DisplayComboEngine.buildVerificationRoundSpec(
+                    // Enqueue Cross-Check 1/2 once all discovery & code-pivot steps finish
+                    if (!roundSpec.isVerification && !verificationPass1Queued && pendingQueue.isEmpty() && accumulatedModels.isNotEmpty()) {
+                        verificationPass1Queued = true
+                        val masterSpecForHint = deviceSpecs[DisplayComboEngine.normalizeModelKey(model)]
+                        val specHint = DisplayComboEngine.formatMasterSpecHint(targetPart, masterSpecForHint)
+                        val verifySpec1 = DisplayComboEngine.buildVerificationRoundSpec(
                             masterModel = model,
                             partType = targetPart,
                             rawCandidates = accumulatedModels.map { it.name },
-                            index = dynamicPlan.size
+                            index = dynamicPlan.size,
+                            verificationPass = 1,
+                            masterSpecHint = specHint
                         )
-                        dynamicPlan.add(verifySpec)
-                        pendingQueue.addLast(verifySpec.index)
+                        dynamicPlan.add(verifySpec1)
+                        pendingQueue.addLast(verifySpec1.index)
                         sweepQueue = dynamicPlan.toList()
                         sweepStatuses = sweepStatuses + SweepRoundStatus.PENDING
                     }
@@ -1370,7 +1409,11 @@ fun DisplayComboScreen(
                     statusText = if (pendingQueue.isNotEmpty()) {
                         val nextSpec = dynamicPlan.getOrNull(pendingQueue.first())
                         if (nextSpec?.isVerification == true) {
-                            "Verifying ${accumulatedModels.size} models…"
+                            if (nextSpec.verificationPass >= 2) {
+                                "Cross-check 2/2 • Final audit…"
+                            } else {
+                                "Cross-check 1/2 • Verifying specs…"
+                            }
                         } else {
                             "Step ${(completedCount + 1).coerceAtMost(dynamicPlan.size)}/${dynamicPlan.size} • ${nextSpec?.label ?: "Finding models…"}"
                         }
@@ -4309,6 +4352,7 @@ private fun DeviceConfidenceSourceRow(
     val rawTier = item.tierTag?.trim().orEmpty()
     val (confLabel, confColor) = when {
         item.confidence == ComboConfidence.SAME_CODE -> "Same Code" to emeraldFg
+        rawTier.contains("2× verified", ignoreCase = true) -> "2× Verified" to emeraldFg
         rawTier.contains("universal", ignoreCase = true) -> "Universal" to blueFg
         rawTier.contains("direct", ignoreCase = true) -> "Direct" to emeraldFg
         rawTier.contains("verify", ignoreCase = true) && sparePart.isCover -> "Verify Fit" to amberFg

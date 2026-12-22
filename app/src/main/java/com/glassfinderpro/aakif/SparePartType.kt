@@ -21,7 +21,8 @@ data class PromptStep(
     val isSiteFallback: Boolean = false,
     val isCodePivot: Boolean = false,
     val pivotCode: String? = null,
-    val isVerification: Boolean = false
+    val isVerification: Boolean = false,
+    val verificationPass: Int = 0
 )
 
 /**
@@ -195,10 +196,10 @@ enum class SparePartType(
             } else {
                 "$clean $term OEM code compatible models list without extra message"
             }
-            val step7Prompt = if (part.isCover) {
-                "$clean $term Flipkart Amazon Meesho fits also compatible models list"
-            } else {
-                "$clean $term universaldisplay combodekho mobilepartsfinder proglide"
+            val step7Prompt = when {
+                part.isCover -> "$clean $term Flipkart Amazon Meesho fits also compatible models list"
+                part == DISPLAY -> "$clean exact same screen size panel type $term compatible models list without extra message"
+                else -> "$clean exact $term compatible models list without extra message"
             }
             return listOf(
                 // Step 1 (PROVEN Chrome winner — clean dotted-underline list of matching models!)
@@ -243,10 +244,10 @@ enum class SparePartType(
                     prompt = step6Prompt,
                     defaultTierTag = if (part.isCover) "Verify Cutout" else "Verify IC"
                 ),
-                // Step 7 (Online wholesaler / India catalogs)
+                // Step 7 (Online wholesaler / exact spec-matched check)
                 PromptStep(
                     index = 6,
-                    label = if (part.isCover) "Online Fits-Also" else "India Catalogs",
+                    label = if (part.isCover) "Online Fits-Also" else "Exact Spec Match",
                     prompt = step7Prompt,
                     defaultTierTag = null,
                     isSiteFallback = false
@@ -274,34 +275,50 @@ enum class SparePartType(
         fun buildVerificationCrossCheckPrompt(
             masterModel: String,
             part: SparePartType,
-            rawCandidates: List<String>
+            rawCandidates: List<String>,
+            pass: Int = 1,
+            specHint: String = ""
         ): String {
             val cleanMaster = masterModel.trim()
+            val specClause = if (specHint.isNotBlank()) " ($specHint)" else ""
             val cleanList = rawCandidates
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
                 .distinct()
                 .take(60)
                 .joinToString(", ")
-            return "From this list: $cleanList " +
-                "Which ones are REAL phone or tablet models that actually share a compatible ${part.shortQueryTerm} with $cleanMaster? " +
-                "Keep genuine sibling, edition, 4G/5G, and cross-brand twin models; remove only wrong-part items or non-phone junk. " +
-                "Also include any other genuine matching ${part.shortQueryTerm} models for $cleanMaster (same-brand, sibling brand, or cross-brand) that are missing from this list. " +
-                "Reply ONLY with clean phone model names, one per bullet. " +
-                "No codes, no specs, no AMOLED/LCD suffixes, no notes, no extra message."
+            return if (pass >= 2) {
+                "Second independent accuracy check for a repair technician. From this list: $cleanList " +
+                    "Confirm ONLY real phone or tablet models that physically fit a compatible ${part.shortQueryTerm} with $cleanMaster$specClause. " +
+                    "Strictly reject any Flat-vs-Curved mismatch, AMOLED-vs-LCD/IPS mismatch, different screen size, wrong generation, or non-phone/camera junk. " +
+                    "Also include any genuine matching ${part.shortQueryTerm} models missing from this list. " +
+                    "Reply ONLY with clean phone model names, one per bullet. " +
+                    "No codes, no specs, no AMOLED/LCD suffixes, no notes, no extra message."
+            } else {
+                "From this list: $cleanList " +
+                    "Which ones are REAL phone or tablet models that actually share a compatible ${part.shortQueryTerm} with $cleanMaster$specClause? " +
+                    "Strictly reject any Flat-vs-Curved mismatch, AMOLED-vs-LCD/IPS mismatch, different screen size, or non-phone/camera junk. " +
+                    "Keep genuine sibling, edition, 4G/5G, and cross-brand twin models. " +
+                    "Also include any other genuine matching ${part.shortQueryTerm} models for $cleanMaster$specClause (same-brand, sibling brand, or cross-brand) that are missing from this list. " +
+                    "Reply ONLY with clean phone model names, one per bullet. " +
+                    "No codes, no specs, no AMOLED/LCD suffixes, no notes, no extra message."
+            }
         }
 
         fun buildVerificationStep(
             masterModel: String,
             part: SparePartType,
             rawCandidates: List<String>,
-            index: Int
+            index: Int,
+            pass: Int = 1,
+            specHint: String = ""
         ): PromptStep = PromptStep(
             index = index,
-            label = "Cross-Check",
-            prompt = buildVerificationCrossCheckPrompt(masterModel, part, rawCandidates),
-            defaultTierTag = "Direct",
-            isVerification = true
+            label = if (pass >= 2) "Cross-Check 2/2" else "Cross-Check 1/2",
+            prompt = buildVerificationCrossCheckPrompt(masterModel, part, rawCandidates, pass = pass, specHint = specHint),
+            defaultTierTag = if (pass >= 2) "2× Verified" else "Direct",
+            isVerification = true,
+            verificationPass = pass
         )
 
         fun buildSearchPrompts(model: String, part: SparePartType): List<String> {

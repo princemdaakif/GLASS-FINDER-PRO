@@ -848,9 +848,12 @@ class DisplayComboEngineTest {
             if (part.isCover) {
                 assertEquals("VIVO T3X ${part.shortQueryTerm} exact body fit compatible models list without extra message", plan[5].prompt)
                 assertEquals("VIVO T3X ${part.shortQueryTerm} Flipkart Amazon Meesho fits also compatible models list", plan[6].prompt)
+            } else if (part == SparePartType.DISPLAY) {
+                assertEquals("VIVO T3X ${part.shortQueryTerm} OEM code compatible models list without extra message", plan[5].prompt)
+                assertEquals("VIVO T3X exact same screen size panel type ${part.shortQueryTerm} compatible models list without extra message", plan[6].prompt)
             } else {
                 assertEquals("VIVO T3X ${part.shortQueryTerm} OEM code compatible models list without extra message", plan[5].prompt)
-                assertEquals("VIVO T3X ${part.shortQueryTerm} universaldisplay combodekho mobilepartsfinder proglide", plan[6].prompt)
+                assertEquals("VIVO T3X exact ${part.shortQueryTerm} compatible models list without extra message", plan[6].prompt)
             }
             val pivot = DisplayComboEngine.buildCodePivotRoundSpec("B-X7", part, 7)
             assertEquals("B-X7 ${part.shortQueryTerm} compatible phone models list only", pivot.prompt)
@@ -1061,8 +1064,8 @@ class DisplayComboEngineTest {
         assertFalse(DisplayComboEngine.passesHardwareCompatibilityGate(SparePartType.BACK_COVER, master, badWidthCover))
         assertFalse(DisplayComboEngine.passesHardwareCompatibilityGate(SparePartType.BACK_COVER, master, badThickCover))
 
-        val okDisplay = master.copy(modelKey = "OK_DISP", displayInches = 6.72)
-        val badDisplay = master.copy(modelKey = "BAD_DISP", displayInches = 6.75)
+        val okDisplay = master.copy(modelKey = "OK_DISP", displayInches = 6.64)
+        val badDisplay = master.copy(modelKey = "BAD_DISP", displayInches = 6.70)
         assertTrue(DisplayComboEngine.passesHardwareCompatibilityGate(SparePartType.DISPLAY, master, okDisplay))
         assertFalse(DisplayComboEngine.passesHardwareCompatibilityGate(SparePartType.DISPLAY, master, badDisplay))
 
@@ -1406,5 +1409,110 @@ class DisplayComboEngineTest {
         assertTrue(parsed.ready)
         assertEquals("https://www.google.com/search?q=vivo+v50&udm=50", parsed.href)
         assertEquals("420:Vivo V50|check responses", parsed.sig)
+    }
+
+    @Test
+    fun screenshot4_displayAccuracyAndDoubleCrossCheck_filtersWrongPanelsAndJunk() {
+        // 1. Strict DISPLAY hardware gate: Curved AMOLED must reject Flat AMOLED, Curved IPS LCD, and wrong sizes
+        val v50Master = DeviceSpecEntity(
+            modelKey = "VIVO V50",
+            model = "Vivo V50 5G",
+            brand = "vivo",
+            displayInches = 6.77,
+            verifiedInches = 6.77f,
+            isCurved = true,
+            verifiedIsCurved = true,
+            displayPanel = "AMOLED",
+            heightMm = 163.3,
+            widthMm = 76.7,
+            thicknessMm = 7.4f,
+            lastUpdated = 0L
+        )
+        val sameCurvedAmoled = v50Master.copy(modelKey = "IQOO Z10", model = "iQOO Z10 5G")
+        val flatSameSizeAmoled = v50Master.copy(modelKey = "FLAT_677", isCurved = false, verifiedIsCurved = false, displayPanel = "AMOLED")
+        val curvedSameSizeLcd = v50Master.copy(modelKey = "LCD_677", displayPanel = "IPS LCD")
+        val y21FlatLcd = v50Master.copy(modelKey = "VIVO Y21", model = "Vivo Y21", displayInches = 6.51, verifiedInches = 6.51f, isCurved = false, verifiedIsCurved = false, displayPanel = "IPS LCD")
+        val y36FlatLcd = v50Master.copy(modelKey = "VIVO Y36", model = "Vivo Y36", displayInches = 6.64, verifiedInches = 6.64f, isCurved = false, verifiedIsCurved = false, displayPanel = "IPS LCD")
+
+        assertTrue(DisplayComboEngine.passesHardwareCompatibilityGate(SparePartType.DISPLAY, v50Master, sameCurvedAmoled))
+        assertFalse(DisplayComboEngine.passesHardwareCompatibilityGate(SparePartType.DISPLAY, v50Master, flatSameSizeAmoled))
+        assertFalse(DisplayComboEngine.passesHardwareCompatibilityGate(SparePartType.DISPLAY, v50Master, curvedSameSizeLcd))
+        assertFalse(DisplayComboEngine.passesHardwareCompatibilityGate(SparePartType.DISPLAY, v50Master, y21FlatLcd))
+        assertFalse(DisplayComboEngine.passesHardwareCompatibilityGate(SparePartType.DISPLAY, v50Master, y36FlatLcd))
+        assertEquals("6.77\" Curved AMOLED", DisplayComboEngine.formatMasterSpecHint(SparePartType.DISPLAY, v50Master))
+
+        // 2. Camera/marketing junk rejected as model names; shopping alt-text & prompt-back prose rejected as fitment notes
+        assertFalse(DisplayComboParser.isValidDeviceModelName("Vivo V50-50MP ZEISS Camera"))
+        assertFalse(DisplayComboParser.isValidDeviceModelName("Xiaomi 15 Leica 50MP"))
+        assertFalse(
+            DisplayComboParser.isGenuineTechnicianNote(
+                "vivo Y300 Pro V2410A original LCD screen with black bezels, side buttons, and antenna, shown with repair tools."
+            )
+        )
+        assertFalse(
+            DisplayComboParser.isGenuineTechnicianNote(
+                "Share photos of the flex cable connectors or back-plate stamps"
+            )
+        )
+
+        // 3. 2-Pass AI cross-check consensus: 2/2 -> top "2× Verified", 1/2 -> kept, 0/2 -> dropped (removes Y21/Y21s/Y36!)
+        val accumulated = listOf(
+            CompatibleComboModel("Vivo V50 5G", ComboConfidence.SAME_CODE, hitCount = 7, tierTag = "Same Code"),
+            CompatibleComboModel("iQOO Z10 5G", ComboConfidence.DIRECT_FIT, hitCount = 6, tierTag = "Direct"),
+            CompatibleComboModel("Vivo T4 5G", ComboConfidence.DIRECT_FIT, hitCount = 6, tierTag = "Direct"),
+            CompatibleComboModel("Vivo V50e", ComboConfidence.DIRECT_FIT, hitCount = 6, tierTag = "Direct"),
+            CompatibleComboModel("Vivo Y21", ComboConfidence.DIRECT_FIT, hitCount = 1, tierTag = "Direct"),
+            CompatibleComboModel("Vivo Y21s", ComboConfidence.DIRECT_FIT, hitCount = 1, tierTag = "Direct"),
+            CompatibleComboModel("Vivo Y36", ComboConfidence.DIRECT_FIT, hitCount = 1, tierTag = "Direct")
+        )
+        val pass1 = listOf(
+            CompatibleComboModel("Vivo V50 5G"),
+            CompatibleComboModel("iQOO Z10 5G"),
+            CompatibleComboModel("Vivo T4 5G"),
+            CompatibleComboModel("Vivo V50-50MP ZEISS Camera") // invalid junk must be dropped
+        )
+        val pass2 = listOf(
+            CompatibleComboModel("Vivo V50 5G"),
+            CompatibleComboModel("iQOO Z10 5G"),
+            CompatibleComboModel("Vivo V50e"),
+            CompatibleComboModel("Vivo Y300 Pro+ 5G") // rescued valid sibling
+        )
+        val reconciled = DisplayComboEngine.reconcileDoubleVerifiedModels(
+            accumulated = accumulated,
+            pass1Models = pass1,
+            pass2Models = pass2,
+            masterModel = "VIVO V50"
+        )
+        assertEquals(
+            listOf("Vivo V50 5G", "iQOO Z10 5G", "Vivo T4 5G", "Vivo V50e", "Vivo Y300 Pro+ 5G"),
+            reconciled.map { it.name }
+        )
+        assertEquals("Same Code", reconciled[0].tierTag)
+        assertEquals(9, reconciled[0].hitCount)
+        assertEquals("2× Verified", reconciled[1].tierTag)
+        assertEquals(8, reconciled[1].hitCount)
+        assertFalse(reconciled.any { it.name in setOf("Vivo Y21", "Vivo Y21s", "Vivo Y36") })
+
+        // Verify 2-pass prompts embed real master spec hint
+        val spec1 = DisplayComboEngine.buildVerificationRoundSpec(
+            masterModel = "VIVO V50",
+            partType = SparePartType.DISPLAY,
+            rawCandidates = accumulated.map { it.name },
+            index = 7,
+            verificationPass = 1,
+            masterSpecHint = "6.77\" Curved AMOLED"
+        )
+        val spec2 = DisplayComboEngine.buildVerificationRoundSpec(
+            masterModel = "VIVO V50",
+            partType = SparePartType.DISPLAY,
+            rawCandidates = pass1.map { it.name },
+            index = 8,
+            verificationPass = 2,
+            masterSpecHint = "6.77\" Curved AMOLED"
+        )
+        assertEquals("Cross-Check 1/2", spec1.label)
+        assertEquals("Cross-Check 2/2", spec2.label)
+        assertTrue(spec1.prompt.contains("(6.77\" Curved AMOLED)"))
+        assertTrue(spec2.prompt.contains("Second independent accuracy check"))
     }
 }
