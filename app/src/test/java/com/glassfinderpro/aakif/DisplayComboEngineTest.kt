@@ -1515,4 +1515,61 @@ class DisplayComboEngineTest {
         assertTrue(spec1.prompt.contains("(6.77\" Curved AMOLED)"))
         assertTrue(spec2.prompt.contains("Second independent accuracy check"))
     }
+
+    @Test
+    fun panelBadge_verified2xFilter_and_historyShopStore_workAccurately() {
+        // 1. Panel badge respects verified specs & never guesses "Flat" when unverified
+        val unverifiedSpec = DeviceSpecEntity(
+            modelKey = "UNVERIFIED",
+            model = "Test Phone",
+            brand = "vivo",
+            isCurved = false,
+            verifiedIsCurved = null,
+            displayPanel = null
+        )
+        assertEquals(null, DisplayComboEngine.formatPanelBadge(unverifiedSpec, SparePartType.DISPLAY))
+
+        val curvedAmoled = unverifiedSpec.copy(
+            verifiedIsCurved = true,
+            isCurved = true,
+            displayPanel = "AMOLED"
+        )
+        val flatLcd = unverifiedSpec.copy(
+            verifiedIsCurved = false,
+            isCurved = false,
+            displayPanel = "IPS LCD"
+        )
+        assertEquals("Curved AMOLED", DisplayComboEngine.formatPanelBadge(curvedAmoled, SparePartType.DISPLAY))
+        assertEquals("Flat LCD", DisplayComboEngine.formatPanelBadge(flatLcd, SparePartType.DISPLAY))
+        assertEquals("Curved", DisplayComboEngine.formatPanelBadge(curvedAmoled, SparePartType.BACK_COVER))
+        assertEquals(null, DisplayComboEngine.formatPanelBadge(curvedAmoled, SparePartType.BATTERY))
+
+        // 2. 2× Verified filter chip counts & ranks 2× Verified items accurately
+        val verifiedItem = CompatibleComboModel("iQOO Z10 5G", ComboConfidence.DIRECT_FIT, hitCount = 4, tierTag = "2× Verified")
+        val regularItem = CompatibleComboModel("Vivo V50e 5G", ComboConfidence.DIRECT_FIT, hitCount = 8, tierTag = "Direct")
+        val verifyItem = CompatibleComboModel("Vivo Y300 Pro", ComboConfidence.VERIFY_FLEX, hitCount = 1, tierTag = "Verify IC")
+        val specsMap = mapOf(
+            DisplayComboEngine.normalizeModelKey(verifiedItem.name) to curvedAmoled,
+            DisplayComboEngine.normalizeModelKey(regularItem.name) to flatLcd
+        )
+        val models = listOf(regularItem, verifyItem, verifiedItem)
+        val counts = DisplayComboEngine.countByFilter(models, specsMap)
+        assertEquals(3, counts[ResultFilterMode.ALL])
+        assertEquals(1, counts[ResultFilterMode.VERIFIED_2X])
+        assertEquals(listOf("iQOO Z10 5G"), DisplayComboEngine.filterAndSortModels(models, specsMap, ResultFilterMode.VERIFIED_2X, ResultSortMode.BEST).map { it.name })
+        // In Best sort, 2× Verified outranks plain Direct even with lower hitCount
+        assertEquals(listOf("iQOO Z10 5G", "Vivo V50e 5G", "Vivo Y300 Pro"), DisplayComboEngine.filterAndSortModels(models, specsMap, ResultFilterMode.ALL, ResultSortMode.BEST).map { it.name })
+
+        // 3. HistoryShopStore pins sort to top and clean shop notes round-trip safely
+        val oldPinned = DisplayComboEntity("DISPLAY::VIVO V50", "VIVO V50", "Vivo V50", "DISPLAY", "", "[]", "", "", "", updatedAtMs = 100L)
+        val newUnpinned = DisplayComboEntity("DISPLAY::OPPO A3X", "OPPO A3X", "OPPO A3X", "DISPLAY", "", "[]", "", "", "", updatedAtMs = 900L)
+        val pins = HistoryShopStore.togglePin(emptySet(), oldPinned.cacheKey)
+        assertEquals(listOf("Vivo V50", "OPPO A3X"), HistoryShopStore.sortPinnedFirst(listOf(newUnpinned, oldPinned), pins).map { it.displayModel })
+        assertEquals(emptySet<String>(), HistoryShopStore.togglePin(pins, oldPinned.cacheKey))
+
+        val notes1 = HistoryShopStore.withUpdatedNote(emptyMap(), oldPinned.cacheKey, "  Shelf   B3  ₹220  ")
+        assertEquals("Shelf B3 ₹220", notes1[oldPinned.cacheKey])
+        assertEquals(notes1, HistoryShopStore.parseNotesMap("""{"DISPLAY::VIVO V50":"Shelf B3 ₹220"}"""))
+        assertEquals(emptyMap<String, String>(), HistoryShopStore.withUpdatedNote(notes1, oldPinned.cacheKey, "   "))
+    }
 }

@@ -99,6 +99,7 @@ enum class ComboConfidence(val label: String) {
 
 enum class ResultFilterMode(val id: String, val label: String) {
     ALL("ALL", "All"),
+    VERIFIED_2X("VERIFIED_2X", "2× Verified"),
     DIRECT("DIRECT", "Direct"),
     VERIFY("VERIFY", "Verify"),
     NET_5G("5G", "5G"),
@@ -359,10 +360,32 @@ object DisplayComboEngine {
         filter: ResultFilterMode
     ): Boolean = when (filter) {
         ResultFilterMode.ALL -> true
+        ResultFilterMode.VERIFIED_2X -> item.tierTag?.contains("2× verified", ignoreCase = true) == true
         ResultFilterMode.DIRECT -> isDirectFitMatch(item)
         ResultFilterMode.VERIFY -> isVerifyFitMatch(item)
         ResultFilterMode.NET_5G -> matchesNetworkFilter(item, spec, want5G = true)
         ResultFilterMode.NET_4G -> matchesNetworkFilter(item, spec, want5G = false)
+    }
+
+    /**
+     * Compact real-spec panel chip label (e.g. `"Curved AMOLED"`, `"Flat LCD"`, `"Curved"`,
+     * `"Flat"`, `"AMOLED"`, `"LCD"`). Strictly uses verified fields (`verifiedIsCurved` or
+     * explicit `isCurved == true`, plus `displayPanel`); returns `null` when unknown so the
+     * app never guesses `"Flat"` from an unverified default `false`.
+     */
+    fun formatPanelBadge(spec: DeviceSpecEntity?, partType: SparePartType): String? {
+        if (spec == null) return null
+        val curvature = when {
+            spec.verifiedIsCurved == true || spec.isCurved -> "Curved"
+            spec.verifiedIsCurved == false -> "Flat"
+            else -> null
+        }
+        if (partType.isCover) return curvature
+        if (partType != SparePartType.DISPLAY) return null
+        val panel = normalizePanelFamily(spec.displayPanel)?.let {
+            if (it == "OLED") "AMOLED" else "LCD"
+        }
+        return listOfNotNull(curvature, panel).joinToString(" ").takeIf { it.isNotBlank() }
     }
 
     fun countByFilter(
@@ -414,7 +437,8 @@ object DisplayComboEngine {
     }
 
     private fun confidenceRank(item: CompatibleComboModel): Int = when {
-        item.confidence == ComboConfidence.SAME_CODE -> 4
+        item.confidence == ComboConfidence.SAME_CODE -> 5
+        item.tierTag?.contains("2× verified", ignoreCase = true) == true -> 4
         item.confidence == ComboConfidence.DIRECT_FIT -> 3
         item.tierTag?.contains("direct", ignoreCase = true) == true -> 3
         item.confidence == ComboConfidence.SAME_FRAME -> 2

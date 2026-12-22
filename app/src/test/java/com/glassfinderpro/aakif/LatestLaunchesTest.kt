@@ -43,7 +43,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35])
+@Config(sdk = [35], qualifiers = "w480dp-h1040dp-xhdpi")
 class LatestLaunchesTest {
 
     @get:Rule
@@ -402,13 +402,15 @@ class LatestLaunchesTest {
                 }
             }
         }
-        composeRule.onNodeWithText("Find Tempered Glass").assertIsDisplayed()
+        composeRule.onNodeWithText("Find tempered glass").assertIsDisplayed()
         composeRule.onNodeWithText("Popular searches").assertDoesNotExist()
         composeRule.onNodeWithTag("phone_updates_empty_retry").assertIsDisplayed()
 
         // While loading and empty -> fixed-size skeleton grid is shown
         isLoadingState = true
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("home_lookup_list")
+            .performScrollToNode(hasTestTag("phone_updates_skeleton_3"))
         composeRule.onNodeWithTag("phone_updates_skeleton_grid").assertIsDisplayed()
         composeRule.onNodeWithTag("phone_updates_skeleton_0").assertIsDisplayed()
         composeRule.onNodeWithTag("phone_updates_skeleton_3").assertIsDisplayed()
@@ -418,6 +420,8 @@ class LatestLaunchesTest {
         isLoadingState = false
         composeRule.waitForIdle()
 
+        composeRule.onNodeWithTag("home_lookup_list")
+            .performScrollToNode(hasTestTag("latest_launch_chip_3"))
         composeRule.onNodeWithText("Phone updates").assertIsDisplayed()
         composeRule.onNodeWithTag("phone_updates_view_all").assertIsDisplayed()
         composeRule.onNodeWithTag("latest_launches_grid").assertIsDisplayed()

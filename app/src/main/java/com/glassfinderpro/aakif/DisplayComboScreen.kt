@@ -73,11 +73,14 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -524,6 +527,10 @@ fun DisplayComboScreen(
     var historyQuery by remember { mutableStateOf("") }
     var historyFilter by remember { mutableStateOf(HistoryPartFilter.ALL) }
     var showClearAllDialog by remember { mutableStateOf(false) }
+    var pinnedHistoryKeys by remember { mutableStateOf(HistoryShopStore.loadPinnedKeys(context)) }
+    var historyShopNotes by remember { mutableStateOf(HistoryShopStore.loadNotes(context)) }
+    var editingNoteEntity by remember { mutableStateOf<DisplayComboEntity?>(null) }
+    var noteDraftText by remember { mutableStateOf("") }
 
     // Real device specs & photos pre-seeded from ViewModel cache
     val deviceSpecs = remember {
@@ -2271,27 +2278,88 @@ fun DisplayComboScreen(
                                                     }
                                                 }
 
-                                                // 5 tiny segment bars
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
+                                                // Compact live step pills showing real-time discovery & 2-pass cross-check progress
+                                                LazyRow(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .testTag("sweep_live_step_pills"),
                                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                     verticalAlignment = Alignment.CenterVertically
                                                 ) {
-                                                    sweepStatuses.forEachIndexed { idx, st ->
-                                                        val segColor = when (st) {
+                                                    itemsIndexed(
+                                                        items = sweepStatuses,
+                                                        key = { idx, _ -> "step_pill_$idx" }
+                                                    ) { idx, st ->
+                                                        val spec = sweepQueue.getOrNull(idx)
+                                                        val shortLabel = when {
+                                                            spec == null -> "${idx + 1}"
+                                                            spec.isVerification && spec.verificationPass >= 2 -> "CC 2/2"
+                                                            spec.isVerification -> "CC 1/2"
+                                                            spec.isCodePivot -> spec.pivotCode?.take(6) ?: "OEM"
+                                                            else -> "${idx + 1} ${spec.label.substringBefore(' ').take(6)}"
+                                                        }
+                                                        val pillTint = when (st) {
                                                             SweepRoundStatus.DONE_WITH_MODELS -> Color(0xFF22C55E)
-                                                            SweepRoundStatus.DONE_EMPTY, SweepRoundStatus.PAUSED_BLOCKED -> Color(0xFFF59E0B)
+                                                            SweepRoundStatus.DONE_EMPTY -> colors.textSecondary
+                                                            SweepRoundStatus.PAUSED_BLOCKED -> Color(0xFFF59E0B)
                                                             SweepRoundStatus.RUNNING -> colors.accent
                                                             SweepRoundStatus.PENDING -> inactiveTileBg
                                                         }
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .weight(1f)
-                                                                .height(5.dp)
-                                                                .clip(CircleShape)
-                                                                .background(segColor)
-                                                                .testTag("sweep_segment_$idx")
-                                                        )
+                                                        val pillBg = when (st) {
+                                                            SweepRoundStatus.RUNNING -> colors.accent
+                                                            SweepRoundStatus.DONE_WITH_MODELS -> Color(0xFF22C55E).copy(alpha = if (colors.isDark) 0.16f else 0.12f)
+                                                            SweepRoundStatus.PAUSED_BLOCKED -> Color(0xFFF59E0B).copy(alpha = 0.16f)
+                                                            SweepRoundStatus.DONE_EMPTY -> if (colors.isDark) Color(0xFF152036) else colors.secondaryCard
+                                                            SweepRoundStatus.PENDING -> Color.Transparent
+                                                        }
+                                                        val pillFg = when (st) {
+                                                            SweepRoundStatus.RUNNING -> Color.White
+                                                            SweepRoundStatus.DONE_WITH_MODELS -> if (colors.isDark) Color(0xFF4ADE80) else Color(0xFF15803D)
+                                                            SweepRoundStatus.PAUSED_BLOCKED -> if (colors.isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
+                                                            SweepRoundStatus.DONE_EMPTY -> colors.textSecondary
+                                                            SweepRoundStatus.PENDING -> colors.textSecondary.copy(alpha = 0.72f)
+                                                        }
+                                                        Surface(
+                                                            shape = RoundedCornerShape(8.dp),
+                                                            color = pillBg,
+                                                            border = BorderStroke(
+                                                                width = if (st == SweepRoundStatus.RUNNING) 1.dp else 0.8.dp,
+                                                                color = if (st == SweepRoundStatus.PENDING) colors.border else pillTint.copy(alpha = 0.55f)
+                                                            ),
+                                                            modifier = Modifier.testTag("sweep_segment_$idx")
+                                                        ) {
+                                                            Row(
+                                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                            ) {
+                                                                if (st == SweepRoundStatus.DONE_WITH_MODELS) {
+                                                                    Icon(
+                                                                        imageVector = Icons.Default.Check,
+                                                                        contentDescription = null,
+                                                                        tint = pillFg,
+                                                                        modifier = Modifier.size(11.dp)
+                                                                    )
+                                                                } else if (st == SweepRoundStatus.RUNNING) {
+                                                                    Box(
+                                                                        modifier = Modifier
+                                                                            .size(6.dp)
+                                                                            .clip(CircleShape)
+                                                                            .background(Color.White)
+                                                                    )
+                                                                }
+                                                                Text(
+                                                                    text = shortLabel,
+                                                                    style = partsTextStyle(
+                                                                        10.5f,
+                                                                        if (st == SweepRoundStatus.RUNNING || st == SweepRoundStatus.DONE_WITH_MODELS) FontWeight.Bold else FontWeight.Medium,
+                                                                        pillFg,
+                                                                        tabular = true
+                                                                    ),
+                                                                    maxLines = 1
+                                                                )
+                                                            }
+                                                        }
                                                     }
                                                 }
 
@@ -2491,11 +2559,23 @@ fun DisplayComboScreen(
                         DisplayComboTab.HISTORY -> {
                             DisplayComboHistoryTab(
                                 entities = savedHistoryEntities,
+                                pinnedKeys = pinnedHistoryKeys,
+                                shopNotes = historyShopNotes,
                                 filterOptions = remember(partGroup) { HistoryPartFilter.filtersForGroup(partGroup) },
                                 filterQuery = historyQuery,
                                 onFilterQueryChange = { historyQuery = it },
                                 activeFilter = historyFilter,
                                 onSelectFilter = { historyFilter = it },
+                                onTogglePin = { entity ->
+                                    val updated = HistoryShopStore.togglePin(pinnedHistoryKeys, entity.cacheKey)
+                                    pinnedHistoryKeys = updated
+                                    HistoryShopStore.savePinnedKeys(context, updated)
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                },
+                                onEditNote = { entity ->
+                                    editingNoteEntity = entity
+                                    noteDraftText = historyShopNotes[entity.cacheKey].orEmpty()
+                                },
                                 onOpenHistoryItem = { entity ->
                                     val parsed = DisplayComboEngine.entityToResult(entity, fromCache = true)
                                     stopActiveLookup()
@@ -2514,6 +2594,12 @@ fun DisplayComboScreen(
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 },
                                 onDeleteEntity = { entity ->
+                                    val updatedPins = pinnedHistoryKeys - entity.cacheKey
+                                    val updatedNotes = historyShopNotes - entity.cacheKey
+                                    pinnedHistoryKeys = updatedPins
+                                    historyShopNotes = updatedNotes
+                                    HistoryShopStore.savePinnedKeys(context, updatedPins)
+                                    HistoryShopStore.saveNotes(context, updatedNotes)
                                     scope.launch {
                                         repository.deleteByCacheKey(entity.cacheKey)
                                     }
@@ -2574,6 +2660,64 @@ fun DisplayComboScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showClearAllDialog = false }) {
+                    Text("Cancel", style = partsTextStyle(13.5f, FontWeight.SemiBold, colors.textSecondary))
+                }
+            }
+        )
+    }
+
+    val noteTarget = editingNoteEntity
+    if (noteTarget != null) {
+        AlertDialog(
+            onDismissRequest = { editingNoteEntity = null },
+            containerColor = colors.card,
+            title = {
+                Text(
+                    text = "Shop note • ${noteTarget.displayModel}",
+                    style = partsTextStyle(15f, FontWeight.Bold, colors.textPrimary),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            text = {
+                OutlinedTextField(
+                    value = noteDraftText,
+                    onValueChange = { if (it.length <= HistoryShopStore.MAX_NOTE_LENGTH) noteDraftText = it },
+                    placeholder = {
+                        Text(
+                            text = "e.g. Shelf B3 • ₹220 wholesale",
+                            style = partsTextStyle(13f, color = colors.textSecondary)
+                        )
+                    },
+                    singleLine = true,
+                    textStyle = partsTextStyle(13.5f, FontWeight.Medium, colors.textPrimary),
+                    supportingText = {
+                        Text(
+                            text = "${noteDraftText.length}/${HistoryShopStore.MAX_NOTE_LENGTH}",
+                            style = partsTextStyle(11f, color = colors.textSecondary, tabular = true)
+                        )
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("history_note_input")
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val updated = HistoryShopStore.withUpdatedNote(historyShopNotes, noteTarget.cacheKey, noteDraftText)
+                        historyShopNotes = updated
+                        HistoryShopStore.saveNotes(context, updated)
+                        editingNoteEntity = null
+                    },
+                    modifier = Modifier.testTag("history_note_save_btn")
+                ) {
+                    Text("Save", style = partsTextStyle(13.5f, FontWeight.Bold, colors.accent))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingNoteEntity = null }) {
                     Text("Cancel", style = partsTextStyle(13.5f, FontWeight.SemiBold, colors.textSecondary))
                 }
             }
@@ -3012,28 +3156,35 @@ private fun SegmentedTabPill(
 @Composable
 private fun DisplayComboHistoryTab(
     entities: List<DisplayComboEntity>,
+    pinnedKeys: Set<String>,
+    shopNotes: Map<String, String>,
     filterOptions: List<HistoryPartFilter>,
     filterQuery: String,
     onFilterQueryChange: (String) -> Unit,
     activeFilter: HistoryPartFilter,
     onSelectFilter: (HistoryPartFilter) -> Unit,
+    onTogglePin: (DisplayComboEntity) -> Unit,
+    onEditNote: (DisplayComboEntity) -> Unit,
     onOpenHistoryItem: (DisplayComboEntity) -> Unit,
     onDeleteEntity: (DisplayComboEntity) -> Unit,
     onRequestClearAll: () -> Unit
 ) {
     val colors = NeoTheme.colors
-    val filteredEntities = remember(entities, filterQuery, activeFilter) {
+    val filteredEntities = remember(entities, pinnedKeys, shopNotes, filterQuery, activeFilter) {
         val q = filterQuery.trim().lowercase(Locale.US)
-        entities
+        val matched = entities
             .filter { entity ->
                 if (!activeFilter.matches(entity)) return@filter false
                 if (q.isEmpty()) return@filter true
                 val partLabel = historyPartBadgeLabel(entity).lowercase(Locale.US)
+                val note = shopNotes[entity.cacheKey].orEmpty().lowercase(Locale.US)
                 entity.displayModel.lowercase(Locale.US).contains(q) ||
                     entity.modelKey.lowercase(Locale.US).contains(q) ||
-                    partLabel.contains(q)
+                    partLabel.contains(q) ||
+                    note.contains(q)
             }
             .distinctBy { it.cacheKey }
+        HistoryShopStore.sortPinnedFirst(matched, pinnedKeys)
     }
 
     LazyColumn(
@@ -3190,11 +3341,17 @@ private fun DisplayComboHistoryTab(
                     DisplayComboEngine.formatHistoryTimestamp(entity.updatedAtMs)
                 }
                 val matchCount = parsed.compatibleModels.size
+                val isPinned = entity.cacheKey in pinnedKeys
+                val noteText = shopNotes[entity.cacheKey].orEmpty()
+                val amberPin = if (colors.isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
 
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = colors.card,
-                    border = BorderStroke(1.dp, colors.border),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (isPinned) amberPin.copy(alpha = 0.55f) else colors.border
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { onOpenHistoryItem(entity) }
@@ -3205,7 +3362,7 @@ private fun DisplayComboHistoryTab(
                             .fillMaxWidth()
                             .padding(start = 10.dp, top = 10.dp, bottom = 10.dp, end = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         SparePartArtwork(
                             partType = parsed.sparePart,
@@ -3214,12 +3371,25 @@ private fun DisplayComboHistoryTab(
                             cornerRadius = 11.dp
                         )
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = parsed.displayModel,
-                                style = partsTextStyle(14.5f, FontWeight.Bold, colors.textPrimary),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                if (isPinned) {
+                                    Icon(
+                                        imageVector = Icons.Default.PushPin,
+                                        contentDescription = "Pinned",
+                                        tint = amberPin,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                                Text(
+                                    text = parsed.displayModel,
+                                    style = partsTextStyle(14.5f, FontWeight.Bold, colors.textPrimary),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -3248,17 +3418,52 @@ private fun DisplayComboHistoryTab(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            if (noteText.isNotEmpty()) {
+                                Text(
+                                    text = noteText,
+                                    style = partsTextStyle(11f, FontWeight.Medium, amberPin),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("history_note_text_${entity.cacheKey}")
+                                )
+                            }
                         }
-                        IconButton(
-                            onClick = { onDeleteEntity(entity) },
-                            modifier = Modifier.testTag("history_delete_${entity.cacheKey}")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Delete saved lookup",
-                                tint = colors.textSecondary,
-                                modifier = Modifier.size(18.dp)
-                            )
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            IconButton(
+                                onClick = { onTogglePin(entity) },
+                                modifier = Modifier.testTag("history_pin_${entity.cacheKey}")
+                            ) {
+                                Icon(
+                                    imageVector = if (isPinned) Icons.Default.PushPin else Icons.Outlined.PushPin,
+                                    contentDescription = if (isPinned) "Unpin lookup" else "Pin lookup",
+                                    tint = if (isPinned) amberPin else colors.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = { onEditNote(entity) },
+                                    modifier = Modifier.testTag("history_note_${entity.cacheKey}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.EditNote,
+                                        contentDescription = "Edit shop note",
+                                        tint = if (noteText.isNotEmpty()) colors.accent else colors.textSecondary,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onDeleteEntity(entity) },
+                                    modifier = Modifier.testTag("history_delete_${entity.cacheKey}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Delete saved lookup",
+                                        tint = colors.textSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -4365,6 +4570,11 @@ private fun DeviceConfidenceSourceRow(
     val sourceBadge = remember(item.hitCount, item.confidence, spec?.imageUrl, spec?.displayInches, sources) {
         DisplayComboEngine.formatCardSourceBadge(item = item, spec = spec, sources = sources)
     }
+    val panelBadge = remember(spec?.verifiedIsCurved, spec?.isCurved, spec?.displayPanel, sparePart) {
+        DisplayComboEngine.formatPanelBadge(spec = spec, partType = sparePart)
+    }
+    val curvedFg = if (colors.isDark) Color(0xFFC4B5FD) else Color(0xFF6D28D9)
+    val panelFg = if (panelBadge?.startsWith("Curved") == true) curvedFg else blueFg
 
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(4.dp, if (centered) Alignment.CenterHorizontally else Alignment.Start),
@@ -4385,6 +4595,21 @@ private fun DeviceConfidenceSourceRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
             )
+        }
+        if (!panelBadge.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = panelFg.copy(alpha = if (colors.isDark) 0.15f else 0.10f),
+                border = BorderStroke(0.6.dp, panelFg.copy(alpha = 0.40f))
+            ) {
+                Text(
+                    text = panelBadge,
+                    style = partsTextStyle(9.5f, FontWeight.Bold, panelFg),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
         }
         if (!sourceBadge.isNullOrBlank()) {
             Surface(

@@ -337,19 +337,8 @@ fun HomeLookupSearchScreen(
                             if (voiceSearchEnabled) {
                                 Box(
                                     modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .size(42.dp)
-                                        .clip(RoundedCornerShape(13.dp))
-                                        .background(
-                                            if (isListening) colors.error.copy(alpha = 0.16f)
-                                            else colors.secondaryCard
-                                        )
-                                        .border(
-                                            width = 1.dp,
-                                            color = if (isListening) colors.error.copy(alpha = 0.45f)
-                                            else colors.border.copy(alpha = 0.7f),
-                                            shape = RoundedCornerShape(13.dp)
-                                        )
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(14.dp))
                                         .clickable {
                                             performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
                                             onVoiceClick()
@@ -357,12 +346,29 @@ fun HomeLookupSearchScreen(
                                         .testTag("voice_search_button"),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(
-                                        imageVector = if (isListening) Icons.Default.Mic else Icons.Default.MicNone,
-                                        contentDescription = if (isListening) "Stop voice search" else "Voice search",
-                                        tint = if (isListening) colors.error else colors.textPrimary,
-                                        modifier = Modifier.size(21.dp)
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(42.dp)
+                                            .clip(RoundedCornerShape(13.dp))
+                                            .background(
+                                                if (isListening) colors.error.copy(alpha = 0.16f)
+                                                else colors.secondaryCard
+                                            )
+                                            .border(
+                                                width = 1.dp,
+                                                color = if (isListening) colors.error.copy(alpha = 0.45f)
+                                                else colors.border.copy(alpha = 0.7f),
+                                                shape = RoundedCornerShape(13.dp)
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isListening) Icons.Default.Mic else Icons.Default.MicNone,
+                                            contentDescription = if (isListening) "Stop voice search" else "Voice search",
+                                            tint = if (isListening) colors.error else colors.textPrimary,
+                                            modifier = Modifier.size(21.dp)
+                                        )
+                                    }
                                 }
                             }
                         }

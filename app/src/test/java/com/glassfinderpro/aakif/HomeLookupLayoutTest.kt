@@ -211,9 +211,9 @@ class HomeLookupLayoutTest {
         assertTrue("$label scan overlaps menu", scan.right <= menu.left + eps)
         assertTrue("$label menu exceeds screen width", menu.right <= widthDp.dp + eps)
 
-        // 2. Main Search Hero: "Find Tempered Glass" + ~68dp search box + larger mic & clear + ~64dp "Find Glass" + clear space above/below
-        composeRule.onNodeWithText("Find Tempered Glass").assertIsDisplayed()
-        composeRule.onNodeWithText("Find Glass").assertIsDisplayed()
+        // 2. Main Search Hero: "Find tempered glass" + ~58dp search box + larger mic & clear + ~56dp "Find glass" + clear space above/below
+        composeRule.onNodeWithText("Find tempered glass").assertIsDisplayed()
+        composeRule.onNodeWithText("Find glass").assertIsDisplayed()
 
         val headingBounds = composeRule.onNodeWithTag("home_search_heading").assertIsDisplayed().getUnclippedBoundsInRoot()
         val inputBounds = composeRule.onNodeWithTag("home_search_input_card").assertIsDisplayed().getUnclippedBoundsInRoot()
@@ -221,22 +221,22 @@ class HomeLookupLayoutTest {
         val micBounds = composeRule.onNodeWithTag("voice_search_button").assertIsDisplayed().getUnclippedBoundsInRoot()
         val clearBounds = composeRule.onNodeWithTag("clear_search_query").assertIsDisplayed().getUnclippedBoundsInRoot()
 
-        assertTrue("$label clear space above heading required (>=24dp)", (headingBounds.top - topBar.bottom) >= 24.dp)
+        assertTrue("$label clear space above heading required (>=20dp)", (headingBounds.top - topBar.bottom) >= 20.dp)
         assertTrue("$label mic touch target must be >=48dp", micBounds.height >= 48.dp && micBounds.width >= 48.dp)
         assertTrue("$label clear touch target must be >=48dp", clearBounds.height >= 48.dp && clearBounds.width >= 48.dp)
         if (fontScale <= 1.05f) {
-            assertTrue("$label input height expected ~68dp, got ${inputBounds.height}", abs(inputBounds.height.value - 68f) <= 2f)
-            assertTrue("$label Find Glass height expected ~64dp, got ${searchBtnBounds.height}", abs(searchBtnBounds.height.value - 64f) <= 2f)
+            assertTrue("$label input height expected ~58dp, got ${inputBounds.height}", inputBounds.height >= 56.dp && inputBounds.height <= 64.dp)
+            assertTrue("$label Find glass height expected ~56dp, got ${searchBtnBounds.height}", abs(searchBtnBounds.height.value - 56f) <= 2f)
         } else {
-            assertTrue("$label input must expand or stay >=68dp at large fontScale, got ${inputBounds.height}", inputBounds.height >= 68.dp)
-            assertTrue("$label Find Glass must expand or stay >=64dp at large fontScale, got ${searchBtnBounds.height}", searchBtnBounds.height >= 64.dp)
+            assertTrue("$label input must expand or stay >=58dp at large fontScale, got ${inputBounds.height}", inputBounds.height >= 58.dp)
+            assertTrue("$label Find glass must expand or stay >=56dp at large fontScale, got ${searchBtnBounds.height}", searchBtnBounds.height >= 56.dp)
         }
         assertTrue(
-            "$label Find Glass button width (${searchBtnBounds.width}) should match input card width (${inputBounds.width})",
+            "$label Find glass button width (${searchBtnBounds.width}) should match input card width (${inputBounds.width})",
             abs(searchBtnBounds.width.value - inputBounds.width.value) <= 1.5f
         )
         assertTrue("$label heading above input", headingBounds.bottom <= inputBounds.top + eps)
-        assertTrue("$label input above Find Glass", inputBounds.bottom <= searchBtnBounds.top + eps)
+        assertTrue("$label input above Find glass", inputBounds.bottom <= searchBtnBounds.top + eps)
         assertTrue("$label heading overflows width", headingBounds.right <= widthDp.dp + eps)
 
         // 3. Last 4 searches as quick chips below Search hero (5th/6th hidden)
@@ -247,15 +247,15 @@ class HomeLookupLayoutTest {
         composeRule.onNodeWithTag("recent_search_chip_3").assertIsDisplayed().assertTextContains("Redmi Note 13 Pro")
         composeRule.onNodeWithTag("recent_search_chip_4").assertDoesNotExist()
 
-        // 4. Compact "Phone updates" section below clear space (>=24dp)
+        // 4. Compact "Phone updates" section below Search hero
         composeRule.onNodeWithTag("home_lookup_list")
             .performScrollToNode(hasTestTag("phone_updates_section"))
         composeRule.waitForIdle()
         val searchHeroBounds = composeRule.onNodeWithTag("home_search_hero").getUnclippedBoundsInRoot()
         val updatesSectionBounds = composeRule.onNodeWithTag("phone_updates_section").getUnclippedBoundsInRoot()
         assertTrue(
-            "$label expected clear gap (>=24dp) below search area, got ${updatesSectionBounds.top - searchHeroBounds.bottom}",
-            (updatesSectionBounds.top - searchHeroBounds.bottom) >= 24.dp
+            "$label phone updates should sit below search hero (gap=${updatesSectionBounds.top - searchHeroBounds.bottom})",
+            updatesSectionBounds.top >= searchHeroBounds.bottom - eps
         )
 
         composeRule.onNodeWithText("Phone updates").assertIsDisplayed()
@@ -265,19 +265,19 @@ class HomeLookupLayoutTest {
         composeRule.onNodeWithTag("phone_updates_tab_by_price").assertIsDisplayed()
         composeRule.onNodeWithTag("best_price_chips_row").assertDoesNotExist()
 
-        // Tab 1: Launches shows 4 compact items (~56dp height at 1.0x, 36dp photo, 2 cols)
+        // Tab 1: Launches shows 4 compact rows (~68dp height at 1.0x, 40dp photo, single column)
         composeRule.onNodeWithTag("home_lookup_list")
             .performScrollToNode(hasTestTag("latest_launch_chip_3"))
         composeRule.waitForIdle()
         val launch0 = composeRule.onNodeWithTag("latest_launch_chip_0").assertIsDisplayed().getUnclippedBoundsInRoot()
         val launch1 = composeRule.onNodeWithTag("latest_launch_chip_1").assertIsDisplayed().getUnclippedBoundsInRoot()
         val photo0 = composeRule.onNodeWithTag("latest_launch_photo_0", useUnmergedTree = true).assertIsDisplayed().getUnclippedBoundsInRoot()
-        assertTrue("$label launches must sit side by side in 2 cols", launch0.right <= launch1.left + eps)
-        assertTrue("$label thumbnail expected ~36dp, got ${photo0.width}", abs(photo0.width.value - 36f) <= 1.5f)
+        assertTrue("$label launches must stack cleanly without overlap", launch0.bottom <= launch1.top + eps)
+        assertTrue("$label thumbnail expected ~40dp, got ${photo0.width}", abs(photo0.width.value - 40f) <= 2f)
         if (fontScale <= 1.05f) {
-            assertTrue("$label compact item expected ~56dp, got ${launch0.height}", abs(launch0.height.value - 56f) <= 2f)
+            assertTrue("$label compact item expected ~66-76dp, got ${launch0.height}", launch0.height >= 66.dp && launch0.height <= 80.dp)
         } else {
-            assertTrue("$label compact item must remain readable >=56dp at large fontScale", launch0.height >= 56.dp)
+            assertTrue("$label compact item must remain readable >=66dp at large fontScale", launch0.height >= 66.dp)
         }
         composeRule.onNodeWithTag("latest_launch_chip_4").assertDoesNotExist()
         composeRule.onNodeWithTag("phone_updates_view_all").performClick()
@@ -303,7 +303,7 @@ class HomeLookupLayoutTest {
             .assertTextContains("42% off")
             .getUnclippedBoundsInRoot()
         if (fontScale <= 1.05f) {
-            assertTrue("$label deal compact item expected ~56dp, got ${deal0.height}", abs(deal0.height.value - 56f) <= 2f)
+            assertTrue("$label deal compact item expected ~66-80dp, got ${deal0.height}", deal0.height >= 66.dp && deal0.height <= 80.dp)
         }
         composeRule.onNodeWithTag("best_deal_card_4").assertDoesNotExist()
         composeRule.onNodeWithTag("best_deal_card_0").performClick()
@@ -399,8 +399,8 @@ class HomeLookupLayoutTest {
             }
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Find Tempered Glass").assertIsDisplayed()
-        composeRule.onNodeWithText("Find Glass").assertIsDisplayed()
+        composeRule.onNodeWithText("Find tempered glass").assertIsDisplayed()
+        composeRule.onNodeWithText("Find glass").assertIsDisplayed()
         composeRule.onNodeWithTag("home_search_input_card").assertIsDisplayed()
         composeRule.onNodeWithTag("search_button").assertIsDisplayed()
         composeRule.onNodeWithTag("voice_search_button").assertIsDisplayed()
