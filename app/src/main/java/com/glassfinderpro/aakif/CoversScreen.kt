@@ -19,6 +19,10 @@ fun CoversScreen(
     initialQuery: String? = null,
     initialPart: SparePartType = SparePartType.BACK_COVER,
     initialLookupNonce: Int = 0,
+    glassRecentSearches: List<RecentSearch>? = null,
+    pinnedGlassItems: List<PinnedGlassItem>? = null,
+    onDeleteGlassRecentSearch: ((String) -> Unit)? = null,
+    onRemovePinnedGlass: ((String) -> Unit)? = null,
     onFindTemperedGlass: (String) -> Unit = {},
     onFindSpareParts: (String, SparePartType) -> Unit = { _, _ -> },
     onFindCover: (String, SparePartType) -> Unit = { _, _ -> }
@@ -31,6 +35,10 @@ fun CoversScreen(
         initialPart = if (initialPart.isCover) initialPart else SparePartType.BACK_COVER,
         initialLookupNonce = initialLookupNonce,
         partGroup = PartGroup.COVER,
+        glassRecentSearches = glassRecentSearches,
+        pinnedGlassItems = pinnedGlassItems,
+        onDeleteGlassRecentSearch = onDeleteGlassRecentSearch,
+        onRemovePinnedGlass = onRemovePinnedGlass,
         onFindTemperedGlass = onFindTemperedGlass,
         onFindSpareParts = onFindSpareParts,
         onFindCover = onFindCover

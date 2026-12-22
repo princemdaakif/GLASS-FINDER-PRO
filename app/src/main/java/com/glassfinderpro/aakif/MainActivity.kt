@@ -858,7 +858,15 @@ class MainActivity : ComponentActivity() {
                                                     showSnackbar = { msg ->
                                                         scope.launch { snackbarHostState.showSnackbar(msg) }
                                                     },
-                                                    onBackClick = closeToolOrReturnToHub
+                                                    onBackClick = closeToolOrReturnToHub,
+                                                    glassRecentSearches = recentSearches,
+                                                    pinnedGlassItems = pinnedItems,
+                                                    onDeleteGlassRecentSearch = { query ->
+                                                        unifiedSearchViewModel.deleteRecentSearch(query)
+                                                    },
+                                                    onRemovePinnedGlass = { id ->
+                                                        scope.launch { pinnedStorage.removePin(id) }
+                                                    }
                                                 )
                                             }
                                             AppToolId.PASSPORT_PHOTO_STUDIO -> {
@@ -1066,6 +1074,14 @@ class MainActivity : ComponentActivity() {
                                                         initialQuery = sparePartsInitialQuery,
                                                         initialPart = sparePartsInitialPart,
                                                         initialLookupNonce = sparePartsLookupNonce,
+                                                        glassRecentSearches = recentSearches,
+                                                        pinnedGlassItems = pinnedItems,
+                                                        onDeleteGlassRecentSearch = { query ->
+                                                            unifiedSearchViewModel.deleteRecentSearch(query)
+                                                        },
+                                                        onRemovePinnedGlass = { id ->
+                                                            scope.launch { pinnedStorage.removePin(id) }
+                                                        },
                                                         onFindTemperedGlass = { modelName ->
                                                             selectSection(AppSection.GLASS_FINDER)
                                                             executeUnifiedSearch(modelName)
@@ -1090,6 +1106,14 @@ class MainActivity : ComponentActivity() {
                                                         initialQuery = coversInitialQuery,
                                                         initialPart = coversInitialPart,
                                                         initialLookupNonce = coversLookupNonce,
+                                                        glassRecentSearches = recentSearches,
+                                                        pinnedGlassItems = pinnedItems,
+                                                        onDeleteGlassRecentSearch = { query ->
+                                                            unifiedSearchViewModel.deleteRecentSearch(query)
+                                                        },
+                                                        onRemovePinnedGlass = { id ->
+                                                            scope.launch { pinnedStorage.removePin(id) }
+                                                        },
                                                         onFindTemperedGlass = { modelName ->
                                                             selectSection(AppSection.GLASS_FINDER)
                                                             executeUnifiedSearch(modelName)

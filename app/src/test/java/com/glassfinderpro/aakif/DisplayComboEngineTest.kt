@@ -1572,4 +1572,200 @@ class DisplayComboEngineTest {
         assertEquals(notes1, HistoryShopStore.parseNotesMap("""{"DISPLAY::VIVO V50":"Shelf B3 ₹220"}"""))
         assertEquals(emptyMap<String, String>(), HistoryShopStore.withUpdatedNote(notes1, oldPinned.cacheKey, "   "))
     }
+
+    @Test
+    fun offlinePartsEngine_resolvesAliasesReverseTwinsAndFastBar() {
+        // 1. Variant-safe matching: Vivo V50 <-> Vivo V50 5G is safe, but Vivo V50 vs Vivo V50e / V50 Pro must NOT match
+        assertTrue(OfflinePartsEngine.isVariantSafeModelMatch("Vivo V50", "Vivo V50 5G"))
+        assertFalse(OfflinePartsEngine.isVariantSafeModelMatch("Vivo V50", "Vivo V50e"))
+        assertFalse(OfflinePartsEngine.isVariantSafeModelMatch("Vivo V50", "Vivo V50 Pro"))
+
+        // 2. Alias cache lookup hits exact or 5G variant cleanly for the requested SparePartType
+        val t2ProJson = JSONArray().apply {
+            put(
+                JSONObject().apply {
+                    put("name", "iQOO Z7 Pro 5G")
+                    put("confidence", "DIRECT_FIT")
+                    put("tierTag", "2× Verified")
+                    put("hitCount", 6)
+                }
+            )
+            put(
+                JSONObject().apply {
+                    put("name", "Vivo S17e")
+                    put("confidence", "DIRECT_FIT")
+                    put("tierTag", "Direct")
+                    put("hitCount", 4)
+                }
+            )
+            put(
+                JSONObject().apply {
+                    put("name", "Vivo Y21")
+                    put("confidence", "DIRECT_FIT")
+                    put("tierTag", "Direct")
+                    put("hitCount", 3)
+                }
+            )
+        }.toString()
+
+        val savedEntities = listOf(
+            DisplayComboEntity(
+                cacheKey = DisplayComboEngine.buildPartCacheKey("Vivo T2 Pro", SparePartType.DISPLAY),
+                modelKey = "VIVO T2 PRO",
+                displayModel = "Vivo T2 Pro",
+                partType = SparePartType.DISPLAY.name,
+                panelSummary = "6.78\" Curved AMOLED",
+                compatibleModelsJson = t2ProJson,
+                notes = "Same curved AMOLED flex and frame",
+                rawExcerpt = "",
+                sourceUrl = "https://www.google.com/search?q=vivo+t2+pro",
+                updatedAtMs = 5_000L,
+                partCodesJson = """["V2285","PD2285"]"""
+            )
+        )
+
+        val aliasHit = OfflinePartsEngine.findBestCachedEntity(
+            candidateQueries = listOf("Vivo T2 Pro 5G"),
+            targetPart = SparePartType.DISPLAY,
+            savedEntities = savedEntities
+        )
+        assertEquals("VIVO T2 PRO", aliasHit?.modelKey)
+        assertNull(
+            OfflinePartsEngine.findBestCachedEntity(
+                candidateQueries = listOf("Vivo T2 Pro 5G"),
+                targetPart = SparePartType.BATTERY,
+                savedEntities = savedEntities
+            )
+        )
+
+        // 3. Reverse twin offline lookup recovers Vivo T2 Pro + Vivo S17e when searching iQOO Z7 Pro 5G,
+        //    and respects hardware compatibility gate (rejects flat LCD Vivo Y21)
+        val curvedAmoled = DeviceSpecEntity(
+            modelKey = "IQOO Z7 PRO 5G",
+            model = "iQOO Z7 Pro 5G",
+            brand = "iqoo",
+            displayInches = 6.78,
+            verifiedInches = 6.78f,
+            isCurved = true,
+            verifiedIsCurved = true,
+            displayPanel = "AMOLED"
+        )
+        val flatLcd = DeviceSpecEntity(
+            modelKey = "VIVO Y21",
+            model = "Vivo Y21",
+            brand = "vivo",
+            displayInches = 6.51,
+            verifiedInches = 6.51f,
+            isCurved = false,
+            verifiedIsCurved = false,
+            displayPanel = "IPS LCD"
+        )
+        val specsMap = mapOf(
+            "IQOO Z7 PRO 5G" to curvedAmoled,
+            "VIVO T2 PRO" to curvedAmoled.copy(modelKey = "VIVO T2 PRO", model = "Vivo T2 Pro", brand = "vivo"),
+            "VIVO Y21" to flatLcd
+        )
+
+        val reverse = OfflinePartsEngine.buildReverseTwinOfflineResult(
+            queryModel = "iQOO Z7 Pro 5G",
+            candidateAliases = emptyList(),
+            targetPart = SparePartType.DISPLAY,
+            savedEntities = savedEntities,
+            deviceSpecs = specsMap
+        )
+        assertTrue(reverse != null)
+        val names = reverse!!.compatibleModels.map { it.name }
+        assertTrue(names.contains("Vivo T2 Pro"))
+        assertTrue(names.contains("Vivo S17e"))
+        assertFalse(names.contains("iQOO Z7 Pro 5G"))
+        assertFalse(names.contains("Vivo Y21"))
+        assertEquals(listOf("V2285", "PD2285"), reverse.partCodes)
+
+        // 4. Feedback bar fast-finish helper settles promptly only when bar & real text are ready
+        assertFalse(OfflinePartsEngine.shouldFinishFromFeedbackBar(hasBar = false, ready = true, len = 120, lenStableTicks = 3, barStableTicks = 3))
+        assertFalse(OfflinePartsEngine.shouldFinishFromFeedbackBar(hasBar = true, ready = true, len = 25, lenStableTicks = 3, barStableTicks = 3))
+        assertFalse(OfflinePartsEngine.shouldFinishFromFeedbackBar(hasBar = true, ready = true, len = 120, lenStableTicks = 1, barStableTicks = 1))
+        assertTrue(OfflinePartsEngine.shouldFinishFromFeedbackBar(hasBar = true, ready = true, len = 120, lenStableTicks = 2, barStableTicks = 1))
+        assertTrue(OfflinePartsEngine.shouldFinishFromFeedbackBar(hasBar = true, ready = true, len = 120, lenStableTicks = 0, barStableTicks = 2))
+    }
+
+    @Test
+    fun unifiedHistoryIndex_mergesGlassPartsCoversAndFiltersCleanly() {
+        val displayEntity = DisplayComboEntity(
+            cacheKey = DisplayComboEngine.buildPartCacheKey("Vivo V50", SparePartType.DISPLAY),
+            modelKey = "VIVO V50",
+            displayModel = "Vivo V50",
+            partType = SparePartType.DISPLAY.name,
+            panelSummary = "6.77\" Curved AMOLED",
+            compatibleModelsJson = "[]",
+            notes = "",
+            rawExcerpt = "",
+            sourceUrl = "",
+            updatedAtMs = 1_000L,
+            partCodesJson = """["V2427"]"""
+        )
+        val coverEntity = DisplayComboEntity(
+            cacheKey = DisplayComboEngine.buildPartCacheKey("Oppo Reno 12", SparePartType.BACK_COVER),
+            modelKey = "OPPO RENO 12",
+            displayModel = "Oppo Reno 12",
+            partType = SparePartType.BACK_COVER.name,
+            panelSummary = "",
+            compatibleModelsJson = "[]",
+            notes = "",
+            rawExcerpt = "",
+            sourceUrl = "",
+            updatedAtMs = 3_000L,
+            partCodesJson = """["CPH2625"]"""
+        )
+        val glassRecent = RecentSearch(query = "Realme P1", timestamp = 2_000L)
+        val glassPinDuplicate = RecentSearch(query = "Samsung A55", timestamp = 1_500L)
+        val glassPin = PinnedGlassItem(
+            id = "meibo_a55",
+            source = "meibo",
+            title = "6D Edge A55 Glass",
+            subtitle = "Meibo",
+            category = "Tempered Glass",
+            imageUrl = "",
+            models = listOf("Samsung A55", "Samsung A35"),
+            searchQuery = "Samsung A55",
+            pinnedAt = 500L
+        )
+
+        val entries = UnifiedHistoryIndex.buildEntries(
+            comboEntities = listOf(displayEntity, coverEntity),
+            glassRecentSearches = listOf(glassRecent, glassPinDuplicate),
+            pinnedGlassItems = listOf(glassPin),
+            pinnedHistoryKeys = setOf(displayEntity.cacheKey),
+            shopNotes = mapOf(displayEntity.cacheKey to "Shelf R4 ₹1850")
+        )
+
+        // Pinned items (displayEntity pinned + glassPin) come before unpinned (coverEntity, glassRecent),
+        // and glassPinDuplicate is deduplicated against glassPin
+        assertEquals(4, entries.size)
+        assertTrue(entries[0] is UnifiedHistoryEntry.PartLookup)
+        assertEquals("Vivo V50", entries[0].title)
+        assertTrue(entries[1] is UnifiedHistoryEntry.GlassPin)
+        assertEquals("Oppo Reno 12", entries[2].title)
+        assertEquals("Realme P1", entries[3].title)
+
+        val counts = UnifiedHistoryIndex.countByCategory(entries)
+        assertEquals(4, counts[UnifiedHistoryCategory.ALL])
+        assertEquals(1, counts[UnifiedHistoryCategory.SPARE_PARTS])
+        assertEquals(1, counts[UnifiedHistoryCategory.COVERS])
+        assertEquals(2, counts[UnifiedHistoryCategory.GLASS])
+
+        // Multi-token search matches shop note, OEM code, and glass compatible model list
+        assertEquals(
+            listOf("Vivo V50"),
+            UnifiedHistoryIndex.filterEntries(entries, "shelf v2427", UnifiedHistoryCategory.ALL).map { it.title }
+        )
+        assertEquals(
+            listOf("Oppo Reno 12"),
+            UnifiedHistoryIndex.filterEntries(entries, "cph2625", UnifiedHistoryCategory.COVERS).map { it.title }
+        )
+        assertEquals(
+            listOf("6D Edge A55 Glass"),
+            UnifiedHistoryIndex.filterEntries(entries, "a35", UnifiedHistoryCategory.GLASS).map { it.title }
+        )
+    }
 }

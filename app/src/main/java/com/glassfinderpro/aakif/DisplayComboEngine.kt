@@ -251,22 +251,26 @@ object DisplayComboEngine {
         "play.google.com/log",
         "/log?",
         "gen_204",
+        "client_204",
+        "csc/204",
+        "adservice",
+        "googlesyndication",
         "doubleclick",
         "googletagmanager",
         "google-analytics",
         "pagead"
     )
 
-    const val PROBE_INTERVAL_MS = 220L
-    const val POLL_INTERVAL_MS = 220L
-    const val HARD_TIMEOUT_MS = 11_000L
-    const val PER_PROMPT_TIMEOUT_MS = 10_500L
-    const val LANE_STAGGER_DELAY_MS = 320L
-    const val SAME_LANE_HANDOFF_DELAY_MS = 380L
-    const val MIN_JITTERED_PACING_MS = 350L
-    const val MAX_JITTERED_PACING_MS = 650L
-    const val POST_CAPTCHA_HANDOFF_DELAY_MS = 1_100L
-    const val SWEEP_PACING_DELAY_MS = 420L
+    const val PROBE_INTERVAL_MS = 150L
+    const val POLL_INTERVAL_MS = 150L
+    const val HARD_TIMEOUT_MS = 9_200L
+    const val PER_PROMPT_TIMEOUT_MS = 9_200L
+    const val LANE_STAGGER_DELAY_MS = 220L
+    const val SAME_LANE_HANDOFF_DELAY_MS = 240L
+    const val MIN_JITTERED_PACING_MS = 160L
+    const val MAX_JITTERED_PACING_MS = 320L
+    const val POST_CAPTCHA_HANDOFF_DELAY_MS = 900L
+    const val SWEEP_PACING_DELAY_MS = 240L
     const val LOW_RECALL_SITE_FALLBACK_THRESHOLD = 8
     const val MAX_DYNAMIC_CODE_PIVOTS = 2
     const val STALE_CACHE_TTL_MS = 24L * 60L * 60L * 1000L // 24 hours

@@ -167,6 +167,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -455,6 +456,10 @@ fun DisplayComboScreen(
     initialPart: SparePartType = SparePartType.DISPLAY,
     initialLookupNonce: Int = 0,
     partGroup: PartGroup = PartGroup.SPARE_PART,
+    glassRecentSearches: List<RecentSearch>? = null,
+    pinnedGlassItems: List<PinnedGlassItem>? = null,
+    onDeleteGlassRecentSearch: ((String) -> Unit)? = null,
+    onRemovePinnedGlass: ((String) -> Unit)? = null,
     onFindTemperedGlass: (String) -> Unit = {},
     onFindSpareParts: (String, SparePartType) -> Unit = { _, _ -> },
     onFindCover: (String, SparePartType) -> Unit = { _, _ -> }
@@ -477,7 +482,16 @@ fun DisplayComboScreen(
     val db = remember { AppDatabase.getDatabase(context) }
     val repository = remember { DisplayComboRepository(db.displayComboDao()) }
     val gsmRepo = remember { GsmArenaRepository.getInstance(context) }
+    val pinnedStorage = remember { PinnedGlassStorage(context.applicationContext) }
     val allHistoryEntities by repository.observeRecent(500).collectAsStateWithLifecycle(initialValue = emptyList())
+    val fallbackGlassRecents by remember(glassRecentSearches == null) {
+        if (glassRecentSearches == null) db.searchDao().getRecentSearches() else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val fallbackPinnedGlass by remember(pinnedGlassItems == null) {
+        if (pinnedGlassItems == null) pinnedStorage.pinnedItems else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val effectiveGlassRecents = glassRecentSearches ?: fallbackGlassRecents
+    val effectivePinnedGlass = pinnedGlassItems ?: fallbackPinnedGlass
     val savedHistoryEntities = remember(allHistoryEntities, partGroup) {
         allHistoryEntities.filter { entity ->
             val sp = SparePartType.fromStoredKey(entity.partType)
@@ -523,14 +537,30 @@ fun DisplayComboScreen(
         }
     }
 
-    // History tab state
+    // History tab state (unified across Glass, Spare Parts, and Covers)
     var historyQuery by remember { mutableStateOf("") }
+    var historyScope by remember { mutableStateOf(UnifiedHistoryCategory.ALL) }
     var historyFilter by remember { mutableStateOf(HistoryPartFilter.ALL) }
     var showClearAllDialog by remember { mutableStateOf(false) }
     var pinnedHistoryKeys by remember { mutableStateOf(HistoryShopStore.loadPinnedKeys(context)) }
     var historyShopNotes by remember { mutableStateOf(HistoryShopStore.loadNotes(context)) }
     var editingNoteEntity by remember { mutableStateOf<DisplayComboEntity?>(null) }
     var noteDraftText by remember { mutableStateOf("") }
+    val unifiedHistoryEntries = remember(
+        allHistoryEntities,
+        effectiveGlassRecents,
+        effectivePinnedGlass,
+        pinnedHistoryKeys,
+        historyShopNotes
+    ) {
+        UnifiedHistoryIndex.buildEntries(
+            comboEntities = allHistoryEntities,
+            glassRecentSearches = effectiveGlassRecents,
+            pinnedGlassItems = effectivePinnedGlass,
+            pinnedHistoryKeys = pinnedHistoryKeys,
+            shopNotes = historyShopNotes
+        )
+    }
 
     // Real device specs & photos pre-seeded from ViewModel cache
     val deviceSpecs = remember {
@@ -809,23 +839,30 @@ fun DisplayComboScreen(
         completed: Int,
         total: Int,
         sourceUrl: String
-    ): DisplayComboResult = DisplayComboResult(
-        modelKey = model,
-        displayModel = model,
-        partType = ComboPartType.fromSparePart(targetPart),
-        panelSummary = accumulatedPanelSummary,
-        compatibleModels = accumulatedModels,
-        partCodes = accumulatedCodes,
-        notes = accumulatedNotes.distinct().take(2).joinToString("\n"),
-        rawExcerpt = accumulatedExcerpt.take(8000),
-        sourceUrl = sourceUrl,
-        updatedAtMs = System.currentTimeMillis(),
-        fromCache = false,
-        sparePart = targetPart,
-        sweepMode = SweepMode.DEEP,
-        promptsCompleted = completed.coerceAtLeast(1),
-        promptsTotal = total.coerceAtLeast(1)
-    )
+    ): DisplayComboResult {
+        val masterSpec = deviceSpecs[DisplayComboEngine.normalizeModelKey(model)]
+        val gatedModels = accumulatedModels.filter { item ->
+            val candSpec = deviceSpecs[DisplayComboEngine.normalizeModelKey(item.name)]
+            DisplayComboEngine.passesHardwareCompatibilityGate(targetPart, masterSpec, candSpec)
+        }
+        return DisplayComboResult(
+            modelKey = model,
+            displayModel = model,
+            partType = ComboPartType.fromSparePart(targetPart),
+            panelSummary = accumulatedPanelSummary,
+            compatibleModels = gatedModels,
+            partCodes = accumulatedCodes,
+            notes = accumulatedNotes.distinct().take(2).joinToString("\n"),
+            rawExcerpt = accumulatedExcerpt.take(8000),
+            sourceUrl = sourceUrl,
+            updatedAtMs = System.currentTimeMillis(),
+            fromCache = false,
+            sparePart = targetPart,
+            sweepMode = SweepMode.DEEP,
+            promptsCompleted = completed.coerceAtLeast(1),
+            promptsTotal = total.coerceAtLeast(1)
+        )
+    }
 
     fun mergeExtractedResultIntoAccumulator(
         parsed: DisplayComboResult,
@@ -1123,7 +1160,8 @@ fun DisplayComboScreen(
                             needsLoadUrl = false
                         }
                     }
-                    val prevHrefSnapshot = if (needsLoadUrl) {
+                    val shouldSkipInitialProbe = handledCount == 1 && lastCompletedHref.isBlank()
+                    val prevHrefSnapshot = if (needsLoadUrl && !shouldSkipInitialProbe) {
                         val rawBefore = evaluateJsSuspended(wv, DisplayComboEngine.buildLightProbeJs())
                         val beforeProbe = withContext(Dispatchers.Default) {
                             DisplayComboEngine.parseProbePayload(rawBefore)
@@ -1215,12 +1253,18 @@ fun DisplayComboScreen(
                             if (hasUsefulContent && !isStrictlyWeaker) {
                                 lastPayload = payload
                             }
-                            val barFinished = probe.hasBar && barStableTicks >= 2 && lenStableTicks >= 2
-                            val stableWithoutBar = elapsed >= 1_800L &&
-                                lenStableTicks >= 4 &&
+                            val barFinished = OfflinePartsEngine.shouldFinishFromFeedbackBar(
+                                hasBar = probe.hasBar,
+                                ready = probe.ready,
+                                len = probe.len,
+                                lenStableTicks = lenStableTicks,
+                                barStableTicks = barStableTicks
+                            )
+                            val stableWithoutBar = elapsed >= 1_350L &&
+                                lenStableTicks >= 3 &&
                                 payload.bodySignature.isNotBlank() &&
                                 payload.bodySignature == lastExtractSig &&
-                                (payload.bullets.isNotEmpty() || (elapsed >= 3_800L && payload.text.length >= 80))
+                                (payload.bullets.isNotEmpty() || (elapsed >= 3_000L && payload.text.length >= 80))
                             if (barFinished || payload.noDataMessage || stableWithoutBar) {
                                 if (probe.href.isNotBlank()) lastCompletedHref = probe.href
                                 if (probe.sig.isNotBlank()) lastCompletedSig = probe.sig
@@ -1537,6 +1581,37 @@ fun DisplayComboScreen(
         lane0Progress = 10
         lane1Progress = 0
 
+        // Pre-hydrate master device specs in parallel with Step 1 so hardware gating and
+        // Cross-Check spec hints are ready immediately when AI verification steps run.
+        if (!effectiveIsCode && !deviceSpecs.containsKey(normalized) && fetchingSpecs[normalized] != true) {
+            fetchingSpecs[normalized] = true
+            scope.launch(Dispatchers.IO + sweepExceptionHandler) {
+                try {
+                    val masterSlug = DisplayComboParser.buildLookupSlug(normalized).ifBlank { normalized }
+                    val fetchedMaster = runCatching { gsmRepo.getOrFetchDeviceSpec(masterSlug) }.getOrNull()
+                    if (!isDisposed.get()) {
+                        withContext(Dispatchers.Main.immediate) {
+                            if (!isDisposed.get()) {
+                                if (fetchedMaster != null) {
+                                    comboVm.cachedDeviceSpecs[normalized] = fetchedMaster
+                                    comboVm.cachedMissingSpecKeys.remove(normalized)
+                                } else {
+                                    comboVm.cachedMissingSpecKeys.add(normalized)
+                                }
+                                deviceSpecs[normalized] = fetchedMaster
+                            }
+                        }
+                    }
+                } finally {
+                    withContext(NonCancellable + Dispatchers.Main.immediate) {
+                        if (!isDisposed.get()) {
+                            fetchingSpecs.remove(normalized)
+                        }
+                    }
+                }
+            }
+        }
+
         launchSweepFromQueue(
             gen = myGen,
             plan = plan,
@@ -1714,9 +1789,29 @@ fun DisplayComboScreen(
         activeTab = DisplayComboTab.SEARCH
 
         scope.launch(sweepExceptionHandler) {
+            val codeMatch = if (DisplayComboParser.looksLikePartCode(normalized)) {
+                runCatching { ModelCodeMapper.resolve(context, normalized) }.getOrNull()
+            } else {
+                null
+            }
+            val candidateAliases = listOfNotNull(
+                normalized,
+                codeMatch?.takeIf { it.isKnownCode }?.marketingName
+            ).distinct()
+            val lookupModel = codeMatch?.takeIf { it.isKnownCode }?.marketingName
+                ?.let { DisplayComboEngine.normalizeModelKey(it) }
+                ?.takeIf { it.length >= 2 }
+                ?: normalized
+
             if (!forceLive) {
                 val cached = try {
-                    withContext(Dispatchers.IO) { repository.getCachedForPart(normalized, partOverride) }
+                    withContext(Dispatchers.IO) {
+                        repository.getCachedForPart(normalized, partOverride)
+                            ?: repository.getRecentSnapshot(350).let { snapshot ->
+                                OfflinePartsEngine.findBestCachedEntity(candidateAliases, partOverride, snapshot)
+                                    ?.let { DisplayComboEngine.entityToResult(it, fromCache = true) }
+                            }
+                    }
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (_: Throwable) {
@@ -1728,14 +1823,14 @@ fun DisplayComboScreen(
                     activeResult = cached
                     activeSources = emptyList()
                     activeLookupUrl = cached.sourceUrl.ifBlank {
-                        DisplayComboEngine.buildPartAiModeUrl(normalized, partOverride)
+                        DisplayComboEngine.buildPartAiModeUrl(lookupModel, partOverride)
                     }
                     runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
                     val isStale = DisplayComboEngine.isCacheStale(cached.updatedAtMs)
                     val online = runCatching { NetworkMonitor.isValidatedInternetAvailable(context) }.getOrDefault(false)
                     if (isStale && online) {
                         triggerLiveLookup(
-                            rawModel = normalized,
+                            rawModel = lookupModel,
                             partType = partOverride,
                             silentRefresh = true,
                             seedCachedResult = cached
@@ -1743,9 +1838,55 @@ fun DisplayComboScreen(
                     }
                     return@launch
                 }
+
+                // Offline reverse-twin graph lookup from verified shop history
+                val reverseTwinHit = try {
+                    withContext(Dispatchers.IO) {
+                        val snapshot = repository.getRecentSnapshot(350)
+                        val specTargets = (candidateAliases + snapshot.flatMap { entity ->
+                            DisplayComboEngine.entityToResult(entity, fromCache = true).compatibleModels.map { it.name } + entity.displayModel
+                        }).distinct()
+                        val localSpecs = gsmRepo.getLocalSpecsBatch(specTargets)
+                        OfflinePartsEngine.buildReverseTwinOfflineResult(
+                            queryModel = lookupModel,
+                            candidateAliases = candidateAliases,
+                            targetPart = partOverride,
+                            savedEntities = snapshot,
+                            deviceSpecs = localSpecs
+                        )
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    null
+                }
+                if (!isActive || isDisposed.get()) return@launch
+
+                val online = runCatching { NetworkMonitor.isValidatedInternetAvailable(context) }.getOrDefault(false)
+                if (!online) {
+                    stopActiveLookup()
+                    if (reverseTwinHit != null) {
+                        activeResult = reverseTwinHit
+                        activeSources = emptyList()
+                        activeLookupUrl = reverseTwinHit.sourceUrl.ifBlank {
+                            DisplayComboEngine.buildPartAiModeUrl(lookupModel, partOverride)
+                        }
+                        runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+                        showSnackbar("Offline verified match (${reverseTwinHit.compatibleModels.size} models)")
+                    } else {
+                        errorBanner = "You are offline and $lookupModel has no saved ${partOverride.label.lowercase(Locale.US)} lookup yet."
+                    }
+                    return@launch
+                }
+
+                if (reverseTwinHit != null) {
+                    activeResult = reverseTwinHit
+                    activeSources = emptyList()
+                }
             }
+
             if (isActive && !isDisposed.get()) {
-                triggerLiveLookup(normalized, partOverride)
+                triggerLiveLookup(lookupModel, partOverride)
             }
         }
     }
@@ -1898,7 +2039,7 @@ fun DisplayComboScreen(
         ) {
             DisplayComboSegmentedTabs(
                 activeTab = activeTab,
-                savedCount = savedHistoryEntities.size,
+                savedCount = unifiedHistoryEntries.size,
                 borderColor = cardBorderColor,
                 onSelectTab = { tab ->
                     if (tab == DisplayComboTab.HISTORY) {
@@ -2558,10 +2699,18 @@ fun DisplayComboScreen(
 
                         DisplayComboTab.HISTORY -> {
                             DisplayComboHistoryTab(
-                                entities = savedHistoryEntities,
-                                pinnedKeys = pinnedHistoryKeys,
-                                shopNotes = historyShopNotes,
-                                filterOptions = remember(partGroup) { HistoryPartFilter.filtersForGroup(partGroup) },
+                                unifiedEntries = unifiedHistoryEntries,
+                                activeScope = historyScope,
+                                onSelectScope = { historyScope = it },
+                                currentPartGroup = partGroup,
+                                filterOptions = remember(partGroup, historyScope) {
+                                    when (historyScope) {
+                                        UnifiedHistoryCategory.SPARE_PARTS -> HistoryPartFilter.filtersForGroup(PartGroup.SPARE_PART)
+                                        UnifiedHistoryCategory.COVERS -> HistoryPartFilter.filtersForGroup(PartGroup.COVER)
+                                        UnifiedHistoryCategory.ALL -> HistoryPartFilter.filtersForGroup(partGroup)
+                                        UnifiedHistoryCategory.GLASS -> emptyList()
+                                    }
+                                },
                                 filterQuery = historyQuery,
                                 onFilterQueryChange = { historyQuery = it },
                                 activeFilter = historyFilter,
@@ -2576,32 +2725,71 @@ fun DisplayComboScreen(
                                     editingNoteEntity = entity
                                     noteDraftText = historyShopNotes[entity.cacheKey].orEmpty()
                                 },
-                                onOpenHistoryItem = { entity ->
-                                    val parsed = DisplayComboEngine.entityToResult(entity, fromCache = true)
-                                    stopActiveLookup()
-                                    queryText = parsed.displayModel
-                                    selectedPart = parsed.sparePart
-                                    if (!isCoverMode && parsed.sparePart in EXTRA_SPARE_PARTS) showMoreParts = true
-                                    activeResult = parsed
-                                    activeSources = emptyList()
-                                    activeLookupUrl = parsed.sourceUrl.ifBlank {
-                                        DisplayComboEngine.buildPartAiModeUrl(parsed.displayModel, parsed.sparePart)
-                                    }
-                                    errorBanner = null
-                                    focusManager.clearFocus()
-                                    isInputFocused = false
-                                    activeTab = DisplayComboTab.SEARCH
+                                onOpenHistoryEntry = { entry ->
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    when (entry) {
+                                        is UnifiedHistoryEntry.GlassSearch -> {
+                                            onFindTemperedGlass(entry.recent.query)
+                                        }
+                                        is UnifiedHistoryEntry.GlassPin -> {
+                                            onFindTemperedGlass(entry.item.searchQuery.ifBlank { entry.item.title })
+                                        }
+                                        is UnifiedHistoryEntry.PartLookup -> {
+                                            val parsed = DisplayComboEngine.entityToResult(entry.entity, fromCache = true)
+                                            if (entry.sparePart.group != partGroup) {
+                                                if (entry.sparePart.group == PartGroup.COVER) {
+                                                    onFindCover(parsed.displayModel, parsed.sparePart)
+                                                } else {
+                                                    onFindSpareParts(parsed.displayModel, parsed.sparePart)
+                                                }
+                                            } else {
+                                                stopActiveLookup()
+                                                queryText = parsed.displayModel
+                                                selectedPart = parsed.sparePart
+                                                if (!isCoverMode && parsed.sparePart in EXTRA_SPARE_PARTS) showMoreParts = true
+                                                activeResult = parsed
+                                                activeSources = emptyList()
+                                                activeLookupUrl = parsed.sourceUrl.ifBlank {
+                                                    DisplayComboEngine.buildPartAiModeUrl(parsed.displayModel, parsed.sparePart)
+                                                }
+                                                errorBanner = null
+                                                focusManager.clearFocus()
+                                                isInputFocused = false
+                                                activeTab = DisplayComboTab.SEARCH
+                                            }
+                                        }
+                                    }
                                 },
-                                onDeleteEntity = { entity ->
-                                    val updatedPins = pinnedHistoryKeys - entity.cacheKey
-                                    val updatedNotes = historyShopNotes - entity.cacheKey
-                                    pinnedHistoryKeys = updatedPins
-                                    historyShopNotes = updatedNotes
-                                    HistoryShopStore.savePinnedKeys(context, updatedPins)
-                                    HistoryShopStore.saveNotes(context, updatedNotes)
-                                    scope.launch {
-                                        repository.deleteByCacheKey(entity.cacheKey)
+                                onDeleteHistoryEntry = { entry ->
+                                    when (entry) {
+                                        is UnifiedHistoryEntry.PartLookup -> {
+                                            val key = entry.entity.cacheKey
+                                            val updatedPins = pinnedHistoryKeys - key
+                                            val updatedNotes = historyShopNotes - key
+                                            pinnedHistoryKeys = updatedPins
+                                            historyShopNotes = updatedNotes
+                                            HistoryShopStore.savePinnedKeys(context, updatedPins)
+                                            HistoryShopStore.saveNotes(context, updatedNotes)
+                                            scope.launch {
+                                                repository.deleteByCacheKey(key)
+                                            }
+                                        }
+                                        is UnifiedHistoryEntry.GlassSearch -> {
+                                            val q = entry.recent.query
+                                            if (onDeleteGlassRecentSearch != null) {
+                                                onDeleteGlassRecentSearch(q)
+                                            } else {
+                                                scope.launch { db.searchDao().deleteSearch(q) }
+                                            }
+                                        }
+                                        is UnifiedHistoryEntry.GlassPin -> {
+                                            val id = entry.item.id
+                                            if (onRemovePinnedGlass != null) {
+                                                onRemovePinnedGlass(id)
+                                            } else {
+                                                scope.launch { pinnedStorage.removePin(id) }
+                                            }
+                                        }
                                     }
                                 },
                                 onRequestClearAll = { showClearAllDialog = true }
@@ -2648,6 +2836,12 @@ fun DisplayComboScreen(
                     onClick = {
                         showClearAllDialog = false
                         val targets = savedHistoryEntities.map { it.cacheKey }
+                        val updatedPins = pinnedHistoryKeys - targets.toSet()
+                        val updatedNotes = historyShopNotes - targets.toSet()
+                        pinnedHistoryKeys = updatedPins
+                        historyShopNotes = updatedNotes
+                        HistoryShopStore.savePinnedKeys(context, updatedPins)
+                        HistoryShopStore.saveNotes(context, updatedNotes)
                         scope.launch {
                             targets.forEach { repository.deleteByCacheKey(it) }
                             showSnackbar("Cleared saved ${if (isCoverMode) "cover" else "spare-part"} history")
@@ -3155,9 +3349,10 @@ private fun SegmentedTabPill(
 
 @Composable
 private fun DisplayComboHistoryTab(
-    entities: List<DisplayComboEntity>,
-    pinnedKeys: Set<String>,
-    shopNotes: Map<String, String>,
+    unifiedEntries: List<UnifiedHistoryEntry>,
+    activeScope: UnifiedHistoryCategory,
+    onSelectScope: (UnifiedHistoryCategory) -> Unit,
+    currentPartGroup: PartGroup,
     filterOptions: List<HistoryPartFilter>,
     filterQuery: String,
     onFilterQueryChange: (String) -> Unit,
@@ -3165,26 +3360,30 @@ private fun DisplayComboHistoryTab(
     onSelectFilter: (HistoryPartFilter) -> Unit,
     onTogglePin: (DisplayComboEntity) -> Unit,
     onEditNote: (DisplayComboEntity) -> Unit,
-    onOpenHistoryItem: (DisplayComboEntity) -> Unit,
-    onDeleteEntity: (DisplayComboEntity) -> Unit,
+    onOpenHistoryEntry: (UnifiedHistoryEntry) -> Unit,
+    onDeleteHistoryEntry: (UnifiedHistoryEntry) -> Unit,
     onRequestClearAll: () -> Unit
 ) {
     val colors = NeoTheme.colors
-    val filteredEntities = remember(entities, pinnedKeys, shopNotes, filterQuery, activeFilter) {
-        val q = filterQuery.trim().lowercase(Locale.US)
-        val matched = entities
-            .filter { entity ->
-                if (!activeFilter.matches(entity)) return@filter false
-                if (q.isEmpty()) return@filter true
-                val partLabel = historyPartBadgeLabel(entity).lowercase(Locale.US)
-                val note = shopNotes[entity.cacheKey].orEmpty().lowercase(Locale.US)
-                entity.displayModel.lowercase(Locale.US).contains(q) ||
-                    entity.modelKey.lowercase(Locale.US).contains(q) ||
-                    partLabel.contains(q) ||
-                    note.contains(q)
+    val categoryCounts = remember(unifiedEntries) {
+        UnifiedHistoryIndex.countByCategory(unifiedEntries)
+    }
+    val filteredEntries = remember(unifiedEntries, filterQuery, activeScope, activeFilter) {
+        val byCategoryAndQuery = UnifiedHistoryIndex.filterEntries(
+            entries = unifiedEntries,
+            query = filterQuery,
+            category = activeScope
+        )
+        if (activeFilter == HistoryPartFilter.ALL || activeScope == UnifiedHistoryCategory.GLASS) {
+            byCategoryAndQuery
+        } else {
+            byCategoryAndQuery.filter { entry ->
+                entry is UnifiedHistoryEntry.PartLookup && activeFilter.matches(entry.entity)
             }
-            .distinctBy { it.cacheKey }
-        HistoryShopStore.sortPinnedFirst(matched, pinnedKeys)
+        }
+    }
+    val hasPartLookupsInCurrentGroup = remember(unifiedEntries, currentPartGroup) {
+        unifiedEntries.any { it is UnifiedHistoryEntry.PartLookup && it.sparePart.group == currentPartGroup }
     }
 
     LazyColumn(
@@ -3206,11 +3405,11 @@ private fun DisplayComboHistoryTab(
                 ) {
                     Icon(Icons.Default.History, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
                     Text(
-                        text = "Saved Lookups (${entities.size})",
+                        text = "Shop History (${unifiedEntries.size})",
                         style = partsTextStyle(14f, FontWeight.Bold, colors.textPrimary, tabular = true)
                     )
                 }
-                if (entities.isNotEmpty()) {
+                if (hasPartLookupsInCurrentGroup) {
                     TextButton(
                         onClick = onRequestClearAll,
                         modifier = Modifier
@@ -3225,7 +3424,7 @@ private fun DisplayComboHistoryTab(
             }
         }
 
-        if (entities.isNotEmpty()) {
+        if (unifiedEntries.isNotEmpty()) {
             item(key = "history_search_and_chips") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
@@ -3233,8 +3432,8 @@ private fun DisplayComboHistoryTab(
                         onValueChange = onFilterQueryChange,
                         placeholder = {
                             Text(
-                                text = "Filter history...",
-                                style = partsTextStyle(13.5f, color = colors.textSecondary)
+                                text = "Search Glass, Parts, Covers or notes…",
+                                style = partsTextStyle(13f, color = colors.textSecondary)
                             )
                         },
                         leadingIcon = {
@@ -3261,13 +3460,22 @@ private fun DisplayComboHistoryTab(
                             .testTag("history_filter_input")
                     )
 
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(filterOptions, key = { it.id }, contentType = { "history_filter_chip" }) { filter ->
-                            val selected = filter == activeFilter
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.testTag("history_scope_chips")
+                    ) {
+                        items(UnifiedHistoryCategory.entries, key = { it.id }, contentType = { "history_scope_chip" }) { scope ->
+                            val selected = scope == activeScope
+                            val count = categoryCounts[scope] ?: 0
                             Surface(
-                                onClick = { onSelectFilter(filter) },
+                                onClick = {
+                                    onSelectScope(scope)
+                                    if (scope == UnifiedHistoryCategory.GLASS) {
+                                        onSelectFilter(HistoryPartFilter.ALL)
+                                    }
+                                },
                                 shape = CircleShape,
-                                color = if (selected) colors.accent.copy(alpha = 0.16f) else colors.secondaryCard,
+                                color = if (selected) colors.accent else colors.secondaryCard,
                                 border = BorderStroke(
                                     width = if (selected) 1.dp else 0.5.dp,
                                     color = if (selected) colors.accent else colors.border
@@ -3275,19 +3483,55 @@ private fun DisplayComboHistoryTab(
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
                                     .defaultMinSize(minHeight = 40.dp)
+                                    .testTag("history_scope_${scope.id.lowercase(Locale.US)}")
                             ) {
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp)
                                 ) {
                                     Text(
-                                        text = filter.label,
+                                        text = "${scope.label} $count",
                                         style = partsTextStyle(
                                             sizeSp = 12f,
-                                            weight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (selected) colors.accent else colors.textPrimary
+                                            weight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                                            color = if (selected) Color.White else colors.textPrimary,
+                                            tabular = true
                                         )
                                     )
+                                }
+                            }
+                        }
+                    }
+
+                    if (filterOptions.size > 1 && activeScope != UnifiedHistoryCategory.GLASS) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(filterOptions, key = { it.id }, contentType = { "history_filter_chip" }) { filter ->
+                                val selected = filter == activeFilter
+                                Surface(
+                                    onClick = { onSelectFilter(filter) },
+                                    shape = CircleShape,
+                                    color = if (selected) colors.accent.copy(alpha = 0.16f) else colors.secondaryCard,
+                                    border = BorderStroke(
+                                        width = if (selected) 1.dp else 0.5.dp,
+                                        color = if (selected) colors.accent else colors.border
+                                    ),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .defaultMinSize(minHeight = 40.dp)
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                    ) {
+                                        Text(
+                                            text = filter.label,
+                                            style = partsTextStyle(
+                                                sizeSp = 11.5f,
+                                                weight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (selected) colors.accent else colors.textPrimary
+                                            )
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -3296,7 +3540,7 @@ private fun DisplayComboHistoryTab(
             }
         }
 
-        if (filteredEntities.isEmpty()) {
+        if (filteredEntries.isEmpty()) {
             item(key = "history_empty") {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
@@ -3318,14 +3562,14 @@ private fun DisplayComboHistoryTab(
                             modifier = Modifier.size(34.dp)
                         )
                         Text(
-                            text = if (entities.isEmpty()) "No saved history yet" else "No matching history entries",
+                            text = if (unifiedEntries.isEmpty()) "No saved history yet" else "No matching history entries",
                             style = partsTextStyle(14.5f, FontWeight.Bold, colors.textPrimary)
                         )
                         Text(
-                            text = if (entities.isEmpty()) {
-                                "Lookups you complete in Search are saved offline automatically."
+                            text = if (unifiedEntries.isEmpty()) {
+                                "Glass searches, pins, Spare Parts, and Covers lookups appear here offline."
                             } else {
-                                "Try clearing the filter text or picking All parts."
+                                "Try clearing the search text or picking All Shop."
                             },
                             style = partsTextStyle(12.5f, color = colors.textSecondary),
                             textAlign = TextAlign.Center
@@ -3334,131 +3578,238 @@ private fun DisplayComboHistoryTab(
                 }
             }
         } else {
-            items(filteredEntities, key = { it.cacheKey }, contentType = { "history_row" }) { entity ->
-                val parsed = remember(entity) { DisplayComboEngine.entityToResult(entity, fromCache = true) }
-                val badgeLabel = remember(entity.partType) { historyPartBadgeLabel(entity) }
-                val timeLabel = remember(entity.updatedAtMs) {
-                    DisplayComboEngine.formatHistoryTimestamp(entity.updatedAtMs)
-                }
-                val matchCount = parsed.compatibleModels.size
-                val isPinned = entity.cacheKey in pinnedKeys
-                val noteText = shopNotes[entity.cacheKey].orEmpty()
+            items(filteredEntries, key = { it.stableKey }, contentType = { "history_row" }) { entry ->
                 val amberPin = if (colors.isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
+                val emeraldGlass = if (colors.isDark) Color(0xFF4ADE80) else Color(0xFF15803D)
+                val timeLabel = remember(entry.timestampMs) {
+                    DisplayComboEngine.formatHistoryTimestamp(entry.timestampMs)
+                }
 
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = colors.card,
-                    border = BorderStroke(
-                        width = 1.dp,
-                        color = if (isPinned) amberPin.copy(alpha = 0.55f) else colors.border
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onOpenHistoryItem(entity) }
-                        .testTag("history_row_${entity.cacheKey}")
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 10.dp, top = 10.dp, bottom = 10.dp, end = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        SparePartArtwork(
-                            partType = parsed.sparePart,
-                            size = 42.dp,
-                            backingColor = if (colors.isDark) Color(0xFFF1F5F9) else Color(0xFFF4F6FB),
-                            cornerRadius = 11.dp
-                        )
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                when (entry) {
+                    is UnifiedHistoryEntry.PartLookup -> {
+                        val entity = entry.entity
+                        val parsed = remember(entity) { DisplayComboEngine.entityToResult(entity, fromCache = true) }
+                        val matchCount = entry.matchCount
+                        val isPinned = entry.isPinned
+                        val noteText = entry.noteText
+
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = colors.card,
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (isPinned) amberPin.copy(alpha = 0.55f) else colors.border
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenHistoryEntry(entry) }
+                                .testTag("history_row_${entity.cacheKey}")
+                        ) {
                             Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 10.dp, top = 10.dp, bottom = 10.dp, end = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                if (isPinned) {
-                                    Icon(
-                                        imageVector = Icons.Default.PushPin,
-                                        contentDescription = "Pinned",
-                                        tint = amberPin,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                }
-                                Text(
-                                    text = parsed.displayModel,
-                                    style = partsTextStyle(14.5f, FontWeight.Bold, colors.textPrimary),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                SparePartArtwork(
+                                    partType = parsed.sparePart,
+                                    size = 42.dp,
+                                    backingColor = if (colors.isDark) Color(0xFFF1F5F9) else Color(0xFFF4F6FB),
+                                    cornerRadius = 11.dp
                                 )
-                            }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = colors.accent.copy(alpha = 0.14f)
-                                ) {
-                                    Text(
-                                        text = badgeLabel,
-                                        style = partsTextStyle(10.5f, FontWeight.SemiBold, colors.accent),
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                        maxLines = 1
-                                    )
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        if (isPinned) {
+                                            Icon(
+                                                imageVector = Icons.Default.PushPin,
+                                                contentDescription = "Pinned",
+                                                tint = amberPin,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = parsed.displayModel,
+                                            style = partsTextStyle(14.5f, FontWeight.Bold, colors.textPrimary),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = colors.accent.copy(alpha = 0.14f)
+                                        ) {
+                                            Text(
+                                                text = entry.badgeLabel,
+                                                style = partsTextStyle(10.5f, FontWeight.SemiBold, colors.accent),
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                maxLines = 1
+                                            )
+                                        }
+                                        val countText = when {
+                                            matchCount > 0 -> "$matchCount ${if (matchCount == 1) "model" else "models"}"
+                                            parsed.partCodes.isNotEmpty() -> "${parsed.partCodes.size} ${if (parsed.partCodes.size == 1) "code" else "codes"}"
+                                            else -> "0 models"
+                                        }
+                                        val sweepSuffix = if (parsed.promptsCompleted >= 2) " • ${parsed.promptsCompleted}/${parsed.promptsTotal}" else ""
+                                        Text(
+                                            text = "$countText$sweepSuffix • $timeLabel",
+                                            style = partsTextStyle(11.5f, color = colors.textSecondary, tabular = true),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (noteText.isNotEmpty()) {
+                                        Text(
+                                            text = noteText,
+                                            style = partsTextStyle(11f, FontWeight.Medium, amberPin),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.testTag("history_note_text_${entity.cacheKey}")
+                                        )
+                                    }
                                 }
-                                val countText = when {
-                                    matchCount > 0 -> "$matchCount ${if (matchCount == 1) "model" else "models"}"
-                                    parsed.partCodes.isNotEmpty() -> "${parsed.partCodes.size} ${if (parsed.partCodes.size == 1) "code" else "codes"}"
-                                    else -> "0 models"
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    IconButton(
+                                        onClick = { onTogglePin(entity) },
+                                        modifier = Modifier.testTag("history_pin_${entity.cacheKey}")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isPinned) Icons.Default.PushPin else Icons.Outlined.PushPin,
+                                            contentDescription = if (isPinned) "Unpin lookup" else "Pin lookup",
+                                            tint = if (isPinned) amberPin else colors.textSecondary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(
+                                            onClick = { onEditNote(entity) },
+                                            modifier = Modifier.testTag("history_note_${entity.cacheKey}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.EditNote,
+                                                contentDescription = "Edit shop note",
+                                                tint = if (noteText.isNotEmpty()) colors.accent else colors.textSecondary,
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onDeleteHistoryEntry(entry) },
+                                            modifier = Modifier.testTag("history_delete_${entity.cacheKey}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = "Delete saved lookup",
+                                                tint = colors.textSecondary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
                                 }
-                                val sweepSuffix = if (parsed.promptsCompleted >= 2) " • ${parsed.promptsCompleted}/${parsed.promptsTotal}" else ""
-                                Text(
-                                    text = "$countText$sweepSuffix • $timeLabel",
-                                    style = partsTextStyle(11.5f, color = colors.textSecondary, tabular = true),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            if (noteText.isNotEmpty()) {
-                                Text(
-                                    text = noteText,
-                                    style = partsTextStyle(11f, FontWeight.Medium, amberPin),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.testTag("history_note_text_${entity.cacheKey}")
-                                )
                             }
                         }
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            IconButton(
-                                onClick = { onTogglePin(entity) },
-                                modifier = Modifier.testTag("history_pin_${entity.cacheKey}")
-                            ) {
-                                Icon(
-                                    imageVector = if (isPinned) Icons.Default.PushPin else Icons.Outlined.PushPin,
-                                    contentDescription = if (isPinned) "Unpin lookup" else "Pin lookup",
-                                    tint = if (isPinned) amberPin else colors.textSecondary,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                    }
+
+                    is UnifiedHistoryEntry.GlassPin,
+                    is UnifiedHistoryEntry.GlassSearch -> {
+                        val subSummary = when (entry) {
+                            is UnifiedHistoryEntry.GlassPin -> {
+                                val count = entry.item.models.size
+                                if (count > 0) "${entry.item.subtitle} • $count models" else entry.item.subtitle
                             }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(
-                                    onClick = { onEditNote(entity) },
-                                    modifier = Modifier.testTag("history_note_${entity.cacheKey}")
+                            is UnifiedHistoryEntry.GlassSearch -> "Recent search • $timeLabel"
+                            else -> timeLabel
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = colors.card,
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (entry.isPinned) amberPin.copy(alpha = 0.55f) else colors.border
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenHistoryEntry(entry) }
+                                .testTag("history_row_${entry.stableKey}")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 10.dp, top = 10.dp, bottom = 10.dp, end = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .background(emeraldGlass.copy(alpha = if (colors.isDark) 0.16f else 0.12f)),
+                                    contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Outlined.EditNote,
-                                        contentDescription = "Edit shop note",
-                                        tint = if (noteText.isNotEmpty()) colors.accent else colors.textSecondary,
-                                        modifier = Modifier.size(19.dp)
+                                        imageVector = Icons.Default.Smartphone,
+                                        contentDescription = entry.badgeLabel,
+                                        tint = emeraldGlass,
+                                        modifier = Modifier.size(21.dp)
                                     )
                                 }
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        if (entry.isPinned) {
+                                            Icon(
+                                                imageVector = Icons.Default.PushPin,
+                                                contentDescription = "Pinned Glass",
+                                                tint = amberPin,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = entry.title,
+                                            style = partsTextStyle(14.5f, FontWeight.Bold, colors.textPrimary),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = emeraldGlass.copy(alpha = 0.14f)
+                                        ) {
+                                            Text(
+                                                text = entry.badgeLabel,
+                                                style = partsTextStyle(10.5f, FontWeight.SemiBold, emeraldGlass),
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                maxLines = 1
+                                            )
+                                        }
+                                        Text(
+                                            text = subSummary,
+                                            style = partsTextStyle(11.5f, color = colors.textSecondary, tabular = true),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
                                 IconButton(
-                                    onClick = { onDeleteEntity(entity) },
-                                    modifier = Modifier.testTag("history_delete_${entity.cacheKey}")
+                                    onClick = { onDeleteHistoryEntry(entry) },
+                                    modifier = Modifier.testTag("history_delete_${entry.stableKey}")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Close,
-                                        contentDescription = "Delete saved lookup",
+                                        contentDescription = "Remove from history",
                                         tint = colors.textSecondary,
                                         modifier = Modifier.size(18.dp)
                                     )

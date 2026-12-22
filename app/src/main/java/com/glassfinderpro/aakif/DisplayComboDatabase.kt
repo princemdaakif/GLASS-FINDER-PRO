@@ -70,6 +70,8 @@ class DisplayComboRepository(private val dao: DisplayComboDao) {
 
     fun observeRecent(limit: Int = 25): Flow<List<DisplayComboEntity>> = dao.observeRecent(limit)
 
+    suspend fun getRecentSnapshot(limit: Int = 350): List<DisplayComboEntity> = dao.getRecentSnapshot(limit)
+
     suspend fun getCached(modelKey: String, partType: ComboPartType): DisplayComboResult? {
         val key = DisplayComboEngine.buildCacheKey(modelKey, partType)
         val entity = dao.getByCacheKey(key) ?: return null
