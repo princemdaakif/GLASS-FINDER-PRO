@@ -287,6 +287,7 @@ class MainActivity : ComponentActivity() {
                 var activeFeedViewAll by remember { mutableStateOf<HomeFeedViewAll?>(null) }
                 var activeSection by remember { mutableStateOf(AppSection.GLASS_FINDER) }
                 var visitedSections by remember { mutableStateOf(setOf(AppSection.GLASS_FINDER)) }
+                var showImeiCheck by remember { mutableStateOf(false) }
                 var showPhotoTools by remember { mutableStateOf(false) }
                 var sparePartsInitialQuery by remember { mutableStateOf<String?>(null) }
                 var sparePartsInitialPart by remember { mutableStateOf(SparePartType.DISPLAY) }
@@ -300,6 +301,7 @@ class MainActivity : ComponentActivity() {
                 var searchInputText by remember { mutableStateOf("") }
 
                 val selectSection: (AppSection) -> Unit = { section ->
+                    showImeiCheck = false
                     activeSection = section
                     visitedSections = visitedSections + section
                 }
@@ -309,6 +311,7 @@ class MainActivity : ComponentActivity() {
                     showSettings = false
                     settingsInitialPage = SettingsPage.HOME
                     activeFeedViewAll = null
+                    showImeiCheck = false
                     showPhotoTools = true
                 }
 
@@ -691,10 +694,20 @@ class MainActivity : ComponentActivity() {
                                         activeSection = activeSection,
                                         visible = showAppModeHeader,
                                         applyStatusBarPadding = !showOfflineBanner,
+                                        isImeiActive = showImeiCheck,
                                         onSelectSection = selectSection,
+                                        onOpenImeiCheck = {
+                                            selectedDealForDetails = null
+                                            activeFeedViewAll = null
+                                            showSettings = false
+                                            showPhotoTools = false
+                                            activeTool = null
+                                            showImeiCheck = !showImeiCheck
+                                        },
                                         onTitleClick = {
                                             selectedDealForDetails = null
                                             activeFeedViewAll = null
+                                            showImeiCheck = false
                                             if (activeSection != AppSection.GLASS_FINDER) {
                                                 selectSection(AppSection.GLASS_FINDER)
                                             } else {
@@ -765,14 +778,14 @@ class MainActivity : ComponentActivity() {
                                         .fillMaxSize()
                                         .then(
                                             if (activeTool == null && !showSettings && !showPhotoTools && activeFeedViewAll == null && selectedDealForDetails == null) {
-                                                if (activeSection == AppSection.GLASS_FINDER) {
+                                                if (!showImeiCheck && activeSection == AppSection.GLASS_FINDER) {
                                                     Modifier
                                                         .padding(top = innerPadding.calculateTopPadding())
                                                         .imePadding()
                                                 } else {
                                                     Modifier.padding(top = innerPadding.calculateTopPadding())
                                                 }
-                                            } else if (activeTool == null && !showSettings && !showPhotoTools && selectedDealForDetails != null) {
+                                            } else if (activeTool == null && !showSettings && !showPhotoTools && (selectedDealForDetails != null || activeFeedViewAll != null)) {
                                                 Modifier.padding(top = innerPadding.calculateTopPadding())
                                             } else if (activeTool == null && !showPhotoTools) {
                                                 Modifier.padding(innerPadding)
@@ -1045,6 +1058,19 @@ class MainActivity : ComponentActivity() {
                                             selectedDealForDetails = phone.toDealPhone()
                                         },
                                         onBackClick = { activeFeedViewAll = null }
+                                    )
+                                } else if (showImeiCheck) {
+                                    ImeiCheckScreen(
+                                        isOnline = isOnline,
+                                        showSnackbar = { msg ->
+                                            scope.launch { snackbarHostState.showSnackbar(msg) }
+                                        },
+                                        onSearchModelInGlass = { modelName ->
+                                            showImeiCheck = false
+                                            selectSection(AppSection.GLASS_FINDER)
+                                            executeUnifiedSearch(modelName)
+                                        },
+                                        onBack = { showImeiCheck = false }
                                     )
                                 } else if (activeSection != AppSection.GLASS_FINDER) {
                                     androidx.activity.compose.BackHandler {

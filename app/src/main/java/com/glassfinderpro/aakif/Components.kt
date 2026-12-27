@@ -2138,6 +2138,7 @@ fun SettingsPreviewCard(
     val uiConfig = NeoTheme.uiConfig
     val radius = cornerRadiusDp.coerceIn(8, 24).dp
     var previewPinned by remember { mutableStateOf(true) }
+    var selectedPreviewChip by remember { mutableStateOf(0) }
     val themeName = AppThemeMode.fromKey(uiConfig.themeMode).label
 
     NeoCard(
@@ -2199,17 +2200,17 @@ fun SettingsPreviewCard(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 DeviceChipItem(
                     device = "V70 Elite",
-                    isHighlighted = true,
+                    isHighlighted = selectedPreviewChip == 0,
                     highlightColor = colors.accent,
                     compact = true,
-                    onClick = {}
+                    onClick = { selectedPreviewChip = 0 }
                 )
                 DeviceChipItem(
                     device = "V70 Pro",
-                    isHighlighted = false,
+                    isHighlighted = selectedPreviewChip == 1,
                     highlightColor = colors.accent,
                     compact = true,
-                    onClick = {}
+                    onClick = { selectedPreviewChip = 1 }
                 )
             }
             NeoStickerLabel(

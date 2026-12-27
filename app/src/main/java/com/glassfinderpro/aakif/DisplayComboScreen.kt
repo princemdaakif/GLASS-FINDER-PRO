@@ -1968,9 +1968,9 @@ fun DisplayComboScreen(
         Brush.horizontalGradient(listOf(accentStart, accentEnd))
     }
     val cardBorderColor = if (colors.isDark && !colors.isAmoled) PremiumCardBorder else colors.border
-    val searchFieldBg = if (colors.isDark) Color(0xFF0A101E) else colors.background
-    val searchFieldBorder = if (colors.isDark) Color(0xFF222E48) else colors.border
-    val inactiveTileBg = if (colors.isDark) Color(0xFF0C1322) else colors.secondaryCard
+    val searchFieldBg = if (colors.isDark && !colors.isAmoled) Color(0xFF1F2A42) else colors.secondaryCard
+    val searchFieldBorder = if (colors.isDark && !colors.isAmoled) Color(0xFF283755) else Color.Transparent
+    val inactiveTileBg = if (colors.isDark && !colors.isAmoled) Color(0xFF1D2740) else colors.secondaryCard
     val microLabelColor = colors.textSecondary
     val masterSpec = activeResult?.let { deviceSpecs[DisplayComboEngine.normalizeModelKey(it.displayModel)] }
     val normalizedInput = remember(queryText) { DisplayComboEngine.normalizeModelKey(queryText) }
@@ -2104,17 +2104,7 @@ fun DisplayComboScreen(
                                         Column(
                                             verticalArrangement = Arrangement.spacedBy(16.dp)
                                         ) {
-                                            Text(
-                                                text = if (isCoverMode) "Search cover" else "Search spare part",
-                                                style = partsTextStyle(
-                                                    sizeSp = 13f,
-                                                    weight = FontWeight.SemiBold,
-                                                    color = microLabelColor,
-                                                    letterSpacingSp = 0f
-                                                )
-                                            )
-
-                                            // Search Input Box (54.dp height, radius 14.dp)
+                                            // Search Input Box (54.dp height, radius 16.dp, tonal fill)
                                             OutlinedTextField(
                                                 value = queryText,
                                                 onValueChange = { next ->
@@ -2364,15 +2354,14 @@ fun DisplayComboScreen(
                                                 }
                                             }
 
-                                            // Full-Width Primary Gradient Action Button (56.dp, soft blue glow)
-                                            val buttonEnabled = normalizedInput.length >= 2 && !isSearching
+                                            // Full-Width Primary Gradient Action Pill (54.dp, full pill radius)
                                             val activeLabel = (if (isSearching) activeLookupPart else selectedPart).label.lowercase(Locale.US)
                                             PremiumPrimaryButton(
                                                 text = "Find compatible $activeLabel",
                                                 leadingIcon = Icons.Default.Search,
-                                                enabled = buttonEnabled,
-                                                height = 56.dp,
-                                                cornerRadius = 17.dp,
+                                                enabled = !isSearching,
+                                                height = 54.dp,
+                                                cornerRadius = 28.dp,
                                                 onClick = { submitSearch(queryText, selectedPart, forceLive = false) },
                                                 modifier = Modifier.testTag("display_combo_search_btn")
                                             )
@@ -2963,25 +2952,27 @@ private fun CoverHeroOptionCard(
     )
     val cardBg = when {
         selected && colors.isDark -> Brush.radialGradient(
-            colors = listOf(colors.accent.copy(alpha = 0.24f), Color(0xFF0E182D), Color(0xFF0A1120))
+            colors = listOf(colors.accent.copy(alpha = 0.22f), Color(0xFF141D30), Color(0xFF11192B))
         )
         selected -> Brush.verticalGradient(
-            colors = listOf(colors.accent.copy(alpha = 0.14f), colors.card)
+            colors = listOf(Color.White, Color.White)
         )
         colors.isDark -> Brush.verticalGradient(
-            colors = listOf(PremiumTileTop, PremiumTileBottom)
+            colors = listOf(Color(0xFF1D2740), Color(0xFF1A233A))
         )
         else -> Brush.verticalGradient(
             colors = listOf(colors.secondaryCard, colors.secondaryCard)
         )
     }
+    val tileBorderWidth = if (selected) 1.6.dp else 0.8.dp
+    val resolvedBorder = if (selected) colors.accent else if (colors.isDark) inactiveBorder else Color.Transparent
     val glowModifier = if (selected && colors.isDark) {
         Modifier.shadow(
-            elevation = 16.dp,
+            elevation = 14.dp,
             shape = shape,
             clip = false,
-            ambientColor = colors.accent.copy(alpha = 0.30f),
-            spotColor = colors.accent.copy(alpha = 0.35f)
+            ambientColor = colors.accent.copy(alpha = 0.28f),
+            spotColor = colors.accent.copy(alpha = 0.34f)
         )
     } else {
         Modifier
@@ -2996,7 +2987,13 @@ private fun CoverHeroOptionCard(
             .then(glowModifier)
             .clip(shape)
             .background(cardBg)
-            .border(if (selected) 1.5.dp else 1.dp, borderColor, shape)
+            .then(
+                if (resolvedBorder != Color.Transparent) {
+                    Modifier.border(tileBorderWidth, if (selected) borderColor else resolvedBorder, shape)
+                } else {
+                    Modifier
+                }
+            )
             .clickable(
                 enabled = enabled,
                 interactionSource = interactionSource,
@@ -3014,7 +3011,7 @@ private fun CoverHeroOptionCard(
                     .size(22.dp)
                     .clip(CircleShape)
                     .background(colors.accent)
-                    .border(1.5.dp, Color(0xFF0F1626), CircleShape),
+                    .border(1.5.dp, colors.card, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -3045,11 +3042,11 @@ private fun CoverHeroOptionCard(
                     .background(
                         Brush.radialGradient(
                             colors = if (selected && colors.isDark) {
-                                listOf(colors.accent.copy(alpha = 0.22f), Color(0xFF0B1222))
+                                listOf(colors.accent.copy(alpha = 0.20f), Color(0xFF10192D))
                             } else if (colors.isDark) {
-                                listOf(Color(0xFF131D33), Color(0xFF0B1222))
+                                listOf(Color(0xFF18223A), Color(0xFF121A2E))
                             } else {
-                                listOf(Color(0xFFEAF0F8), Color(0xFFDCE5F2))
+                                listOf(Color(0xFFF3F6FC), Color(0xFFE7EEF9))
                             }
                         )
                     ),
@@ -3068,7 +3065,7 @@ private fun CoverHeroOptionCard(
                 text = part.label,
                 style = partsTextStyle(
                     sizeSp = 14f,
-                    weight = FontWeight.SemiBold,
+                    weight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     color = labelColor
                 ),
                 maxLines = 1,
@@ -3103,7 +3100,7 @@ private fun SparePartGridTile(
         label = "part_tile_scale"
     )
     val border by animateColorAsState(
-        targetValue = if (selected) colors.accent else inactiveBorder,
+        targetValue = if (selected) colors.accent else if (colors.isDark) inactiveBorder else Color.Transparent,
         animationSpec = tween(200),
         label = "part_tile_border"
     )
@@ -3111,20 +3108,20 @@ private fun SparePartGridTile(
         targetValue = if (selected) {
             if (colors.isDark) Color(0xFFF5F8FF) else colors.accent
         } else {
-            if (colors.isDark) Color(0xFFB4C1D8) else colors.textSecondary
+            colors.textPrimary.copy(alpha = 0.88f)
         },
         animationSpec = tween(200),
         label = "part_tile_fg"
     )
     val tileBrush = when {
         selected && colors.isDark -> Brush.radialGradient(
-            colors = listOf(colors.accent.copy(alpha = 0.24f), Color(0xFF101C36), Color(0xFF0C1426))
+            colors = listOf(colors.accent.copy(alpha = 0.24f), Color(0xFF141D30), Color(0xFF11192B))
         )
         selected -> Brush.verticalGradient(
-            colors = listOf(colors.accent.copy(alpha = 0.14f), colors.card)
+            colors = listOf(Color.White, Color.White)
         )
-        colors.isDark -> Brush.radialGradient(
-            colors = listOf(Color(0xFF17223B), inactiveBg)
+        colors.isDark -> Brush.verticalGradient(
+            colors = listOf(Color(0xFF1E2942), inactiveBg)
         )
         else -> Brush.verticalGradient(listOf(inactiveBg, inactiveBg))
     }
@@ -3150,7 +3147,13 @@ private fun SparePartGridTile(
             .then(glowModifier)
             .clip(shape)
             .background(tileBrush)
-            .border(if (selected) 1.5.dp else 1.dp, border, shape)
+            .then(
+                if (selected || colors.isDark) {
+                    Modifier.border(if (selected) 1.6.dp else 0.8.dp, border, shape)
+                } else {
+                    Modifier
+                }
+            )
             .clickable(
                 enabled = enabled,
                 interactionSource = interactionSource,
@@ -3193,7 +3196,7 @@ private fun SparePartGridTile(
                 text = part.label,
                 style = partsTextStyle(
                     sizeSp = if (compact) 10.5f else 12f,
-                    weight = FontWeight.SemiBold,
+                    weight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     color = labelColor
                 ),
                 maxLines = 1,
@@ -3212,33 +3215,27 @@ private fun DisplayComboSegmentedTabs(
     onSelectTab: (DisplayComboTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val colors = NeoTheme.colors
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(11.dp))
-            .background(if (colors.isDark) Color(0xFF0F1626) else colors.secondaryCard)
-            .border(1.dp, borderColor, RoundedCornerShape(11.dp))
-            .padding(3.dp)
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            SegmentedTabPill(
-                label = "Search",
-                countBadge = null,
-                selected = activeTab == DisplayComboTab.SEARCH,
-                onClick = { onSelectTab(DisplayComboTab.SEARCH) },
-                modifier = Modifier.testTag("display_combo_tab_search")
-            )
-            SegmentedTabPill(
-                label = "History",
-                countBadge = savedCount,
-                selected = activeTab == DisplayComboTab.HISTORY,
-                onClick = { onSelectTab(DisplayComboTab.HISTORY) },
-                modifier = Modifier.testTag("display_combo_tab_history")
-            )
-        }
+        SegmentedTabPill(
+            label = "Search",
+            countBadge = null,
+            selected = activeTab == DisplayComboTab.SEARCH,
+            borderColor = borderColor,
+            onClick = { onSelectTab(DisplayComboTab.SEARCH) },
+            modifier = Modifier.testTag("display_combo_tab_search")
+        )
+        SegmentedTabPill(
+            label = "History",
+            countBadge = savedCount,
+            selected = activeTab == DisplayComboTab.HISTORY,
+            borderColor = borderColor,
+            onClick = { onSelectTab(DisplayComboTab.HISTORY) },
+            modifier = Modifier.testTag("display_combo_tab_history")
+        )
     }
 }
 
@@ -3247,67 +3244,57 @@ private fun SegmentedTabPill(
     label: String,
     countBadge: Int?,
     selected: Boolean,
+    borderColor: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = NeoTheme.colors
+    val inactiveBg = if (colors.isDark && !colors.isAmoled) Color(0xFF19243B) else Color(0xFFE5ECFA)
     val bg by animateColorAsState(
-        targetValue = if (selected) colors.accent else Color.Transparent,
+        targetValue = if (selected) colors.accent else inactiveBg,
         animationSpec = tween(200),
         label = "tab_bg"
     )
     val fg by animateColorAsState(
-        targetValue = if (selected) Color.White else colors.textSecondary,
+        targetValue = if (selected) Color.White else colors.textPrimary,
         animationSpec = tween(200),
         label = "tab_fg"
     )
+    val pillText = if (countBadge != null) "$label $countBadge" else label
     Box(
         modifier = modifier
             .minimumInteractiveComponentSize()
-            .height(34.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(bg)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp),
+            .heightIn(min = 48.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically
+        Box(
+            modifier = Modifier
+                .height(38.dp)
+                .clip(CircleShape)
+                .background(bg)
+                .then(
+                    if (!selected && colors.isDark) {
+                        Modifier.border(1.dp, borderColor.copy(alpha = 0.7f), CircleShape)
+                    } else {
+                        Modifier
+                    }
+                )
+                .padding(horizontal = 20.dp),
+            contentAlignment = Alignment.Center
         ) {
             Text(
-                text = label,
+                text = pillText,
                 style = partsTextStyle(
-                    sizeSp = 12.5f,
-                    weight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                    color = fg
+                    sizeSp = 13f,
+                    weight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = fg,
+                    tabular = countBadge != null
                 ),
                 maxLines = 1,
                 softWrap = false
             )
-            if (countBadge != null) {
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(
-                            if (selected) Color.White.copy(alpha = 0.24f)
-                            else colors.border.copy(alpha = 0.7f)
-                        )
-                        .padding(horizontal = 5.5.dp, vertical = 1.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = countBadge.toString(),
-                        style = partsTextStyle(
-                            sizeSp = 10f,
-                            weight = FontWeight.Bold,
-                            color = if (selected) Color.White else colors.textSecondary,
-                            tabular = true
-                        ),
-                        maxLines = 1
-                    )
-                }
-            }
         }
     }
 }

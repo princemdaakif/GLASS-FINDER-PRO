@@ -16,9 +16,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MeiboCategoryEntity::class,
         NeMinuteCatalogEntity::class,
         CatalogSyncMetaEntity::class,
-        DisplayComboEntity::class
+        DisplayComboEntity::class,
+        ImeiCheckEntity::class
     ],
-    version = 15,
+    version = 16,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -27,6 +28,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun gsmArenaModelCardDao(): GsmArenaModelCardDao
     abstract fun catalogDao(): CatalogDao
     abstract fun displayComboDao(): DisplayComboDao
+    abstract fun imeiCheckDao(): ImeiCheckDao
 
     companion object {
         @Volatile
@@ -336,6 +338,29 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `imei_check_history` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `imei` TEXT NOT NULL,
+                        `modelName` TEXT NOT NULL,
+                        `notes` TEXT NOT NULL,
+                        `screenshotPath` TEXT,
+                        `createdAtMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_imei_check_history_createdAtMs` ON `imei_check_history` (`createdAtMs`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_imei_check_history_imei` ON `imei_check_history` (`imei`)"
+                )
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -357,7 +382,8 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_11_12,
                         MIGRATION_12_13,
                         MIGRATION_13_14,
-                        MIGRATION_14_15
+                        MIGRATION_14_15,
+                        MIGRATION_15_16
                     )
                     // Note: in Room 2.7.0, fallbackToDestructiveMigration(dropAllTables = true)
                     // covers BOTH upgrades and downgrades; calling fallbackToDestructiveMigrationOnDowngrade

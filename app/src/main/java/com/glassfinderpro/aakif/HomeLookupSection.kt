@@ -81,19 +81,17 @@ import com.glassfinderpro.aakif.ui.NeoChip
 import com.glassfinderpro.aakif.ui.NeoDashedChip
 import com.glassfinderpro.aakif.ui.NeoIconButton
 import com.glassfinderpro.aakif.ui.NeoStickerLabel
+import com.glassfinderpro.aakif.ui.PremiumGradientCard
 import com.glassfinderpro.aakif.ui.PremiumPrimaryButton
 import com.glassfinderpro.aakif.ui.theme.InterFontFamily
 import com.glassfinderpro.aakif.ui.theme.NeoTextStyles
 import com.glassfinderpro.aakif.ui.theme.NeoTheme
-import com.glassfinderpro.aakif.ui.theme.PremiumCardBottom
-import com.glassfinderpro.aakif.ui.theme.PremiumCardTop
 import com.glassfinderpro.aakif.ui.theme.performConfiguredHaptic
 
 /**
  * Search-first Home Screen for **Glass Finder** (*Developed by Mohammed Aakif*):
- * - Heading: "Find tempered glass" (25.sp bold)
- * - 58.dp search bar (radius 18.dp) with search icon, blue scanner icon & 42.dp rounded mic tile
- * - Full-width 56.dp gradient "Find glass" primary button with soft blue glow
+ * - Sleek elevated card containing "Find tempered glass", tonal search bar + voice mic tile,
+ *   and full-width pill "Find glass" CTA
  * - Recent searches (up to 4 quick chips, hidden when empty)
  * - "Phone updates" panel card with Launches | Deals | By price switch & full-width phone rows
  * - Quiet footer: "Developed by Mohammed Aakif"
@@ -172,11 +170,11 @@ fun HomeLookupSearchScreen(
     val visibleRecents = remember(recentSearches) { recentSearches.take(4) }
 
     val isActive = isFocused || query.isNotEmpty()
-    val inputShape = RoundedCornerShape(18.dp)
+    val inputShape = RoundedCornerShape(16.dp)
     val borderColor = when {
         isListening -> colors.error
         isActive -> colors.accent
-        else -> colors.border
+        else -> colors.border.copy(alpha = if (colors.isDark) 0.75f else 0.55f)
     }
     val borderWidth = if (isActive || isListening) 1.5.dp else 1.dp
     val leadingIconTint = when {
@@ -184,11 +182,12 @@ fun HomeLookupSearchScreen(
         isActive -> colors.accent
         else -> colors.textSecondary
     }
-    val searchBgBrush = if (colors.isDark && !colors.isAmoled) {
-        Brush.verticalGradient(listOf(PremiumCardTop, PremiumCardBottom))
+    val searchFieldFill = if (colors.isDark && !colors.isAmoled) {
+        Color(0xFF1F2A42)
     } else {
-        Brush.verticalGradient(listOf(colors.card, colors.card))
+        colors.secondaryCard
     }
+    val searchBgBrush = Brush.verticalGradient(listOf(searchFieldFill, searchFieldFill))
 
     Box(
         modifier = modifier
@@ -205,235 +204,244 @@ fun HomeLookupSearchScreen(
             contentPadding = PaddingValues(
                 start = 18.dp,
                 end = 18.dp,
-                top = 22.dp,
+                top = 10.dp,
                 bottom = navBarBottomPadding + 28.dp
             ),
             verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
-            // 1. SEARCH HERO: Title + 58dp Search Bar + 56dp Gradient "Find glass" Button + Recent Chips
+            // 1. SEARCH HERO CARD: Title + 58dp Tonal Search Bar + 56dp Pill "Find glass" Button + Recent Chips
             item(key = "home_lookup_form", contentType = "lookup_form") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("home_search_hero")
                 ) {
-                    Text(
-                        text = "Find tempered glass",
-                        style = NeoTextStyles.ScreenTitle.copy(
-                            fontFamily = InterFontFamily,
-                            fontSize = 25.sp,
-                            lineHeight = 31.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = (-0.5).sp
-                        ),
-                        color = colors.textPrimary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("home_search_heading")
-                    )
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    // Search bar: height 58.dp, radius 18.dp, search icon, blue scanner icon, 42.dp rounded mic tile
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 58.dp)
-                            .clip(inputShape)
-                            .background(searchBgBrush)
-                            .border(borderWidth, borderColor, inputShape)
-                            .testTag("home_search_input_card")
+                    PremiumGradientCard(
+                        cornerRadius = 26.dp,
+                        contentPadding = PaddingValues(18.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
+                        Text(
+                            text = "Find tempered glass",
+                            style = NeoTextStyles.ScreenTitle.copy(
+                                fontFamily = InterFontFamily,
+                                fontSize = 22.sp,
+                                lineHeight = 28.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.4).sp
+                            ),
+                            color = colors.textPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 16.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .testTag("home_search_heading")
+                        )
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        // Tonal search bar: height 58.dp, radius 16.dp, search icon, clear, 42.dp rounded mic tile
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 58.dp)
+                                .clip(inputShape)
+                                .background(searchBgBrush)
+                                .border(borderWidth, borderColor, inputShape)
+                                .testTag("home_search_input_card")
                         ) {
-                            Icon(
-                                imageVector = if (isListening) Icons.Default.GraphicEq else Icons.Default.Search,
-                                contentDescription = if (isListening) "Listening" else "Phone model search",
-                                tint = leadingIconTint,
-                                modifier = Modifier.size(21.dp)
-                            )
-
-                            Spacer(modifier = Modifier.width(12.dp))
-
-                            Box(
+                            Row(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .padding(vertical = 4.dp),
-                                contentAlignment = Alignment.CenterStart
+                                    .fillMaxWidth()
+                                    .padding(start = 14.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                if (textFieldValue.text.isEmpty()) {
-                                    Text(
-                                        text = if (isListening) {
-                                            partialVoiceText.ifBlank { "Listening…" }
-                                        } else {
-                                            placeholderText
+                                Icon(
+                                    imageVector = if (isListening) Icons.Default.GraphicEq else Icons.Default.Search,
+                                    contentDescription = if (isListening) "Listening" else "Phone model search",
+                                    tint = leadingIconTint,
+                                    modifier = Modifier.size(20.dp)
+                                )
+
+                                Spacer(modifier = Modifier.width(10.dp))
+
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(vertical = 4.dp),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    if (textFieldValue.text.isEmpty()) {
+                                        Text(
+                                            text = if (isListening) {
+                                                partialVoiceText.ifBlank { "Listening…" }
+                                            } else {
+                                                placeholderText
+                                            },
+                                            style = NeoTextStyles.Body.copy(
+                                                fontFamily = InterFontFamily,
+                                                fontSize = 14.5.sp,
+                                                lineHeight = 20.sp
+                                            ),
+                                            color = if (isListening) colors.accent else colors.textSecondary.copy(alpha = 0.90f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+
+                                    BasicTextField(
+                                        value = textFieldValue,
+                                        onValueChange = { newVal ->
+                                            textFieldValue = newVal
+                                            onQueryChange(newVal.text)
                                         },
-                                        style = NeoTextStyles.Body.copy(
+                                        singleLine = true,
+                                        textStyle = NeoTextStyles.Body.copy(
                                             fontFamily = InterFontFamily,
+                                            color = colors.textPrimary,
+                                            fontWeight = FontWeight.SemiBold,
                                             fontSize = 15.sp,
                                             lineHeight = 20.sp
                                         ),
-                                        color = if (isListening) colors.accent else colors.textSecondary.copy(alpha = 0.90f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-
-                                BasicTextField(
-                                    value = textFieldValue,
-                                    onValueChange = { newVal ->
-                                        textFieldValue = newVal
-                                        onQueryChange(newVal.text)
-                                    },
-                                    singleLine = true,
-                                    textStyle = NeoTextStyles.Body.copy(
-                                        fontFamily = InterFontFamily,
-                                        color = colors.textPrimary,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 15.5.sp,
-                                        lineHeight = 20.sp
-                                    ),
-                                    cursorBrush = SolidColor(colors.accent),
-                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                    keyboardActions = KeyboardActions(
-                                        onSearch = {
-                                            focusManager.clearFocus()
-                                            performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
-                                            onSearch()
-                                        }
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("search_field_input")
-                                        .onFocusChanged { isFocused = it.isFocused }
-                                )
-                            }
-
-                            if (query.isNotEmpty()) {
-                                IconButton(
-                                    onClick = {
-                                        performConfiguredHaptic(view, uiConfig.hapticStrength)
-                                        onQueryChange("")
-                                    },
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .testTag("clear_search_query")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = "Clear search",
-                                        tint = colors.textSecondary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-
-                            if (voiceSearchEnabled) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .clickable {
-                                            performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
-                                            onVoiceClick()
-                                        }
-                                        .testTag("voice_search_button"),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Box(
+                                        cursorBrush = SolidColor(colors.accent),
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                        keyboardActions = KeyboardActions(
+                                            onSearch = {
+                                                focusManager.clearFocus()
+                                                performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
+                                                onSearch()
+                                            }
+                                        ),
                                         modifier = Modifier
-                                            .size(42.dp)
-                                            .clip(RoundedCornerShape(13.dp))
-                                            .background(
-                                                if (isListening) colors.error.copy(alpha = 0.16f)
-                                                else colors.secondaryCard
-                                            )
-                                            .border(
-                                                width = 1.dp,
-                                                color = if (isListening) colors.error.copy(alpha = 0.45f)
-                                                else colors.border.copy(alpha = 0.7f),
-                                                shape = RoundedCornerShape(13.dp)
-                                            ),
-                                        contentAlignment = Alignment.Center
+                                            .fillMaxWidth()
+                                            .testTag("search_field_input")
+                                            .onFocusChanged { isFocused = it.isFocused }
+                                    )
+                                }
+
+                                if (query.isNotEmpty()) {
+                                    IconButton(
+                                        onClick = {
+                                            performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                            onQueryChange("")
+                                        },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("clear_search_query")
                                     ) {
                                         Icon(
-                                            imageVector = if (isListening) Icons.Default.Mic else Icons.Default.MicNone,
-                                            contentDescription = if (isListening) "Stop voice search" else "Voice search",
-                                            tint = if (isListening) colors.error else colors.textPrimary,
-                                            modifier = Modifier.size(21.dp)
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Clear search",
+                                            tint = colors.textSecondary,
+                                            modifier = Modifier.size(20.dp)
                                         )
+                                    }
+                                }
+
+                                if (voiceSearchEnabled) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .clickable {
+                                                performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
+                                                onVoiceClick()
+                                            }
+                                            .testTag("voice_search_button"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(42.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(
+                                                    when {
+                                                        isListening -> colors.error.copy(alpha = 0.16f)
+                                                        colors.isDark -> Color(0xFF283552)
+                                                        else -> Color.White.copy(alpha = 0.85f)
+                                                    }
+                                                )
+                                                .border(
+                                                    width = 1.dp,
+                                                    color = if (isListening) colors.error.copy(alpha = 0.45f)
+                                                    else colors.border.copy(alpha = 0.65f),
+                                                    shape = RoundedCornerShape(12.dp)
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isListening) Icons.Default.Mic else Icons.Default.MicNone,
+                                                contentDescription = if (isListening) "Stop voice search" else "Voice search",
+                                                tint = if (isListening) colors.error else colors.textPrimary,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    // Optional manual Paste chip (reads clipboard ONLY on tap)
-                    val showClipboardPaste = onPasteClipboardClick != null &&
-                        isFocused && query.isEmpty() && !isListening
-                    if (showClipboardPaste) {
-                        LazyRow(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            item(key = "paste_clipboard_chip", contentType = "action_chip") {
-                                NeoDashedChip(
-                                    label = "Paste",
-                                    onClick = {
-                                        performConfiguredHaptic(view, uiConfig.hapticStrength)
-                                        onPasteClipboardClick?.invoke()
-                                    },
-                                    modifier = Modifier.testTag("paste_clipboard_chip"),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                                )
+                        // Optional manual Paste chip (reads clipboard ONLY on tap)
+                        val showClipboardPaste = onPasteClipboardClick != null &&
+                            isFocused && query.isEmpty() && !isListening
+                        if (showClipboardPaste) {
+                            LazyRow(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                item(key = "paste_clipboard_chip", contentType = "action_chip") {
+                                    NeoDashedChip(
+                                        label = "Paste",
+                                        onClick = {
+                                            performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                            onPasteClipboardClick?.invoke()
+                                        },
+                                        modifier = Modifier.testTag("paste_clipboard_chip"),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
                             }
                         }
-                    }
 
-                    // Autocomplete suggestions (unchanged behavior & list)
-                    AnimatedVisibility(
-                        visible = showAutocompleteDropdown &&
-                            query.trim().length >= 2 &&
-                            !isListening,
-                        enter = fadeIn(tween(140)) + expandVertically(tween(160)),
-                        exit = fadeOut(tween(100)) + shrinkVertically(tween(120))
-                    ) {
-                        SearchAutocompleteDropdown(
-                            query = query,
-                            suggestions = autocompleteSuggestions,
-                            isLiveSearching = isLiveAutocompleteLoading,
-                            onSelect = onAutocompleteSelect,
-                            onSearchDirect = onAutocompleteSearchDirect,
-                            onDismiss = onDismissAutocomplete,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 8.dp)
+                        // Autocomplete suggestions (unchanged behavior & list)
+                        AnimatedVisibility(
+                            visible = showAutocompleteDropdown &&
+                                query.trim().length >= 2 &&
+                                !isListening,
+                            enter = fadeIn(tween(140)) + expandVertically(tween(160)),
+                            exit = fadeOut(tween(100)) + shrinkVertically(tween(120))
+                        ) {
+                            SearchAutocompleteDropdown(
+                                query = query,
+                                suggestions = autocompleteSuggestions,
+                                isLiveSearching = isLiveAutocompleteLoading,
+                                onSelect = onAutocompleteSelect,
+                                onSearchDirect = onAutocompleteSearchDirect,
+                                onDismiss = onDismissAutocomplete,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 8.dp)
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        // Full-width 56.dp pill gradient "Find glass" button
+                        PremiumPrimaryButton(
+                            text = "Find glass",
+                            leadingIcon = Icons.Default.Search,
+                            onClick = {
+                                focusManager.clearFocus()
+                                onSearch()
+                            },
+                            height = 56.dp,
+                            cornerRadius = 28.dp,
+                            modifier = Modifier.testTag("search_button")
                         )
                     }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    // Full-width 56.dp gradient "Find glass" button with soft blue glow
-                    PremiumPrimaryButton(
-                        text = "Find glass",
-                        leadingIcon = Icons.Default.Search,
-                        onClick = {
-                            focusManager.clearFocus()
-                            onSearch()
-                        },
-                        height = 56.dp,
-                        cornerRadius = 16.dp,
-                        modifier = Modifier.testTag("search_button")
-                    )
 
                     if (didYouMeanSuggestions.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(14.dp))

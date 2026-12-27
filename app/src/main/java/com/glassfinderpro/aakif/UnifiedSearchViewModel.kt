@@ -478,6 +478,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         }
 
         autocompleteJob = viewModelScope.launch(Dispatchers.IO + safeHandler) {
+            delay(65L)
             val expandedLookup = ExactModelMatcher.expandQueryForAutocomplete(trimmed)
             val cachedPrimary = gsmArenaRepository.searchCachedAutocomplete(
                 query = expandedLookup,

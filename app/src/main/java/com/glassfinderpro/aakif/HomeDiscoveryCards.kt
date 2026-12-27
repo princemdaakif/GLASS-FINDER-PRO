@@ -220,10 +220,9 @@ internal fun PhoneUpdatesHomeCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (colors.isDark) Color(0xFF0A101E) else colors.background.copy(alpha = 0.75f))
-                    .border(1.dp, colors.border.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
-                    .padding(3.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (colors.isDark) Color(0xFF0E1525) else colors.secondaryCard)
+                    .padding(4.dp)
                     .testTag("phone_updates_tabs_row")
             ) {
                 Row(
@@ -593,7 +592,7 @@ private fun CompactPhoneUpdateRowContainer(
     val rowBg = if (colors.isDark && !colors.isAmoled) {
         Brush.verticalGradient(listOf(PremiumTileTop, PremiumTileBottom))
     } else {
-        Brush.verticalGradient(listOf(colors.secondaryCard, colors.secondaryCard))
+        Brush.verticalGradient(listOf(colors.secondaryCard.copy(alpha = 0.72f), colors.secondaryCard.copy(alpha = 0.72f)))
     }
 
     Box(
@@ -606,7 +605,7 @@ private fun CompactPhoneUpdateRowContainer(
             }
             .clip(shape)
             .background(rowBg)
-            .border(1.dp, colors.border.copy(alpha = 0.78f), shape)
+            .border(1.dp, colors.border.copy(alpha = if (colors.isDark) 0.78f else 0.55f), shape)
             .clickable(
                 interactionSource = interactionSource,
                 indication = androidx.compose.material3.ripple(color = colors.accent.copy(alpha = 0.16f)),
@@ -1617,7 +1616,11 @@ fun BestDealsViewAllScreen(
                     }
                 }
 
-                items(rows.size) { rowIndex ->
+                items(
+                    count = rows.size,
+                    key = { rowIndex -> "best_deal_row_${rows[rowIndex].firstOrNull()?.modelName ?: rowIndex}_$rowIndex" },
+                    contentType = { "best_deal_row" }
+                ) { rowIndex ->
                     val rowDeals = rows[rowIndex]
                     Row(
                         modifier = Modifier.fillMaxWidth(),
