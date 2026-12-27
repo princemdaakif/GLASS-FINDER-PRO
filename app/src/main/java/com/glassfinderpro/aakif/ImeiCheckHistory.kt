@@ -58,8 +58,6 @@ interface ImeiCheckDao {
  */
 object ImeiUrlPolicy {
     const val IMEI_INFO_HOME_URL = "https://www.imei.info/"
-    private const val FALLBACK_CHROME_MOBILE_UA =
-        "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
     fun isAllowedHttpsUrl(rawUrl: String?): Boolean {
         val candidate = rawUrl?.trim().orEmpty()
@@ -72,37 +70,6 @@ object ImeiUrlPolicy {
         } catch (_: Throwable) {
             false
         }
-    }
-
-    /**
-     * Removes Android embedded WebView markers (`; wv` and `Version/4.0`) while keeping
-     * the device's real Android & Chromium tokens so standard sites do not flag WebView.
-     */
-    fun sanitizeChromeMobileUserAgent(defaultUserAgent: String?): String {
-        val raw = defaultUserAgent?.trim().orEmpty()
-        if (raw.isBlank()) return FALLBACK_CHROME_MOBILE_UA
-        val cleaned = raw
-            .replace(Regex(""";\s*wv(?=\))"""), "")
-            .replace(Regex("""\bVersion/\d+(?:\.\d+)*\s*"""), "")
-            .replace(Regex("""\s{2,}"""), " ")
-            .trim()
-        return if (cleaned.contains("AppleWebKit", ignoreCase = true)) {
-            cleaned
-        } else {
-            FALLBACK_CHROME_MOBILE_UA
-        }
-    }
-
-    /**
-     * Identifies Cloudflare's explicit "Sorry, you have been blocked" page title without
-     * treating solvable JS/Turnstile challenges ("Just a moment...") as blocked.
-     */
-    fun isCloudflareBlockTitle(pageTitle: String?): Boolean {
-        val title = pageTitle?.trim()?.lowercase(Locale.US).orEmpty()
-        if (title.isEmpty()) return false
-        return title.contains("attention required") ||
-            title.contains("you have been blocked") ||
-            title.contains("access denied")
     }
 }
 

@@ -1,19 +1,8 @@
 package com.glassfinderpro.aakif
 
-import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
 import android.net.Uri
-import android.view.MotionEvent
-import android.view.ViewGroup
-import android.webkit.CookieManager
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceError
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -34,7 +23,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
@@ -49,7 +37,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -59,7 +46,6 @@ import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
@@ -70,19 +56,14 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -108,7 +89,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -117,7 +97,6 @@ import coil.request.ImageRequest
 import com.glassfinderpro.aakif.ui.PremiumGradientCard
 import com.glassfinderpro.aakif.ui.theme.InterFontFamily
 import com.glassfinderpro.aakif.ui.theme.NeoTheme
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.text.SimpleDateFormat
@@ -144,6 +123,7 @@ fun ImeiCheckScreen(
     onSearchModelInGlass: (String) -> Unit,
     onBack: () -> Unit,
     bottomSafePaddingOverride: Dp? = null,
+    onLaunchExternalUrl: ((Context, String) -> Boolean)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -158,16 +138,7 @@ fun ImeiCheckScreen(
 
     var imeiInput by rememberSaveable { mutableStateOf("") }
     var showScannerDialog by remember { mutableStateOf(false) }
-
-    var isCheckingActive by rememberSaveable { mutableStateOf(false) }
-    var elapsedSeconds by rememberSaveable { mutableIntStateOf(0) }
-    var pageLoadProgress by remember { mutableIntStateOf(0) }
-    var currentWebUrl by remember { mutableStateOf(ImeiUrlPolicy.IMEI_INFO_HOME_URL) }
-    var canGoBack by remember { mutableStateOf(false) }
-    var webErrorMessage by remember { mutableStateOf<String?>(null) }
-    var cloudflareBlockedDetected by remember { mutableStateOf(false) }
-    var webReloadNonce by remember { mutableIntStateOf(0) }
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var offlineErrorMessage by remember { mutableStateOf<String?>(null) }
 
     var showSaveDialog by remember { mutableStateOf(false) }
     var historySearchQuery by rememberSaveable { mutableStateOf("") }
@@ -184,28 +155,22 @@ fun ImeiCheckScreen(
     val navBottom = bottomSafePaddingOverride
         ?: WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-    // Live elapsed timer (MM:SS) while checking on imei.info
-    LaunchedEffect(isCheckingActive, webErrorMessage) {
-        if (isCheckingActive && webErrorMessage == null) {
-            while (true) {
-                delay(1000L)
-                elapsedSeconds += 1
-            }
-        }
-    }
-
-    // System back steps back inside WebView history before exiting IMEI Check
-    BackHandler(enabled = isCheckingActive && canGoBack) {
-        val wv = webViewRef
-        if (wv != null && wv.canGoBack()) {
-            wv.goBack()
-        } else {
-            canGoBack = false
-        }
-    }
-
-    BackHandler(enabled = !(isCheckingActive && canGoBack)) {
+    BackHandler {
         onBack()
+    }
+
+    fun openExternalImeiCheck() {
+        val url = ImeiUrlPolicy.IMEI_INFO_HOME_URL
+        if (!ImeiUrlPolicy.isAllowedHttpsUrl(url)) {
+            showSnackbar("Blocked non-HTTPS link for security")
+            return
+        }
+        val launched = onLaunchExternalUrl?.invoke(context, url) ?: openImeiInfoInBrowser(context, url)
+        if (launched) {
+            showSnackbar("IMEI copied. Paste it, then complete the check.")
+        } else {
+            showSnackbar("No browser app found to open imei.info")
+        }
     }
 
     fun startFreeCheck() {
@@ -221,79 +186,15 @@ fun ImeiCheckScreen(
         }
 
         clipboard.setText(AnnotatedString(cleanImei))
-        elapsedSeconds = 0
-        pageLoadProgress = 0
-        isCheckingActive = true
 
         if (!isOnline) {
-            webErrorMessage = "No internet connection. Connect to Wi-Fi or mobile data and tap Try again."
+            offlineErrorMessage = "No internet connection. Connect to Wi-Fi or mobile data and tap Try again."
             showSnackbar("IMEI copied. Connect to internet to open imei.info.")
             return
         }
 
-        webErrorMessage = null
-        cloudflareBlockedDetected = false
-        currentWebUrl = ImeiUrlPolicy.IMEI_INFO_HOME_URL
-        webReloadNonce += 1
-        showSnackbar("IMEI copied — paste it below on imei.info")
-    }
-
-    fun cancelChecking() {
-        runCatching { webViewRef?.stopLoading() }
-        isCheckingActive = false
-        elapsedSeconds = 0
-        pageLoadProgress = 0
-        canGoBack = false
-        webErrorMessage = null
-        cloudflareBlockedDetected = false
-    }
-
-    fun retryWebLoad() {
-        if (!isOnline) {
-            webErrorMessage = "Still offline. Connect to internet and tap Try again."
-            return
-        }
-        elapsedSeconds = 0
-        pageLoadProgress = 0
-        webErrorMessage = null
-        cloudflareBlockedDetected = false
-        isCheckingActive = true
-        currentWebUrl = ImeiUrlPolicy.IMEI_INFO_HOME_URL
-        webReloadNonce += 1
-    }
-
-    fun openImeiInChromeBrowser() {
-        val targetUrl = currentWebUrl.takeIf { ImeiUrlPolicy.isAllowedHttpsUrl(it) }
-            ?: ImeiUrlPolicy.IMEI_INFO_HOME_URL
-        if (cleanImei.length == 15) {
-            clipboard.setText(AnnotatedString(cleanImei))
-        }
-        val uri = Uri.parse(targetUrl)
-        val launched = runCatching {
-            CustomTabsIntent.Builder()
-                .setShowTitle(true)
-                .setUrlBarHidingEnabled(false)
-                .build()
-                .launchUrl(context, uri)
-        }.isSuccess || runCatching {
-            context.startActivity(
-                Intent(Intent.ACTION_VIEW, uri).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-            )
-        }.isSuccess
-
-        if (launched) {
-            showSnackbar(
-                if (cleanImei.length == 15) {
-                    "IMEI copied — paste in Chrome, then press Back to save result"
-                } else {
-                    "Opened imei.info in Chrome — press Back when done"
-                }
-            )
-        } else {
-            showSnackbar("No browser app found to open imei.info")
-        }
+        offlineErrorMessage = null
+        openExternalImeiCheck()
     }
 
     val fieldBg = if (colors.isDark && !colors.isAmoled) Color(0xFF1F2A42) else colors.secondaryCard
@@ -517,321 +418,100 @@ fun ImeiCheckScreen(
                 }
             }
 
-            // Card 2: Checking on imei.info (Visible WebView, Timer, Honest Progress, Cancel & Save result)
-            item(key = "imei_webview_card") {
+            // Card 2: Offline notice (if needed) + Save result CTA
+            item(key = "imei_save_result_card") {
                 PremiumGradientCard(
                     cornerRadius = 26.dp,
                     contentPadding = PaddingValues(18.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("imei_website_card")
+                        .testTag("imei_save_card")
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text(
-                                text = "Checking on imei.info",
-                                style = imeiTextStyle(17.5f, FontWeight.Bold, colors.textPrimary),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
+                            Icon(
+                                imageVector = Icons.Rounded.OpenInBrowser,
+                                contentDescription = null,
+                                tint = colors.accent,
+                                modifier = Modifier.size(20.dp)
                             )
                             Text(
-                                text = formatElapsedMmSs(elapsedSeconds),
-                                style = imeiTextStyle(15f, FontWeight.SemiBold, colors.accent, tabular = true),
-                                modifier = Modifier.testTag("imei_elapsed_timer")
+                                text = "Complete & save check",
+                                style = imeiTextStyle(17f, FontWeight.Bold, colors.textPrimary)
                             )
-                        }
-
-                        // Honest progress bar: real page load progress while loading, indeterminate moving bar during check wait
-                        when {
-                            isCheckingActive && webErrorMessage == null && pageLoadProgress in 1..99 -> {
-                                LinearProgressIndicator(
-                                    progress = { pageLoadProgress / 100f },
-                                    color = colors.accent,
-                                    trackColor = fieldBg,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(6.dp)
-                                        .clip(CircleShape)
-                                )
-                            }
-                            isCheckingActive && webErrorMessage == null -> {
-                                LinearProgressIndicator(
-                                    color = colors.accent,
-                                    trackColor = fieldBg,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(6.dp)
-                                        .clip(CircleShape)
-                                )
-                            }
-                            else -> {
-                                LinearProgressIndicator(
-                                    progress = { 0f },
-                                    color = colors.accent,
-                                    trackColor = fieldBg,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(6.dp)
-                                        .clip(CircleShape)
-                                )
-                            }
                         }
 
                         Text(
-                            text = "Free check usually takes 10 seconds to 1 minute",
-                            style = imeiTextStyle(12.5f, color = colors.textSecondary),
-                            modifier = Modifier.testTag("imei_wait_hint")
+                            text = "Tap Check free to copy your IMEI and open imei.info in your browser. When you return, tap Save result to record phone model, notes & a screenshot.",
+                            style = imeiTextStyle(13f, color = colors.textSecondary)
                         )
 
-                        // Visible WebView Container / Error / Idle Frame
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(if (isCheckingActive && webErrorMessage == null) 380.dp else 240.dp)
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(fieldBg)
-                                .border(
-                                    width = 1.dp,
-                                    color = colors.border.copy(alpha = if (colors.isDark) 0.7f else 0.5f),
-                                    shape = RoundedCornerShape(18.dp)
+                        if (offlineErrorMessage != null) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(colors.error.copy(alpha = 0.12f))
+                                    .border(1.dp, colors.error.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
+                                    .padding(14.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.WifiOff,
+                                    contentDescription = null,
+                                    tint = colors.error,
+                                    modifier = Modifier.size(24.dp)
                                 )
-                                .testTag("imei_webview_container"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            when {
-                                webErrorMessage != null -> {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(20.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.WifiOff,
-                                            contentDescription = null,
-                                            tint = colors.error,
-                                            modifier = Modifier.size(32.dp)
-                                        )
-                                        Text(
-                                            text = webErrorMessage ?: "Unable to load imei.info",
-                                            style = imeiTextStyle(13f, FontWeight.Medium, colors.textPrimary),
-                                            textAlign = TextAlign.Center
-                                        )
-                                        Button(
-                                            onClick = { retryWebLoad() },
-                                            shape = CircleShape,
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = colors.accent,
-                                                contentColor = Color.White
-                                            ),
-                                            modifier = Modifier
-                                                .heightIn(min = 48.dp)
-                                                .testTag("imei_retry_button")
-                                        ) {
-                                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(17.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("Try again", fontWeight = FontWeight.SemiBold)
-                                        }
-                                    }
-                                }
-
-                                isCheckingActive -> {
-                                    Column(modifier = Modifier.fillMaxSize()) {
-                                        // Minimal HTTPS + Back + Reload bar (never hides page/ads)
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .background(colors.card.copy(alpha = 0.92f))
-                                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            IconButton(
-                                                onClick = { webViewRef?.goBack() },
-                                                enabled = canGoBack,
-                                                modifier = Modifier.testTag("imei_web_back_btn")
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                                    contentDescription = "Website back",
-                                                    tint = if (canGoBack) colors.textPrimary else colors.textSecondary.copy(alpha = 0.35f),
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-                                            Icon(
-                                                imageVector = Icons.Rounded.Lock,
-                                                contentDescription = "HTTPS",
-                                                tint = emerald,
-                                                modifier = Modifier.size(14.dp)
-                                            )
-                                            Spacer(Modifier.width(5.dp))
-                                            Text(
-                                                text = currentWebUrl.removePrefix("https://").substringBefore("/").ifBlank { "www.imei.info" },
-                                                style = imeiTextStyle(11.5f, FontWeight.Medium, colors.textSecondary),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            if (cleanImei.length == 15) {
-                                                TextButton(
-                                                    onClick = {
-                                                        clipboard.setText(AnnotatedString(cleanImei))
-                                                        showSnackbar("IMEI copied")
-                                                    },
-                                                    modifier = Modifier.heightIn(min = 48.dp)
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.ContentCopy,
-                                                        contentDescription = "Copy IMEI",
-                                                        tint = colors.accent,
-                                                        modifier = Modifier.size(15.dp)
-                                                    )
-                                                    Spacer(Modifier.width(4.dp))
-                                                    Text("Copy", style = imeiTextStyle(11.5f, FontWeight.SemiBold, colors.accent))
-                                                }
-                                            }
-                                            IconButton(
-                                                onClick = { openImeiInChromeBrowser() },
-                                                modifier = Modifier.testTag("imei_web_open_browser_btn")
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.OpenInBrowser,
-                                                    contentDescription = "Open in Chrome browser",
-                                                    tint = colors.accent,
-                                                    modifier = Modifier.size(19.dp)
-                                                )
-                                            }
-                                            IconButton(
-                                                onClick = { retryWebLoad() },
-                                                modifier = Modifier.testTag("imei_web_reload_btn")
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Refresh,
-                                                    contentDescription = "Reload page",
-                                                    tint = colors.textPrimary,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-                                        }
-
-                                        if (cloudflareBlockedDetected) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .background(colors.error.copy(alpha = 0.14f))
-                                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                Text(
-                                                    text = "Blocked in WebView. Open in Chrome or switch network:",
-                                                    style = imeiTextStyle(11.5f, FontWeight.Medium, colors.textPrimary),
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                                Surface(
-                                                    onClick = { openImeiInChromeBrowser() },
-                                                    shape = CircleShape,
-                                                    color = colors.accent,
-                                                    modifier = Modifier
-                                                        .minimumInteractiveComponentSize()
-                                                        .testTag("imei_open_in_chrome_banner_btn")
-                                                ) {
-                                                    Text(
-                                                        text = "Open in Chrome",
-                                                        style = imeiTextStyle(11.5f, FontWeight.SemiBold, Color.White),
-                                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
-
-                                        ImeiVisibleWebView(
-                                            reloadNonce = webReloadNonce,
-                                            onProgressChanged = { progress -> pageLoadProgress = progress },
-                                            onUrlChanged = { url, backAvailable ->
-                                                currentWebUrl = url
-                                                canGoBack = backAvailable
-                                            },
-                                            onBlockedNonHttps = {
-                                                showSnackbar("Blocked non-HTTPS link for security")
-                                            },
-                                            onCloudflareBlocked = { blocked ->
-                                                cloudflareBlockedDetected = blocked
-                                            },
-                                            onPageError = { err ->
-                                                webErrorMessage = err
-                                            },
-                                            onWebViewReady = { wv -> webViewRef = wv },
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .weight(1f)
-                                        )
-                                    }
-                                }
-
-                                else -> {
-                                    Text(
-                                        text = "Website page\nSolve captcha here if asked",
-                                        style = imeiTextStyle(14f, FontWeight.Medium, colors.textSecondary),
-                                        textAlign = TextAlign.Center,
-                                        modifier = Modifier.padding(horizontal = 24.dp)
-                                    )
+                                Text(
+                                    text = offlineErrorMessage.orEmpty(),
+                                    style = imeiTextStyle(12.5f, FontWeight.Medium, colors.textPrimary),
+                                    textAlign = TextAlign.Center
+                                )
+                                Button(
+                                    onClick = { startFreeCheck() },
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = colors.accent,
+                                        contentColor = Color.White
+                                    ),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("imei_retry_button")
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Try again", fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         }
 
-                        // Cancel & Save result pill row
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        Surface(
+                            onClick = {
+                                focusManager.clearFocus()
+                                keyboard?.hide()
+                                showSaveDialog = true
+                            },
+                            shape = CircleShape,
+                            color = tonalBtnBg,
+                            border = BorderStroke(1.dp, colors.border.copy(alpha = if (colors.isDark) 0.7f else 0.55f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 50.dp)
+                                .testTag("imei_save_result_button")
                         ) {
-                            Surface(
-                                onClick = { cancelChecking() },
-                                shape = CircleShape,
-                                color = tonalBtnBg,
-                                border = BorderStroke(1.dp, colors.border.copy(alpha = if (colors.isDark) 0.7f else 0.55f)),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .testTag("imei_cancel_button")
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
                             ) {
-                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)) {
-                                    Text(
-                                        text = "Cancel",
-                                        style = imeiTextStyle(14.5f, FontWeight.SemiBold, colors.textPrimary),
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-
-                            Surface(
-                                onClick = {
-                                    focusManager.clearFocus()
-                                    keyboard?.hide()
-                                    showSaveDialog = true
-                                },
-                                shape = CircleShape,
-                                color = tonalBtnBg,
-                                border = BorderStroke(1.dp, colors.border.copy(alpha = if (colors.isDark) 0.7f else 0.55f)),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .testTag("imei_save_result_button")
-                            ) {
-                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)) {
-                                    Text(
-                                        text = "Save result",
-                                        style = imeiTextStyle(14.5f, FontWeight.SemiBold, colors.textPrimary),
-                                        maxLines = 1
-                                    )
-                                }
+                                Text(
+                                    text = "Save result",
+                                    style = imeiTextStyle(15f, FontWeight.SemiBold, colors.textPrimary),
+                                    maxLines = 1
+                                )
                             }
                         }
                     }
@@ -1035,162 +715,21 @@ fun ImeiCheckScreen(
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
-@Composable
-private fun ImeiVisibleWebView(
-    reloadNonce: Int,
-    onProgressChanged: (Int) -> Unit,
-    onUrlChanged: (url: String, canGoBack: Boolean) -> Unit,
-    onBlockedNonHttps: () -> Unit,
-    onCloudflareBlocked: (Boolean) -> Unit,
-    onPageError: (String) -> Unit,
-    onWebViewReady: (WebView) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val context = LocalContext.current
-    var webViewInstance by remember { mutableStateOf<WebView?>(null) }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            webViewInstance?.let { wv ->
-                runCatching { CookieManager.getInstance().flush() }
-                runCatching { wv.stopLoading() }
-                runCatching { (wv.parent as? ViewGroup)?.removeView(wv) }
-                runCatching { wv.destroy() }
+private fun openImeiInfoInBrowser(context: Context, url: String): Boolean {
+    val uri = Uri.parse(url)
+    return runCatching {
+        CustomTabsIntent.Builder()
+            .setShowTitle(true)
+            .setUrlBarHidingEnabled(false)
+            .build()
+            .launchUrl(context, uri)
+    }.isSuccess || runCatching {
+        context.startActivity(
+            Intent(Intent.ACTION_VIEW, uri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            webViewInstance = null
-        }
-    }
-
-    LaunchedEffect(reloadNonce, webViewInstance) {
-        val wv = webViewInstance ?: return@LaunchedEffect
-        if (reloadNonce > 0) {
-            wv.loadUrl(ImeiUrlPolicy.IMEI_INFO_HOME_URL)
-        }
-    }
-
-    AndroidView(
-        factory = {
-            WebView(context).apply {
-                layoutParams = ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-                settings.apply {
-                    javaScriptEnabled = true
-                    domStorageEnabled = true
-                    databaseEnabled = true
-                    cacheMode = WebSettings.LOAD_DEFAULT
-                    userAgentString = ImeiUrlPolicy.sanitizeChromeMobileUserAgent(userAgentString)
-                    loadsImagesAutomatically = true
-                    builtInZoomControls = true
-                    displayZoomControls = false
-                    useWideViewPort = true
-                    loadWithOverviewMode = true
-                    javaScriptCanOpenWindowsAutomatically = true
-                    setSupportMultipleWindows(false)
-                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                    allowFileAccess = false
-                    allowContentAccess = false
-                }
-                val wv = this
-                CookieManager.getInstance().apply {
-                    setAcceptCookie(true)
-                    setAcceptThirdPartyCookies(wv, true)
-                }
-
-                // Allow vertical & pinch gestures inside imei.info without outer LazyColumn stealing touches
-                setOnTouchListener { view, event ->
-                    when (event.actionMasked) {
-                        MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
-                            view.parent?.requestDisallowInterceptTouchEvent(true)
-                        }
-                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                            view.parent?.requestDisallowInterceptTouchEvent(false)
-                        }
-                    }
-                    false
-                }
-
-                webChromeClient = object : WebChromeClient() {
-                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                        onProgressChanged(newProgress.coerceIn(0, 100))
-                        onUrlChanged(
-                            view?.url ?: ImeiUrlPolicy.IMEI_INFO_HOME_URL,
-                            view?.canGoBack() == true
-                        )
-                    }
-                }
-
-                webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(
-                        view: WebView?,
-                        request: WebResourceRequest?
-                    ): Boolean {
-                        val target = request?.url?.toString().orEmpty()
-                        if (!ImeiUrlPolicy.isAllowedHttpsUrl(target)) {
-                            onBlockedNonHttps()
-                            return true
-                        }
-                        return false
-                    }
-
-                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                        val current = url.orEmpty()
-                        if (current.isNotBlank() && !ImeiUrlPolicy.isAllowedHttpsUrl(current)) {
-                            view?.stopLoading()
-                            onBlockedNonHttps()
-                            return
-                        }
-                        onCloudflareBlocked(false)
-                        onUrlChanged(current.ifBlank { ImeiUrlPolicy.IMEI_INFO_HOME_URL }, view?.canGoBack() == true)
-                    }
-
-                    override fun onPageFinished(view: WebView?, url: String?) {
-                        runCatching { CookieManager.getInstance().flush() }
-                        onProgressChanged(100)
-                        if (ImeiUrlPolicy.isCloudflareBlockTitle(view?.title)) {
-                            onCloudflareBlocked(true)
-                        }
-                        onUrlChanged(url ?: ImeiUrlPolicy.IMEI_INFO_HOME_URL, view?.canGoBack() == true)
-                    }
-
-                    override fun onReceivedHttpError(
-                        view: WebView?,
-                        request: WebResourceRequest?,
-                        errorResponse: WebResourceResponse?
-                    ) {
-                        if (request?.isForMainFrame == true && errorResponse?.statusCode == 403) {
-                            onCloudflareBlocked(true)
-                        }
-                    }
-
-                    override fun onReceivedError(
-                        view: WebView?,
-                        request: WebResourceRequest?,
-                        error: WebResourceError?
-                    ) {
-                        if (request?.isForMainFrame == true) {
-                            val desc = error?.description?.toString().orEmpty()
-                            val msg = if (desc.contains("ERR_INTERNET_DISCONNECTED", ignoreCase = true) ||
-                                desc.contains("ERR_NAME_NOT_RESOLVED", ignoreCase = true)
-                            ) {
-                                "No internet connection. Connect to Wi-Fi or mobile data and tap Try again."
-                            } else {
-                                "Couldn't load imei.info ($desc). Tap Try again."
-                            }
-                            onPageError(msg)
-                        }
-                    }
-                }
-
-                webViewInstance = this
-                onWebViewReady(this)
-                loadUrl(ImeiUrlPolicy.IMEI_INFO_HOME_URL)
-            }
-        },
-        modifier = modifier
-    )
+        )
+    }.isSuccess
 }
 
 @Composable

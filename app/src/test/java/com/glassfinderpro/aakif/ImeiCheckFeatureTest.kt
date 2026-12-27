@@ -1,6 +1,9 @@
 package com.glassfinderpro.aakif
 
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -62,21 +65,6 @@ class ImeiCheckFeatureTest {
         assertFalse(ImeiUrlPolicy.isAllowedHttpsUrl("javascript:alert(1)"))
         assertFalse(ImeiUrlPolicy.isAllowedHttpsUrl("file:///sdcard/test.html"))
         assertFalse(ImeiUrlPolicy.isAllowedHttpsUrl("intent://scan/#Intent;end"))
-    }
-
-    @Test
-    fun imeiUrlPolicy_sanitizesWebViewUserAgent_andDetectsCloudflareBlock() {
-        val rawWvUa =
-            "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP2A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.6778.200 Mobile Safari/537.36"
-        val cleanUa = ImeiUrlPolicy.sanitizeChromeMobileUserAgent(rawWvUa)
-        assertFalse(cleanUa.contains("; wv"))
-        assertFalse(cleanUa.contains("Version/4.0"))
-        assertTrue(cleanUa.contains("Chrome/131.0.6778.200"))
-
-        assertTrue(ImeiUrlPolicy.isCloudflareBlockTitle("Attention Required! | Cloudflare"))
-        assertTrue(ImeiUrlPolicy.isCloudflareBlockTitle("Sorry, you have been blocked"))
-        assertFalse(ImeiUrlPolicy.isCloudflareBlockTitle("Just a moment..."))
-        assertFalse(ImeiUrlPolicy.isCloudflareBlockTitle("IMEI.info: Check IMEI Number"))
     }
 
     @Test
@@ -199,21 +187,27 @@ class ImeiCheckFeatureTest {
     }
 
     @Test
-    fun imeiScreen_validatesLuhn_copiesOnCheckFree_andHandlesOfflineRetry() {
-        var snackbars = mutableListOf<String>()
+    fun imeiScreen_validatesLuhn_copiesAndOpensCustomTabs_andOpensSaveResult() {
+        val snackbars = mutableListOf<String>()
         var copiedImei: String? = null
+        var launchedUrl: String? = null
+        var onlineState by mutableStateOf(false)
 
         composeRule.setContent {
             val clip = LocalClipboardManager.current
             MyApplicationTheme(themeMode = AppThemeMode.PRO_DARK.key) {
                 ImeiCheckScreen(
-                    isOnline = false,
+                    isOnline = onlineState,
                     showSnackbar = { msg ->
                         snackbars.add(msg)
                         copiedImei = clip.getText()?.text
                     },
                     onSearchModelInGlass = {},
-                    onBack = {}
+                    onBack = {},
+                    onLaunchExternalUrl = { _, url ->
+                        launchedUrl = url
+                        true
+                    }
                 )
             }
         }
@@ -221,8 +215,6 @@ class ImeiCheckFeatureTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Enter or scan IMEI").assertIsDisplayed()
         composeRule.onNodeWithTag("imei_dial_tip").assertIsDisplayed()
-        composeRule.onNodeWithTag("imei_wait_hint").assertIsDisplayed()
-        composeRule.onNodeWithTag("imei_elapsed_timer").assertIsDisplayed()
 
         // Type invalid 15-digit IMEI
         composeRule.onNodeWithTag("imei_number_input").performTextInput("490154203237519")
@@ -233,21 +225,28 @@ class ImeiCheckFeatureTest {
         composeRule.onNodeWithTag("imei_number_input").performTextInput("490154203237518")
         composeRule.onNodeWithText("Valid 15-digit IMEI (Luhn verified)").assertIsDisplayed()
 
-        // Tap Check free -> copies IMEI and shows offline Try again state cleanly
+        // Offline Check free -> copies IMEI and shows Try again banner without launching browser
         composeRule.onNodeWithTag("imei_check_free_button").performClick()
         composeRule.waitForIdle()
         assertEquals("490154203237518", copiedImei)
+        assertNull(launchedUrl)
         composeRule.onNodeWithTag("imei_retry_button").assertIsDisplayed()
 
-        // Tap Cancel -> resets back to idle Website page view
-        composeRule.onNodeWithTag("imei_cancel_button").performClick()
+        // Come back online and tap Try again -> opens https://www.imei.info/ in Custom Tabs with exact prompt
+        onlineState = true
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Website page\nSolve captcha here if asked").assertIsDisplayed()
+        composeRule.onNodeWithTag("imei_retry_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals("https://www.imei.info/", launchedUrl)
+        assertEquals("IMEI copied. Paste it, then complete the check.", snackbars.last())
+        composeRule.onNodeWithText("490154203237518").assertIsDisplayed()
 
         // Tap Save result -> opens modal with Model, Notes, Attach screenshot
         composeRule.onNodeWithTag("imei_save_result_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("save_imei_result_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("save_imei_model_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("save_imei_notes_input").assertIsDisplayed()
         composeRule.onNodeWithTag("save_imei_attach_screenshot_btn").assertIsDisplayed()
     }
 }
