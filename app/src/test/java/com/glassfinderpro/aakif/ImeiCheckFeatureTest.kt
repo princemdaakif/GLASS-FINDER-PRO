@@ -65,6 +65,21 @@ class ImeiCheckFeatureTest {
     }
 
     @Test
+    fun imeiUrlPolicy_sanitizesWebViewUserAgent_andDetectsCloudflareBlock() {
+        val rawWvUa =
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP2A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.6778.200 Mobile Safari/537.36"
+        val cleanUa = ImeiUrlPolicy.sanitizeChromeMobileUserAgent(rawWvUa)
+        assertFalse(cleanUa.contains("; wv"))
+        assertFalse(cleanUa.contains("Version/4.0"))
+        assertTrue(cleanUa.contains("Chrome/131.0.6778.200"))
+
+        assertTrue(ImeiUrlPolicy.isCloudflareBlockTitle("Attention Required! | Cloudflare"))
+        assertTrue(ImeiUrlPolicy.isCloudflareBlockTitle("Sorry, you have been blocked"))
+        assertFalse(ImeiUrlPolicy.isCloudflareBlockTitle("Just a moment..."))
+        assertFalse(ImeiUrlPolicy.isCloudflareBlockTitle("IMEI.info: Check IMEI Number"))
+    }
+
+    @Test
     fun roomMigration15To16_preservesRecentSearchesAndSupportsImeiHistory() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val dbName = "test_imei_mig_${System.nanoTime()}.db"

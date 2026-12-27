@@ -1,6 +1,7 @@
 package com.glassfinderpro.aakif
 
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.view.MotionEvent
@@ -9,6 +10,7 @@ import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -16,6 +18,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -57,6 +60,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -161,6 +165,7 @@ fun ImeiCheckScreen(
     var currentWebUrl by remember { mutableStateOf(ImeiUrlPolicy.IMEI_INFO_HOME_URL) }
     var canGoBack by remember { mutableStateOf(false) }
     var webErrorMessage by remember { mutableStateOf<String?>(null) }
+    var cloudflareBlockedDetected by remember { mutableStateOf(false) }
     var webReloadNonce by remember { mutableIntStateOf(0) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
@@ -227,6 +232,7 @@ fun ImeiCheckScreen(
         }
 
         webErrorMessage = null
+        cloudflareBlockedDetected = false
         currentWebUrl = ImeiUrlPolicy.IMEI_INFO_HOME_URL
         webReloadNonce += 1
         showSnackbar("IMEI copied — paste it below on imei.info")
@@ -239,6 +245,7 @@ fun ImeiCheckScreen(
         pageLoadProgress = 0
         canGoBack = false
         webErrorMessage = null
+        cloudflareBlockedDetected = false
     }
 
     fun retryWebLoad() {
@@ -249,9 +256,44 @@ fun ImeiCheckScreen(
         elapsedSeconds = 0
         pageLoadProgress = 0
         webErrorMessage = null
+        cloudflareBlockedDetected = false
         isCheckingActive = true
         currentWebUrl = ImeiUrlPolicy.IMEI_INFO_HOME_URL
         webReloadNonce += 1
+    }
+
+    fun openImeiInChromeBrowser() {
+        val targetUrl = currentWebUrl.takeIf { ImeiUrlPolicy.isAllowedHttpsUrl(it) }
+            ?: ImeiUrlPolicy.IMEI_INFO_HOME_URL
+        if (cleanImei.length == 15) {
+            clipboard.setText(AnnotatedString(cleanImei))
+        }
+        val uri = Uri.parse(targetUrl)
+        val launched = runCatching {
+            CustomTabsIntent.Builder()
+                .setShowTitle(true)
+                .setUrlBarHidingEnabled(false)
+                .build()
+                .launchUrl(context, uri)
+        }.isSuccess || runCatching {
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW, uri).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            )
+        }.isSuccess
+
+        if (launched) {
+            showSnackbar(
+                if (cleanImei.length == 15) {
+                    "IMEI copied — paste in Chrome, then press Back to save result"
+                } else {
+                    "Opened imei.info in Chrome — press Back when done"
+                }
+            )
+        } else {
+            showSnackbar("No browser app found to open imei.info")
+        }
     }
 
     val fieldBg = if (colors.isDark && !colors.isAmoled) Color(0xFF1F2A42) else colors.secondaryCard
@@ -654,6 +696,17 @@ fun ImeiCheckScreen(
                                                 }
                                             }
                                             IconButton(
+                                                onClick = { openImeiInChromeBrowser() },
+                                                modifier = Modifier.testTag("imei_web_open_browser_btn")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.OpenInBrowser,
+                                                    contentDescription = "Open in Chrome browser",
+                                                    tint = colors.accent,
+                                                    modifier = Modifier.size(19.dp)
+                                                )
+                                            }
+                                            IconButton(
                                                 onClick = { retryWebLoad() },
                                                 modifier = Modifier.testTag("imei_web_reload_btn")
                                             ) {
@@ -666,6 +719,39 @@ fun ImeiCheckScreen(
                                             }
                                         }
 
+                                        if (cloudflareBlockedDetected) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .background(colors.error.copy(alpha = 0.14f))
+                                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Blocked in WebView. Open in Chrome or switch network:",
+                                                    style = imeiTextStyle(11.5f, FontWeight.Medium, colors.textPrimary),
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Surface(
+                                                    onClick = { openImeiInChromeBrowser() },
+                                                    shape = CircleShape,
+                                                    color = colors.accent,
+                                                    modifier = Modifier
+                                                        .minimumInteractiveComponentSize()
+                                                        .testTag("imei_open_in_chrome_banner_btn")
+                                                ) {
+                                                    Text(
+                                                        text = "Open in Chrome",
+                                                        style = imeiTextStyle(11.5f, FontWeight.SemiBold, Color.White),
+                                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+
                                         ImeiVisibleWebView(
                                             reloadNonce = webReloadNonce,
                                             onProgressChanged = { progress -> pageLoadProgress = progress },
@@ -675,6 +761,9 @@ fun ImeiCheckScreen(
                                             },
                                             onBlockedNonHttps = {
                                                 showSnackbar("Blocked non-HTTPS link for security")
+                                            },
+                                            onCloudflareBlocked = { blocked ->
+                                                cloudflareBlockedDetected = blocked
                                             },
                                             onPageError = { err ->
                                                 webErrorMessage = err
@@ -953,6 +1042,7 @@ private fun ImeiVisibleWebView(
     onProgressChanged: (Int) -> Unit,
     onUrlChanged: (url: String, canGoBack: Boolean) -> Unit,
     onBlockedNonHttps: () -> Unit,
+    onCloudflareBlocked: (Boolean) -> Unit,
     onPageError: (String) -> Unit,
     onWebViewReady: (WebView) -> Unit,
     modifier: Modifier = Modifier
@@ -989,11 +1079,16 @@ private fun ImeiVisibleWebView(
                 settings.apply {
                     javaScriptEnabled = true
                     domStorageEnabled = true
+                    databaseEnabled = true
+                    cacheMode = WebSettings.LOAD_DEFAULT
+                    userAgentString = ImeiUrlPolicy.sanitizeChromeMobileUserAgent(userAgentString)
                     loadsImagesAutomatically = true
                     builtInZoomControls = true
                     displayZoomControls = false
                     useWideViewPort = true
                     loadWithOverviewMode = true
+                    javaScriptCanOpenWindowsAutomatically = true
+                    setSupportMultipleWindows(false)
                     mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                     allowFileAccess = false
                     allowContentAccess = false
@@ -1047,13 +1142,27 @@ private fun ImeiVisibleWebView(
                             onBlockedNonHttps()
                             return
                         }
+                        onCloudflareBlocked(false)
                         onUrlChanged(current.ifBlank { ImeiUrlPolicy.IMEI_INFO_HOME_URL }, view?.canGoBack() == true)
                     }
 
                     override fun onPageFinished(view: WebView?, url: String?) {
                         runCatching { CookieManager.getInstance().flush() }
                         onProgressChanged(100)
+                        if (ImeiUrlPolicy.isCloudflareBlockTitle(view?.title)) {
+                            onCloudflareBlocked(true)
+                        }
                         onUrlChanged(url ?: ImeiUrlPolicy.IMEI_INFO_HOME_URL, view?.canGoBack() == true)
+                    }
+
+                    override fun onReceivedHttpError(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                        errorResponse: WebResourceResponse?
+                    ) {
+                        if (request?.isForMainFrame == true && errorResponse?.statusCode == 403) {
+                            onCloudflareBlocked(true)
+                        }
                     }
 
                     override fun onReceivedError(
