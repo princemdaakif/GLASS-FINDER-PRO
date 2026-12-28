@@ -45,6 +45,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ImageSearch
@@ -1283,7 +1284,7 @@ private fun MergedResultsActionRow(
             )
             NeoSecondaryButton(
                 text = "WhatsApp",
-                leadingIcon = Icons.Default.Share,
+                leadingIcon = Icons.AutoMirrored.Filled.Chat,
                 onClick = onWhatsApp,
                 modifier = Modifier
                     .weight(1f)

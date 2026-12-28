@@ -1070,6 +1070,12 @@ class MainActivity : ComponentActivity() {
                                             selectSection(AppSection.GLASS_FINDER)
                                             executeUnifiedSearch(modelName)
                                         },
+                                        onSearchModelInParts = { modelName ->
+                                            openSparePart(modelName, SparePartType.DISPLAY)
+                                        },
+                                        onSearchModelInCovers = { modelName ->
+                                            openCoverLookup(modelName, SparePartType.BACK_COVER)
+                                        },
                                         onBack = { showImeiCheck = false }
                                     )
                                 } else if (activeSection != AppSection.GLASS_FINDER) {

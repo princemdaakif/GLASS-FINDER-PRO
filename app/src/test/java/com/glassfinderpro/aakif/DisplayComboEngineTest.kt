@@ -1302,6 +1302,34 @@ class DisplayComboEngineTest {
     }
 
     @Test
+    fun formatShareCompatibilityText_outputsCleanPlainTextWithShopNote() {
+        val result = DisplayComboResult(
+            modelKey = "VIVO T5",
+            displayModel = "Vivo T5",
+            partType = ComboPartType.DISPLAY_COMBO,
+            sparePart = SparePartType.DISPLAY,
+            compatibleModels = listOf(
+                CompatibleComboModel("Vivo T5 Pro", ComboConfidence.DIRECT_FIT, hitCount = 2, tierTag = "Direct")
+            ),
+            partCodes = listOf("V2499", "IP68"),
+            notes = "Match flex revision before installation"
+        )
+        val text = DisplayComboEngine.formatShareCompatibilityText(
+            result = result,
+            visibleModels = result.compatibleModels,
+            shopNote = "Shelf B2 • ₹2200"
+        )
+        assertTrue(text.contains("Vivo T5 — Combo / Display Group"))
+        assertTrue(text.contains("Codes: V2499"))
+        assertFalse(text.contains("IP68"))
+        assertTrue(text.contains("Shop Note: Shelf B2 • ₹2200"))
+        assertTrue(text.contains("1. Vivo T5 Pro [Direct • 2×]"))
+        assertFalse(text.contains("*Vivo T5*"))
+        assertFalse(text.contains("_Glass Finder"))
+        assertTrue(text.contains("— Glass Finder by AAKIF"))
+    }
+
+    @Test
     fun screenshot2_extractionAndAntiCollapseCrossCheck_preservesAll5Models() {
         val bullets = listOf(
             "Vivo V50 5G",

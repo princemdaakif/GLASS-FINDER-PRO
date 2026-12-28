@@ -546,6 +546,7 @@ fun DisplayComboScreen(
     var historyScope by remember { mutableStateOf(UnifiedHistoryCategory.ALL) }
     var historyFilter by remember { mutableStateOf(HistoryPartFilter.ALL) }
     var showClearAllDialog by remember { mutableStateOf(false) }
+    var pendingDeleteHistoryEntry by remember { mutableStateOf<UnifiedHistoryEntry?>(null) }
     var pinnedHistoryKeys by remember { mutableStateOf(HistoryShopStore.loadPinnedKeys(context)) }
     var historyShopNotes by remember { mutableStateOf(HistoryShopStore.loadNotes(context)) }
     var editingNoteEntity by remember { mutableStateOf<DisplayComboEntity?>(null) }
@@ -2607,11 +2608,15 @@ fun DisplayComboScreen(
                                                     showSnackbar("Copied: $name")
                                                 },
                                                 onShare = { filtered, filterMode ->
-                                                    val text = DisplayComboEngine.formatWhatsAppCompatibilityText(
+                                                    val note = historyShopNotes[
+                                                        DisplayComboEngine.buildCacheKey(res.modelKey, res.partType)
+                                                    ].orEmpty()
+                                                    val text = DisplayComboEngine.formatShareCompatibilityText(
                                                         result = res,
                                                         visibleModels = filtered,
                                                         masterSpec = masterSpec,
-                                                        activeFilter = filterMode
+                                                        activeFilter = filterMode,
+                                                        shopNote = note
                                                     )
                                                     val intent = Intent(Intent.ACTION_SEND).apply {
                                                         type = "text/plain"
@@ -2622,7 +2627,8 @@ fun DisplayComboScreen(
                                                             Intent.createChooser(intent, "Share ${res.displayModel} ${res.sparePart.label}")
                                                         )
                                                     }.onFailure {
-                                                        showSnackbar("App not available")
+                                                        clipboard.setText(AnnotatedString(text))
+                                                        showSnackbar("Copied formatted list to clipboard")
                                                     }
                                                 },
                                                 onShareWhatsApp = shareWhatsApp,
@@ -2715,35 +2721,39 @@ fun DisplayComboScreen(
                                     }
                                 },
                                 onDeleteHistoryEntry = { entry ->
-                                    when (entry) {
+                                    pendingDeleteHistoryEntry = entry
+                                },
+                                onShareHistoryEntry = { entry ->
+                                    val (shareText, shareTitle) = when (entry) {
                                         is UnifiedHistoryEntry.PartLookup -> {
-                                            val key = entry.entity.cacheKey
-                                            val updatedPins = pinnedHistoryKeys - key
-                                            val updatedNotes = historyShopNotes - key
-                                            pinnedHistoryKeys = updatedPins
-                                            historyShopNotes = updatedNotes
-                                            HistoryShopStore.savePinnedKeys(context, updatedPins)
-                                            HistoryShopStore.saveNotes(context, updatedNotes)
-                                            scope.launch {
-                                                repository.deleteByCacheKey(key)
-                                            }
-                                        }
-                                        is UnifiedHistoryEntry.GlassSearch -> {
-                                            val q = entry.recent.query
-                                            if (onDeleteGlassRecentSearch != null) {
-                                                onDeleteGlassRecentSearch(q)
-                                            } else {
-                                                scope.launch { db.searchDao().deleteSearch(q) }
-                                            }
+                                            val parsed = DisplayComboEngine.entityToResult(entry.entity, fromCache = true)
+                                            val text = DisplayComboEngine.formatShareCompatibilityText(
+                                                result = parsed,
+                                                visibleModels = parsed.compatibleModels,
+                                                shopNote = entry.noteText
+                                            )
+                                            text to "Share ${parsed.displayModel} ${parsed.sparePart.label}"
                                         }
                                         is UnifiedHistoryEntry.GlassPin -> {
-                                            val id = entry.item.id
-                                            if (onRemovePinnedGlass != null) {
-                                                onRemovePinnedGlass(id)
-                                            } else {
-                                                scope.launch { pinnedStorage.removePin(id) }
-                                            }
+                                            val group = MergedGlassGroup(
+                                                id = entry.item.id,
+                                                glassLabels = listOf(entry.item.subtitle.ifBlank { "Tempered Glass" }),
+                                                models = entry.item.models
+                                            )
+                                            GlassGroupMerger.formatShareText(entry.item.title, listOf(group)) to
+                                                "Share compatible glass models"
                                         }
+                                        is UnifiedHistoryEntry.GlassSearch -> return@DisplayComboHistoryTab
+                                    }
+                                    val intent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, shareText)
+                                    }
+                                    runCatching {
+                                        context.startActivity(Intent.createChooser(intent, shareTitle))
+                                    }.onFailure {
+                                        clipboard.setText(AnnotatedString(shareText))
+                                        showSnackbar("Copied formatted list to clipboard")
                                     }
                                 },
                                 onRequestClearAll = { showClearAllDialog = true }
@@ -2766,6 +2776,74 @@ fun DisplayComboScreen(
                 AiModeWebViewPool.returnLaneToRootHost(captchaLaneIndex)
                 showCaptchaSheet = false
             }
+        )
+    }
+
+    pendingDeleteHistoryEntry?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteHistoryEntry = null },
+            containerColor = colors.card,
+            title = {
+                Text(
+                    text = "Delete saved entry?",
+                    style = partsTextStyle(17f, FontWeight.Bold, colors.textPrimary)
+                )
+            },
+            text = {
+                Text(
+                    text = "Remove \"${entry.title}\" (${entry.badgeLabel}) from your saved history?",
+                    style = partsTextStyle(13.5f, color = colors.textSecondary)
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDeleteHistoryEntry = null
+                        when (entry) {
+                            is UnifiedHistoryEntry.PartLookup -> {
+                                val key = entry.entity.cacheKey
+                                val updatedPins = pinnedHistoryKeys - key
+                                val updatedNotes = historyShopNotes - key
+                                pinnedHistoryKeys = updatedPins
+                                historyShopNotes = updatedNotes
+                                HistoryShopStore.savePinnedKeys(context, updatedPins)
+                                HistoryShopStore.saveNotes(context, updatedNotes)
+                                scope.launch {
+                                    repository.deleteByCacheKey(key)
+                                    showSnackbar("Removed ${entry.title}")
+                                }
+                            }
+                            is UnifiedHistoryEntry.GlassSearch -> {
+                                val q = entry.recent.query
+                                if (onDeleteGlassRecentSearch != null) {
+                                    onDeleteGlassRecentSearch(q)
+                                } else {
+                                    scope.launch { db.searchDao().deleteSearch(q) }
+                                }
+                                showSnackbar("Removed $q")
+                            }
+                            is UnifiedHistoryEntry.GlassPin -> {
+                                val id = entry.item.id
+                                if (onRemovePinnedGlass != null) {
+                                    onRemovePinnedGlass(id)
+                                } else {
+                                    scope.launch { pinnedStorage.removePin(id) }
+                                }
+                                showSnackbar("Removed ${entry.title}")
+                            }
+                        }
+                    },
+                    modifier = Modifier.testTag("history_delete_single_confirm")
+                ) {
+                    Text("Delete", style = partsTextStyle(13.5f, FontWeight.Bold, colors.error))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteHistoryEntry = null }) {
+                    Text("Cancel", style = partsTextStyle(13.5f, FontWeight.SemiBold, colors.textSecondary))
+                }
+            },
+            modifier = Modifier.testTag("history_delete_single_dialog")
         )
     }
 
@@ -3314,6 +3392,7 @@ private fun DisplayComboHistoryTab(
     onEditNote: (DisplayComboEntity) -> Unit,
     onOpenHistoryEntry: (UnifiedHistoryEntry) -> Unit,
     onDeleteHistoryEntry: (UnifiedHistoryEntry) -> Unit,
+    onShareHistoryEntry: (UnifiedHistoryEntry) -> Unit = {},
     onRequestClearAll: () -> Unit
 ) {
     val colors = NeoTheme.colors
@@ -3629,16 +3708,29 @@ private fun DisplayComboHistoryTab(
                                     }
                                 }
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    IconButton(
-                                        onClick = { onTogglePin(entity) },
-                                        modifier = Modifier.testTag("history_pin_${entity.cacheKey}")
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isPinned) Icons.Default.PushPin else Icons.Outlined.PushPin,
-                                            contentDescription = if (isPinned) "Unpin lookup" else "Pin lookup",
-                                            tint = if (isPinned) amberPin else colors.textSecondary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(
+                                            onClick = { onShareHistoryEntry(entry) },
+                                            modifier = Modifier.testTag("history_share_${entity.cacheKey}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Share,
+                                                contentDescription = "Share compatibility list",
+                                                tint = colors.accent,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onTogglePin(entity) },
+                                            modifier = Modifier.testTag("history_pin_${entity.cacheKey}")
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isPinned) Icons.Default.PushPin else Icons.Outlined.PushPin,
+                                                contentDescription = if (isPinned) "Unpin lookup" else "Pin lookup",
+                                                tint = if (isPinned) amberPin else colors.textSecondary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
                                     }
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         IconButton(
@@ -3752,6 +3844,19 @@ private fun DisplayComboHistoryTab(
                                             style = partsTextStyle(11.5f, color = colors.textSecondary, tabular = true),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                if (entry is UnifiedHistoryEntry.GlassPin) {
+                                    IconButton(
+                                        onClick = { onShareHistoryEntry(entry) },
+                                        modifier = Modifier.testTag("history_share_${entry.stableKey}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Share,
+                                            contentDescription = "Share compatibility list",
+                                            tint = colors.accent,
+                                            modifier = Modifier.size(18.dp)
                                         )
                                     }
                                 }

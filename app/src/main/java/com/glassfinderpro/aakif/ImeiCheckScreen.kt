@@ -16,6 +16,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -44,6 +46,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.OpenInBrowser
@@ -51,6 +54,7 @@ import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.WifiOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -61,6 +65,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -121,6 +126,8 @@ fun ImeiCheckScreen(
     isOnline: Boolean,
     showSnackbar: (String) -> Unit,
     onSearchModelInGlass: (String) -> Unit,
+    onSearchModelInParts: (String) -> Unit = {},
+    onSearchModelInCovers: (String) -> Unit = {},
     onBack: () -> Unit,
     bottomSafePaddingOverride: Dp? = null,
     onLaunchExternalUrl: ((Context, String) -> Boolean)? = null,
@@ -141,6 +148,8 @@ fun ImeiCheckScreen(
     var offlineErrorMessage by remember { mutableStateOf<String?>(null) }
 
     var showSaveDialog by remember { mutableStateOf(false) }
+    var editingEntry by remember { mutableStateOf<ImeiCheckEntity?>(null) }
+    var pendingDeleteEntry by remember { mutableStateOf<ImeiCheckEntity?>(null) }
     var historySearchQuery by rememberSaveable { mutableStateOf("") }
     var previewScreenshotPath by remember { mutableStateOf<String?>(null) }
 
@@ -652,19 +661,28 @@ fun ImeiCheckScreen(
                             clipboard.setText(AnnotatedString(entry.imei))
                             showSnackbar("IMEI copied")
                         },
-                        onSearchModel = {
+                        onSearchGlass = {
                             if (entry.modelName.isNotBlank()) {
                                 onSearchModelInGlass(entry.modelName)
                             }
                         },
-                        onOpenScreenshot = { path -> previewScreenshotPath = path },
-                        onDelete = {
-                            scope.launch {
-                                ImeiScreenshotStorage.deleteFileIfPresent(entry.screenshotPath)
-                                imeiDao.deleteById(entry.id)
-                                showSnackbar("Saved IMEI removed")
+                        onSearchParts = {
+                            if (entry.modelName.isNotBlank()) {
+                                onSearchModelInParts(entry.modelName)
                             }
-                        }
+                        },
+                        onSearchCovers = {
+                            if (entry.modelName.isNotBlank()) {
+                                onSearchModelInCovers(entry.modelName)
+                            }
+                        },
+                        onOpenScreenshot = { path -> previewScreenshotPath = path },
+                        onEdit = {
+                            focusManager.clearFocus()
+                            keyboard?.hide()
+                            editingEntry = entry
+                        },
+                        onDelete = { pendingDeleteEntry = entry }
                     )
                 }
             }
@@ -685,8 +703,9 @@ fun ImeiCheckScreen(
     if (showSaveDialog) {
         SaveImeiResultDialog(
             initialImei = cleanImei,
+            existingEntry = null,
             onDismiss = { showSaveDialog = false },
-            onSave = { imeiToSave, modelName, notes, pickedUri ->
+            onSave = { imeiToSave, modelName, notes, pickedUri, _ ->
                 scope.launch {
                     val savedPath = pickedUri?.let { uri ->
                         ImeiScreenshotStorage.saveFromPickedUri(context, uri)
@@ -704,6 +723,89 @@ fun ImeiCheckScreen(
                     showSnackbar("Saved IMEI result")
                 }
             }
+        )
+    }
+
+    editingEntry?.let { existing ->
+        SaveImeiResultDialog(
+            initialImei = existing.imei,
+            existingEntry = existing,
+            onDismiss = { editingEntry = null },
+            onSave = { imeiToSave, modelName, notes, pickedUri, removeExistingScreenshot ->
+                scope.launch {
+                    val updatedScreenshotPath = when {
+                        pickedUri != null -> {
+                            val newPath = ImeiScreenshotStorage.saveFromPickedUri(context, pickedUri)
+                            if (newPath != null && newPath != existing.screenshotPath) {
+                                ImeiScreenshotStorage.deleteFileIfPresent(existing.screenshotPath)
+                            }
+                            newPath ?: existing.screenshotPath
+                        }
+                        removeExistingScreenshot -> {
+                            ImeiScreenshotStorage.deleteFileIfPresent(existing.screenshotPath)
+                            null
+                        }
+                        else -> existing.screenshotPath
+                    }
+                    imeiDao.insert(
+                        existing.copy(
+                            imei = imeiToSave,
+                            modelName = modelName.trim(),
+                            notes = notes.trim(),
+                            screenshotPath = updatedScreenshotPath
+                        )
+                    )
+                    editingEntry = null
+                    showSnackbar("Updated IMEI result")
+                }
+            }
+        )
+    }
+
+    pendingDeleteEntry?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteEntry = null },
+            containerColor = colors.card,
+            title = {
+                Text(
+                    text = "Delete saved IMEI?",
+                    style = imeiTextStyle(17f, FontWeight.Bold, colors.textPrimary)
+                )
+            },
+            text = {
+                val label = listOfNotNull(
+                    target.modelName.takeIf { it.isNotBlank() },
+                    target.imei.takeIf { it.isNotBlank() }?.let { "IMEI $it" }
+                ).joinToString(" • ").ifBlank { "this saved entry" }
+                Text(
+                    text = "Remove $label and any attached screenshot from this phone?",
+                    style = imeiTextStyle(13.5f, color = colors.textSecondary)
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDeleteEntry = null
+                        scope.launch {
+                            ImeiScreenshotStorage.deleteFileIfPresent(target.screenshotPath)
+                            imeiDao.deleteById(target.id)
+                            showSnackbar("Saved IMEI removed")
+                        }
+                    },
+                    modifier = Modifier.testTag("imei_delete_confirm_button")
+                ) {
+                    Text("Delete", style = imeiTextStyle(13.5f, FontWeight.Bold, colors.error))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingDeleteEntry = null },
+                    modifier = Modifier.testTag("imei_delete_cancel_button")
+                ) {
+                    Text("Cancel", style = imeiTextStyle(13.5f, FontWeight.SemiBold, colors.textSecondary))
+                }
+            },
+            modifier = Modifier.testTag("imei_delete_confirm_dialog")
         )
     }
 
@@ -732,12 +834,16 @@ private fun openImeiInfoInBrowser(context: Context, url: String): Boolean {
     }.isSuccess
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ImeiHistoryEntryCard(
     entry: ImeiCheckEntity,
     onCopyImei: () -> Unit,
-    onSearchModel: () -> Unit,
+    onSearchGlass: () -> Unit,
+    onSearchParts: () -> Unit,
+    onSearchCovers: () -> Unit,
     onOpenScreenshot: (String) -> Unit,
+    onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
     val colors = NeoTheme.colors
@@ -808,61 +914,103 @@ private fun ImeiHistoryEntryCard(
                     )
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (entry.modelName.isNotBlank()) {
-                        Surface(
-                            onClick = onSearchModel,
-                            shape = CircleShape,
-                            color = colors.accent.copy(alpha = 0.14f),
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .heightIn(min = 34.dp)
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Text(
-                                    text = "Find glass",
-                                    style = imeiTextStyle(11.5f, FontWeight.SemiBold, colors.accent)
-                                )
-                            }
+                if (entry.modelName.isNotBlank() || entry.imei.isNotBlank()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        if (entry.modelName.isNotBlank()) {
+                            ImeiHistoryActionChip(
+                                label = "Glass",
+                                containerColor = colors.accent.copy(alpha = 0.14f),
+                                contentColor = colors.accent,
+                                onClick = onSearchGlass,
+                                testTag = "imei_history_glass_${entry.id}"
+                            )
+                            ImeiHistoryActionChip(
+                                label = "Parts",
+                                containerColor = colors.accent.copy(alpha = 0.10f),
+                                contentColor = colors.accent,
+                                onClick = onSearchParts,
+                                testTag = "imei_history_parts_${entry.id}"
+                            )
+                            ImeiHistoryActionChip(
+                                label = "Covers",
+                                containerColor = colors.secondaryCard,
+                                contentColor = colors.textPrimary,
+                                onClick = onSearchCovers,
+                                testTag = "imei_history_covers_${entry.id}"
+                            )
                         }
-                    }
-                    if (entry.imei.isNotBlank()) {
-                        Surface(
-                            onClick = onCopyImei,
-                            shape = CircleShape,
-                            color = colors.secondaryCard,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .heightIn(min = 34.dp)
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Text(
-                                    text = "Copy IMEI",
-                                    style = imeiTextStyle(11.5f, FontWeight.SemiBold, colors.textPrimary)
-                                )
-                            }
+                        if (entry.imei.isNotBlank()) {
+                            ImeiHistoryActionChip(
+                                label = "Copy IMEI",
+                                containerColor = colors.secondaryCard,
+                                contentColor = colors.textPrimary,
+                                onClick = onCopyImei,
+                                testTag = "imei_history_copy_${entry.id}"
+                            )
                         }
                     }
                 }
             }
 
-            IconButton(
-                onClick = onDelete,
-                modifier = Modifier.testTag("imei_history_delete_${entry.id}")
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.DeleteOutline,
-                    contentDescription = "Delete IMEI result",
-                    tint = colors.error,
-                    modifier = Modifier.size(20.dp)
-                )
+                IconButton(
+                    onClick = onEdit,
+                    modifier = Modifier.testTag("imei_history_edit_${entry.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Edit,
+                        contentDescription = "Edit IMEI result",
+                        tint = colors.accent,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier.testTag("imei_history_delete_${entry.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = "Delete IMEI result",
+                        tint = colors.error,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun ImeiHistoryActionChip(
+    label: String,
+    containerColor: Color,
+    contentColor: Color,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = containerColor,
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .heightIn(min = 34.dp)
+            .testTag(testTag)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+        ) {
+            Text(
+                text = label,
+                style = imeiTextStyle(11.5f, FontWeight.SemiBold, contentColor),
+                maxLines = 1
+            )
         }
     }
 }
@@ -870,16 +1018,34 @@ private fun ImeiHistoryEntryCard(
 @Composable
 private fun SaveImeiResultDialog(
     initialImei: String,
+    existingEntry: ImeiCheckEntity? = null,
     onDismiss: () -> Unit,
-    onSave: (imei: String, modelName: String, notes: String, screenshotUri: Uri?) -> Unit
+    onSave: (
+        imei: String,
+        modelName: String,
+        notes: String,
+        screenshotUri: Uri?,
+        removeExistingScreenshot: Boolean
+    ) -> Unit
 ) {
+    val isEditing = existingEntry != null
     val colors = NeoTheme.colors
     val context = LocalContext.current
-    var imei by remember { mutableStateOf(initialImei) }
-    var modelName by remember { mutableStateOf("") }
-    var notes by remember { mutableStateOf("") }
-    var selectedScreenshotUri by remember { mutableStateOf<Uri?>(null) }
+    var imei by remember(existingEntry?.id, initialImei) {
+        mutableStateOf(existingEntry?.imei ?: initialImei)
+    }
+    var modelName by remember(existingEntry?.id) {
+        mutableStateOf(existingEntry?.modelName.orEmpty())
+    }
+    var notes by remember(existingEntry?.id) {
+        mutableStateOf(existingEntry?.notes.orEmpty())
+    }
+    var selectedScreenshotUri by remember(existingEntry?.id) { mutableStateOf<Uri?>(null) }
+    var removeExistingScreenshot by remember(existingEntry?.id) { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
+
+    val existingPath = existingEntry?.screenshotPath?.takeIf { it.isNotBlank() && !removeExistingScreenshot }
+    val hasScreenshotPreview = selectedScreenshotUri != null || existingPath != null
 
     // Zero-permission Android Photo Picker for attaching result screenshot
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -887,6 +1053,7 @@ private fun SaveImeiResultDialog(
     ) { uri ->
         if (uri != null) {
             selectedScreenshotUri = uri
+            removeExistingScreenshot = false
         }
     }
 
@@ -916,7 +1083,7 @@ private fun SaveImeiResultDialog(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                 Text(
-                    text = "Save IMEI result",
+                    text = if (isEditing) "Edit IMEI result" else "Save IMEI result",
                     style = imeiTextStyle(18f, FontWeight.Bold, colors.textPrimary)
                 )
 
@@ -973,16 +1140,17 @@ private fun SaveImeiResultDialog(
                         Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = if (selectedScreenshotUri == null) "Attach screenshot" else "Change screenshot",
+                            text = if (!hasScreenshotPreview) "Attach screenshot" else "Change screenshot",
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
 
-                    if (selectedScreenshotUri != null) {
-                        val req = remember(selectedScreenshotUri) {
+                    val previewData: Any? = selectedScreenshotUri ?: existingPath?.let { File(it) }
+                    if (previewData != null) {
+                        val req = remember(previewData) {
                             ImageRequest.Builder(context)
-                                .data(selectedScreenshotUri)
+                                .data(previewData)
                                 .crossfade(true)
                                 .build()
                         }
@@ -994,6 +1162,30 @@ private fun SaveImeiResultDialog(
                                 .size(48.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .border(1.dp, colors.accent, RoundedCornerShape(10.dp))
+                        )
+                    }
+                }
+
+                if (hasScreenshotPreview) {
+                    TextButton(
+                        onClick = {
+                            selectedScreenshotUri = null
+                            removeExistingScreenshot = true
+                        },
+                        modifier = Modifier
+                            .align(Alignment.End)
+                            .testTag("save_imei_remove_screenshot_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = null,
+                            tint = colors.error,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "Remove screenshot",
+                            style = imeiTextStyle(12.5f, FontWeight.SemiBold, colors.error)
                         )
                     }
                 }
@@ -1016,7 +1208,7 @@ private fun SaveImeiResultDialog(
                     Button(
                         onClick = {
                             isSaving = true
-                            onSave(imei, modelName, notes, selectedScreenshotUri)
+                            onSave(imei, modelName, notes, selectedScreenshotUri, removeExistingScreenshot)
                         },
                         enabled = canSave,
                         shape = CircleShape,
@@ -1036,7 +1228,7 @@ private fun SaveImeiResultDialog(
                                 modifier = Modifier.size(16.dp)
                             )
                         } else {
-                            Text("Save", fontWeight = FontWeight.SemiBold)
+                            Text(if (isEditing) "Update" else "Save", fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }

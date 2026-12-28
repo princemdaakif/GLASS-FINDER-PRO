@@ -8,10 +8,13 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import java.io.File
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
@@ -248,5 +251,191 @@ class ImeiCheckFeatureTest {
         composeRule.onNodeWithTag("save_imei_model_input").assertIsDisplayed()
         composeRule.onNodeWithTag("save_imei_notes_input").assertIsDisplayed()
         composeRule.onNodeWithTag("save_imei_attach_screenshot_btn").assertIsDisplayed()
+    }
+
+    @Test
+    fun savedImeiResult_connectsToGlassPartsAndCoversQuickSearch() {
+        var glassModel: String? = null
+        var partsModel: String? = null
+        var coversModel: String? = null
+
+        composeRule.setContent {
+            MyApplicationTheme(themeMode = AppThemeMode.PURE_LIGHT.key) {
+                ImeiCheckScreen(
+                    isOnline = true,
+                    showSnackbar = {},
+                    onSearchModelInGlass = { glassModel = it },
+                    onSearchModelInParts = { partsModel = it },
+                    onSearchModelInCovers = { coversModel = it },
+                    onBack = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("imei_save_result_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("save_imei_model_input").performTextInput("Vivo T5")
+        composeRule.onNodeWithTag("save_imei_confirm_button").performClick()
+
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            runCatching {
+                composeRule.onNodeWithText("Vivo T5").assertIsDisplayed()
+                true
+            }.getOrDefault(false)
+        }
+
+        composeRule.onNodeWithText("Glass").performClick()
+        assertEquals("Vivo T5", glassModel)
+
+        composeRule.onNodeWithText("Parts").performClick()
+        assertEquals("Vivo T5", partsModel)
+
+        composeRule.onNodeWithText("Covers").performClick()
+        assertEquals("Vivo T5", coversModel)
+    }
+
+    @Test
+    fun savedImeiResult_editUpdatesModelNotesAndRemovesScreenshot() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = AppDatabase.getDatabase(context)
+        val shotFile = File(context.filesDir, "test_imei_shot_${System.nanoTime()}.jpg")
+        shotFile.writeBytes(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte()))
+        val insertedId = runBlocking {
+            db.imeiCheckDao().insert(
+                ImeiCheckEntity(
+                    imei = "490154203237518",
+                    modelName = "Moto G34",
+                    notes = "Original note",
+                    screenshotPath = shotFile.absolutePath,
+                    createdAtMs = 1000L
+                )
+            )
+        }
+        val snackbars = mutableListOf<String>()
+
+        try {
+            composeRule.setContent {
+                MyApplicationTheme(themeMode = AppThemeMode.PURE_LIGHT.key) {
+                    ImeiCheckScreen(
+                        isOnline = true,
+                        showSnackbar = { snackbars.add(it) },
+                        onSearchModelInGlass = {},
+                        onBack = {}
+                    )
+                }
+            }
+
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                runCatching {
+                    composeRule.onNodeWithText("Moto G34").assertIsDisplayed()
+                    true
+                }.getOrDefault(false)
+            }
+
+            composeRule.onNodeWithContentDescription("Edit IMEI result").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("save_imei_result_dialog").assertIsDisplayed()
+            composeRule.onNodeWithText("Edit IMEI result").assertIsDisplayed()
+
+            composeRule.onNodeWithTag("save_imei_model_input").performTextClearance()
+            composeRule.onNodeWithTag("save_imei_model_input").performTextInput("Vivo T5x")
+            composeRule.onNodeWithTag("save_imei_notes_input").performTextClearance()
+            composeRule.onNodeWithTag("save_imei_notes_input").performTextInput("Screen replaced")
+
+            composeRule.onNodeWithTag("save_imei_remove_screenshot_btn").assertIsDisplayed().performClick()
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithText("Update").performClick()
+
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                runCatching {
+                    composeRule.onNodeWithText("Vivo T5x").assertIsDisplayed()
+                    true
+                }.getOrDefault(false)
+            }
+            composeRule.onNodeWithText("Screen replaced").assertIsDisplayed()
+            assertEquals("Updated IMEI result", snackbars.lastOrNull())
+
+            val updated = runBlocking {
+                db.imeiCheckDao().getAllSnapshot().firstOrNull { it.id == insertedId }
+            }
+            assertEquals("Vivo T5x", updated?.modelName)
+            assertEquals("Screen replaced", updated?.notes)
+            assertEquals(1000L, updated?.createdAtMs)
+            assertNull(updated?.screenshotPath)
+            assertFalse("Removed screenshot file should be deleted", shotFile.exists())
+        } finally {
+            shotFile.delete()
+            runBlocking { db.imeiCheckDao().deleteById(insertedId) }
+        }
+    }
+
+    @Test
+    fun savedImeiResult_deleteRequiresConfirmation() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = AppDatabase.getDatabase(context)
+        val shotFile = File(context.filesDir, "test_imei_del_${System.nanoTime()}.jpg")
+        shotFile.writeBytes(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte()))
+        val insertedId = runBlocking {
+            db.imeiCheckDao().insert(
+                ImeiCheckEntity(
+                    imei = "352099001761481",
+                    modelName = "Vivo T5",
+                    notes = "Keep until confirmed",
+                    screenshotPath = shotFile.absolutePath,
+                    createdAtMs = 2000L
+                )
+            )
+        }
+        val snackbars = mutableListOf<String>()
+
+        try {
+            composeRule.setContent {
+                MyApplicationTheme(themeMode = AppThemeMode.PRO_DARK.key) {
+                    ImeiCheckScreen(
+                        isOnline = true,
+                        showSnackbar = { snackbars.add(it) },
+                        onSearchModelInGlass = {},
+                        onBack = {}
+                    )
+                }
+            }
+
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                runCatching {
+                    composeRule.onNodeWithText("Vivo T5").assertIsDisplayed()
+                    true
+                }.getOrDefault(false)
+            }
+
+            // First click delete -> dialog appears, cancel keeps entry and file
+            composeRule.onNodeWithContentDescription("Delete IMEI result").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("imei_delete_confirm_dialog").assertIsDisplayed()
+            composeRule.onNodeWithTag("imei_delete_cancel_button").performClick()
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("imei_delete_confirm_dialog").assertDoesNotExist()
+            composeRule.onNodeWithText("Vivo T5").assertIsDisplayed()
+            assertTrue("Screenshot must remain after cancel", shotFile.exists())
+
+            // Second click delete -> confirm removes entry and screenshot file
+            composeRule.onNodeWithContentDescription("Delete IMEI result").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("imei_delete_confirm_button").performClick()
+
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                runBlocking {
+                    db.imeiCheckDao().getAllSnapshot().none { it.id == insertedId }
+                }
+            }
+            composeRule.waitForIdle()
+            assertEquals("Saved IMEI removed", snackbars.lastOrNull())
+            assertFalse("Screenshot file should be deleted on confirm", shotFile.exists())
+        } finally {
+            shotFile.delete()
+            runBlocking { db.imeiCheckDao().deleteById(insertedId) }
+        }
     }
 }

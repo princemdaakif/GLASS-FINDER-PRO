@@ -517,6 +517,84 @@ object DisplayComboEngine {
         append("_Glass Finder • Developed by Mohammed Aakif_")
     }.trimEnd()
 
+    /**
+     * Formats a clean plain-text compatibility list suitable for any Android Share target
+     * (SMS, Email, Notes, WhatsApp, Telegram) without raw markdown syntax (`*`/`_`).
+     */
+    fun formatShareCompatibilityText(
+        result: DisplayComboResult,
+        visibleModels: List<CompatibleComboModel> = result.compatibleModels,
+        masterSpec: DeviceSpecEntity? = null,
+        activeFilter: ResultFilterMode = ResultFilterMode.ALL,
+        shopNote: String = ""
+    ): String = buildString {
+        appendLine("${result.displayModel} — ${result.sparePart.groupTitle}")
+        val specSummary = buildList {
+            if (masterSpec != null) {
+                val inches = masterSpec.verifiedInches?.toDouble()?.takeIf { it > 3.5 }
+                    ?: masterSpec.displayInches.takeIf { it > 3.5 }
+                if (inches != null) add(String.format(Locale.US, "%.2f\"", inches).replace(".00\"", "\""))
+                masterSpec.displayPanel?.takeIf { it.isNotBlank() }?.let { add(it) }
+                masterSpec.verifiedIsCurved?.let { curved -> add(if (curved) "Curved" else "Flat") }
+                if (result.sparePart.isCover) {
+                    masterSpec.extractBodyDimensionsMm()?.let { dims -> add(dims.formatShort()) }
+                }
+            }
+        }.distinct().joinToString(" • ")
+        if (specSummary.isNotBlank()) appendLine(specSummary)
+
+        val cleanCodes = result.partCodes
+            .map { it.trim() }
+            .filter {
+                it.isNotEmpty() &&
+                    !DisplayComboParser.isIpRating(it) &&
+                    (!result.sparePart.isCover || DisplayComboParser.isRealHardwareOrModelSku(it))
+            }
+            .distinctBy { it.uppercase(Locale.US) }
+        if (cleanCodes.isNotEmpty()) {
+            appendLine("Codes: ${cleanCodes.joinToString(", ")}")
+        }
+
+        val cleanShopNote = shopNote.trim()
+        if (cleanShopNote.isNotEmpty()) {
+            appendLine("Shop Note: $cleanShopNote")
+        }
+
+        if (visibleModels.isNotEmpty()) {
+            val filterSuffix = if (activeFilter != ResultFilterMode.ALL) " (${activeFilter.label})" else ""
+            appendLine()
+            appendLine("Compatible Models (${visibleModels.size})$filterSuffix:")
+            visibleModels.forEachIndexed { idx, m ->
+                val badge = when {
+                    m.confidence == ComboConfidence.SAME_CODE -> "Same Code"
+                    m.tierTag?.contains("universal", ignoreCase = true) == true -> "Universal"
+                    isDirectFitMatch(m) -> "Direct"
+                    result.sparePart.isCover -> "Verify Fit"
+                    else -> "Verify IC"
+                }
+                val hits = if (m.hitCount >= 2) " • ${m.hitCount}×" else ""
+                appendLine("${idx + 1}. ${m.name} [$badge$hits]")
+            }
+        } else {
+            appendLine()
+            appendLine("No matching models listed yet.")
+        }
+
+        val validNotes = result.notes.lineSequence()
+            .map { it.trim().trimStart('•', '-', '*').trim() }
+            .filter { DisplayComboParser.isGenuineTechnicianNote(it, isCoverPart = result.sparePart.isCover) }
+            .distinct()
+            .take(2)
+            .toList()
+        if (validNotes.isNotEmpty()) {
+            appendLine()
+            appendLine("Notes:")
+            validNotes.forEach { appendLine("• $it") }
+        }
+        appendLine()
+        append("— Glass Finder by AAKIF")
+    }.trimEnd()
+
     fun nextJitteredPacingDelayMs(): Long =
         MIN_JITTERED_PACING_MS + kotlin.random.Random.nextLong(
             until = (MAX_JITTERED_PACING_MS - MIN_JITTERED_PACING_MS) + 1L
