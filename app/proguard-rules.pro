@@ -3,8 +3,23 @@
 # Preserve line numbers & annotations for readable crash diagnostics
 -keepattributes SourceFile,LineNumberTable,*Annotation*,Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations,RuntimeVisibleParameterAnnotations
 
-# Keep all Glass Finder app classes, models, ViewModels, and Compose screens intact
--keep class com.glassfinderpro.aakif.** { *; }
+# Allow R8 to shrink/optimize/obfuscate app code while preserving Android & WorkManager entry points
+-keep public class * extends android.app.Activity
+-keep public class * extends android.app.Application
+-keep public class * extends android.content.BroadcastReceiver
+-keep public class * extends android.content.ContentProvider
+-keep public class * extends androidx.work.ListenableWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+
+# Strip verbose/debug logs in release builds for smaller DEX and faster runtime
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+}
 
 # ViewModel & Lifecycle reflection constructors
 -keepclassmembers class * extends androidx.lifecycle.ViewModel {
@@ -15,8 +30,7 @@
 }
 -keep class * extends androidx.lifecycle.ViewModelProvider$Factory { *; }
 
-# Jetpack Compose & Kotlin Metadata
--keep class kotlin.Metadata { *; }
+# Jetpack Compose
 -keepclassmembers class androidx.compose.** { *; }
 -dontwarn androidx.compose.**
 
@@ -24,18 +38,13 @@
 -keep class ai.onnxruntime.** { *; }
 -dontwarn ai.onnxruntime.**
 
-# Retrofit / OkHttp / Moshi / Jsoup
--keep class com.squareup.moshi.** { *; }
--keepclassmembers class * {
-    @com.squareup.moshi.Json <fields>;
-}
--keep class retrofit2.** { *; }
+# OkHttp / Jsoup / org.json
 -keepattributes Exceptions
--dontwarn retrofit2.**
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn org.jsoup.**
 -keep class org.jsoup.nodes.** { *; }
+-keep class org.json.** { *; }
 
 # Coil Image Loading
 -keep class coil.** { *; }
@@ -43,17 +52,11 @@
 
 # Room & DataStore Preferences
 -keep class * extends androidx.room.RoomDatabase { *; }
+-keepclassmembers class * extends androidx.room.RoomDatabase { *; }
+-keep @androidx.room.Entity class * { *; }
+-keepclassmembers @androidx.room.Dao interface * { *; }
 -keep class androidx.datastore.preferences.** { *; }
 -dontwarn androidx.datastore.**
-
-# ML Kit Barcode & Text Recognition
--keep class com.google.mlkit.** { *; }
--dontwarn com.google.mlkit.**
--dontwarn com.google.android.gms.**
-
-# Biometric & CameraX
--keep class androidx.biometric.** { *; }
--keep class androidx.camera.** { *; }
 
 # Kotlin Coroutines
 -keepnames class kotlinx.coroutines.internal.MainDispatcherFactory
@@ -73,4 +76,3 @@
 -dontwarn javax.swing.**
 -dontwarn java.beans.**
 -dontwarn javax.naming.**
--keep class org.json.** { *; }

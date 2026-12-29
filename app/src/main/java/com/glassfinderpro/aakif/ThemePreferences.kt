@@ -12,19 +12,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
 val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "theme_prefs")
-
-@Immutable
-data class ScanHistoryRecord(
-    val imei: String,
-    val make: String?,
-    val model: String?,
-    val timestamp: Long
-)
 
 @Immutable
 data class StorageBreakdown(
@@ -77,13 +68,6 @@ class ThemePreferences(private val context: Context) {
         val INCLUDE_DETAILS_SHARE_KEY = booleanPreferencesKey("include_details_share")
         val SHARE_METHOD_KEY = stringPreferencesKey("share_method")
         val SHARE_ALL_SEPARATOR_KEY = stringPreferencesKey("share_all_separator")
-
-        // Scanner (IMEI)
-        val AUTO_SEARCH_AFTER_SCAN_KEY = booleanPreferencesKey("auto_search_after_scan")
-        val SCANNER_FLASHLIGHT_KEY = booleanPreferencesKey("scanner_flashlight_default")
-        val SCANNER_FEEDBACK_KEY = booleanPreferencesKey("scanner_feedback_enabled")
-        val SAVE_SCAN_HISTORY_KEY = booleanPreferencesKey("save_scan_history")
-        val SCAN_HISTORY_KEY = stringPreferencesKey("scan_history_json")
 
         // Performance & Data
         val AUTO_REFRESH_INTERVAL_KEY = stringPreferencesKey("auto_refresh_interval")
@@ -333,45 +317,6 @@ class ThemePreferences(private val context: Context) {
         preferences[SHARE_ALL_SEPARATOR_KEY] ?: "blank"
     }
 
-    // Scanner
-    val autoSearchAfterScan: Flow<Boolean> = context.dataStore.data.map { preferences ->
-        preferences[AUTO_SEARCH_AFTER_SCAN_KEY] ?: false
-    }
-
-    val scannerFlashlight: Flow<Boolean> = context.dataStore.data.map { preferences ->
-        preferences[SCANNER_FLASHLIGHT_KEY] ?: false
-    }
-
-    val scannerFeedback: Flow<Boolean> = context.dataStore.data.map { preferences ->
-        preferences[SCANNER_FEEDBACK_KEY] ?: true
-    }
-
-    val saveScanHistory: Flow<Boolean> = context.dataStore.data.map { preferences ->
-        preferences[SAVE_SCAN_HISTORY_KEY] ?: true
-    }
-
-    val scanHistory: Flow<List<ScanHistoryRecord>> = context.dataStore.data.map { preferences ->
-        val raw = preferences[SCAN_HISTORY_KEY] ?: "[]"
-        try {
-            val arr = JSONArray(raw)
-            val list = mutableListOf<ScanHistoryRecord>()
-            for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                list.add(
-                    ScanHistoryRecord(
-                        imei = obj.getString("imei"),
-                        make = if (obj.has("make") && !obj.isNull("make")) obj.getString("make") else null,
-                        model = if (obj.has("model") && !obj.isNull("model")) obj.getString("model") else null,
-                        timestamp = obj.optLong("timestamp", System.currentTimeMillis())
-                    )
-                )
-            }
-            list
-        } catch (_: Exception) {
-            emptyList()
-        }
-    }
-
     // Performance & Data
     val fastMode: Flow<Boolean> = context.dataStore.data.map { preferences ->
         preferences[FAST_MODE_KEY] ?: true
@@ -401,10 +346,8 @@ class ThemePreferences(private val context: Context) {
         preferences[SHOW_OFFLINE_INDICATOR_KEY] ?: true
     }
 
-    // Privacy & Security
-    val noSearchHistory: Flow<Boolean> = context.dataStore.data.map { preferences ->
-        preferences[NO_SEARCH_HISTORY_KEY] ?: false
-    }
+    // Privacy & Security (history saving is permanently disabled across all sections)
+    val noSearchHistory: Flow<Boolean> = context.dataStore.data.map { _ -> true }
 
     val appLockEnabled: Flow<Boolean> = context.dataStore.data.map { preferences ->
         preferences[APP_LOCK_ENABLED_KEY] ?: false
@@ -617,60 +560,6 @@ class ThemePreferences(private val context: Context) {
         }
     }
 
-    suspend fun setAutoSearchAfterScan(enabled: Boolean) {
-        context.dataStore.edit { preferences ->
-            preferences[AUTO_SEARCH_AFTER_SCAN_KEY] = enabled
-        }
-    }
-
-    suspend fun setScannerFlashlight(enabled: Boolean) {
-        context.dataStore.edit { preferences ->
-            preferences[SCANNER_FLASHLIGHT_KEY] = enabled
-        }
-    }
-
-    suspend fun setScannerFeedback(enabled: Boolean) {
-        context.dataStore.edit { preferences ->
-            preferences[SCANNER_FEEDBACK_KEY] = enabled
-        }
-    }
-
-    suspend fun setSaveScanHistory(enabled: Boolean) {
-        context.dataStore.edit { preferences ->
-            preferences[SAVE_SCAN_HISTORY_KEY] = enabled
-        }
-    }
-
-    suspend fun addScanHistoryRecord(record: ScanHistoryRecord) {
-        context.dataStore.edit { preferences ->
-            val raw = preferences[SCAN_HISTORY_KEY] ?: "[]"
-            try {
-                val arr = JSONArray(raw)
-                val newArr = JSONArray()
-                val newObj = JSONObject().apply {
-                    put("imei", record.imei)
-                    put("make", record.make ?: "")
-                    put("model", record.model ?: "")
-                    put("timestamp", record.timestamp)
-                }
-                newArr.put(newObj)
-                for (i in 0 until minOf(arr.length(), 49)) {
-                    val item = arr.getJSONObject(i)
-                    if (item.getString("imei") != record.imei) {
-                        newArr.put(item)
-                    }
-                }
-                preferences[SCAN_HISTORY_KEY] = newArr.toString()
-            } catch (_: Exception) {}
-        }
-    }
-
-    suspend fun clearScanHistory() {
-        context.dataStore.edit { preferences ->
-            preferences[SCAN_HISTORY_KEY] = "[]"
-        }
-    }
-
     suspend fun setFastMode(enabled: Boolean) {
         context.dataStore.edit { preferences ->
             preferences[FAST_MODE_KEY] = enabled
@@ -728,9 +617,9 @@ class ThemePreferences(private val context: Context) {
         }
     }
 
-    suspend fun setNoSearchHistory(enabled: Boolean) {
+    suspend fun setNoSearchHistory(@Suppress("UNUSED_PARAMETER") enabled: Boolean) {
         context.dataStore.edit { preferences ->
-            preferences[NO_SEARCH_HISTORY_KEY] = enabled
+            preferences[NO_SEARCH_HISTORY_KEY] = true
         }
     }
 
@@ -795,7 +684,14 @@ class ThemePreferences(private val context: Context) {
 
     suspend fun clearAppData() = withContext(Dispatchers.IO) {
         try {
-            AppDatabase.getDatabase(context).searchDao().clearAll()
+            val db = AppDatabase.getDatabase(context)
+            db.searchDao().clearAll()
+            db.displayComboDao().clearAll()
+        } catch (_: Exception) {}
+        try {
+            HistoryShopStore.savePinnedKeys(context, emptySet())
+            HistoryShopStore.saveNotes(context, emptyMap())
+            File(context.filesDir, "imei_screenshots").deleteRecursively()
         } catch (_: Exception) {}
         try {
             context.cacheDir.deleteRecursively()
@@ -859,14 +755,10 @@ class ThemePreferences(private val context: Context) {
         json.put("include_details_share", prefs[INCLUDE_DETAILS_SHARE_KEY] ?: false)
         json.put("share_method", prefs[SHARE_METHOD_KEY] ?: "whatsapp")
         json.put("share_all_separator", prefs[SHARE_ALL_SEPARATOR_KEY] ?: "blank")
-        json.put("auto_search_after_scan", prefs[AUTO_SEARCH_AFTER_SCAN_KEY] ?: false)
-        json.put("scanner_flashlight_default", prefs[SCANNER_FLASHLIGHT_KEY] ?: false)
-        json.put("scanner_feedback_enabled", prefs[SCANNER_FEEDBACK_KEY] ?: true)
-        json.put("save_scan_history", prefs[SAVE_SCAN_HISTORY_KEY] ?: true)
         json.put("fast_mode", prefs[FAST_MODE_KEY] ?: true)
         json.put("smooth_animations", prefs[SMOOTH_ANIMATIONS_KEY] ?: true)
         json.put("reduce_animations", prefs[REDUCE_ANIMATIONS_KEY] ?: false)
-        json.put("no_search_history", prefs[NO_SEARCH_HISTORY_KEY] ?: false)
+        json.put("no_search_history", true)
         json.put("auto_refresh_interval", prefs[AUTO_REFRESH_INTERVAL_KEY] ?: "off")
         json.put("update_on_wifi_only", prefs[UPDATE_ON_WIFI_ONLY_KEY] ?: false)
         json.put("show_offline_indicator", prefs[SHOW_OFFLINE_INDICATOR_KEY] ?: true)
@@ -897,14 +789,10 @@ class ThemePreferences(private val context: Context) {
                 if (json.has("include_details_share")) prefs[INCLUDE_DETAILS_SHARE_KEY] = json.getBoolean("include_details_share")
                 if (json.has("share_method")) prefs[SHARE_METHOD_KEY] = json.getString("share_method")
                 if (json.has("share_all_separator")) prefs[SHARE_ALL_SEPARATOR_KEY] = json.getString("share_all_separator")
-                if (json.has("auto_search_after_scan")) prefs[AUTO_SEARCH_AFTER_SCAN_KEY] = json.getBoolean("auto_search_after_scan")
-                if (json.has("scanner_flashlight_default")) prefs[SCANNER_FLASHLIGHT_KEY] = json.getBoolean("scanner_flashlight_default")
-                if (json.has("scanner_feedback_enabled")) prefs[SCANNER_FEEDBACK_KEY] = json.getBoolean("scanner_feedback_enabled")
-                if (json.has("save_scan_history")) prefs[SAVE_SCAN_HISTORY_KEY] = json.getBoolean("save_scan_history")
                 if (json.has("fast_mode")) prefs[FAST_MODE_KEY] = json.getBoolean("fast_mode")
                 if (json.has("smooth_animations")) prefs[SMOOTH_ANIMATIONS_KEY] = json.getBoolean("smooth_animations")
                 if (json.has("reduce_animations")) prefs[REDUCE_ANIMATIONS_KEY] = json.getBoolean("reduce_animations")
-                if (json.has("no_search_history")) prefs[NO_SEARCH_HISTORY_KEY] = json.getBoolean("no_search_history")
+                prefs[NO_SEARCH_HISTORY_KEY] = true
                 if (json.has("auto_refresh_interval")) prefs[AUTO_REFRESH_INTERVAL_KEY] = json.getString("auto_refresh_interval")
                 if (json.has("update_on_wifi_only")) prefs[UPDATE_ON_WIFI_ONLY_KEY] = json.getBoolean("update_on_wifi_only")
                 if (json.has("show_offline_indicator")) prefs[SHOW_OFFLINE_INDICATOR_KEY] = json.getBoolean("show_offline_indicator")
@@ -938,14 +826,10 @@ class ThemePreferences(private val context: Context) {
             prefs[INCLUDE_DETAILS_SHARE_KEY] = false
             prefs[SHARE_METHOD_KEY] = "whatsapp"
             prefs[SHARE_ALL_SEPARATOR_KEY] = "blank"
-            prefs[AUTO_SEARCH_AFTER_SCAN_KEY] = false
-            prefs[SCANNER_FLASHLIGHT_KEY] = false
-            prefs[SCANNER_FEEDBACK_KEY] = true
-            prefs[SAVE_SCAN_HISTORY_KEY] = true
             prefs[FAST_MODE_KEY] = true
             prefs[SMOOTH_ANIMATIONS_KEY] = true
             prefs[REDUCE_ANIMATIONS_KEY] = false
-            prefs[NO_SEARCH_HISTORY_KEY] = false
+            prefs[NO_SEARCH_HISTORY_KEY] = true
             prefs[AUTO_REFRESH_INTERVAL_KEY] = "off"
             prefs[UPDATE_ON_WIFI_ONLY_KEY] = false
             prefs[SHOW_OFFLINE_INDICATOR_KEY] = true

@@ -1,7 +1,5 @@
 package com.glassfinderpro.aakif
 
-import android.graphics.Paint
-import android.graphics.Typeface
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -11,7 +9,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -58,12 +55,8 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -135,69 +128,10 @@ private fun shellTextStyle(
 )
 
 /**
- * Custom scanner-frame + barcode + "IMEI" logo matching the top-right action button
- * across all light and dark mockups.
- */
-@Composable
-fun ImeiScannerIcon(
-    tint: Color,
-    modifier: Modifier = Modifier.size(26.dp)
-) {
-    val textPaint = remember(tint) {
-        Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = tint.toArgb()
-            textAlign = Paint.Align.CENTER
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        }
-    }
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        if (w <= 0f || h <= 0f) return@Canvas
-        val stroke = (w * 0.095f).coerceIn(1.5.dp.toPx(), 2.4.dp.toPx())
-        val left = w * 0.12f
-        val right = w * 0.88f
-        val top = h * 0.10f
-        val bottom = h * 0.62f
-        val cornerLen = w * 0.20f
-
-        // 4 scanner frame corners
-        drawLine(tint, Offset(left, top), Offset(left + cornerLen, top), stroke, StrokeCap.Round)
-        drawLine(tint, Offset(left, top), Offset(left, top + cornerLen), stroke, StrokeCap.Round)
-
-        drawLine(tint, Offset(right - cornerLen, top), Offset(right, top), stroke, StrokeCap.Round)
-        drawLine(tint, Offset(right, top), Offset(right, top + cornerLen), stroke, StrokeCap.Round)
-
-        drawLine(tint, Offset(left, bottom), Offset(left + cornerLen, bottom), stroke, StrokeCap.Round)
-        drawLine(tint, Offset(left, bottom - cornerLen), Offset(left, bottom), stroke, StrokeCap.Round)
-
-        drawLine(tint, Offset(right - cornerLen, bottom), Offset(right, bottom), stroke, StrokeCap.Round)
-        drawLine(tint, Offset(right, bottom - cornerLen), Offset(right, bottom), stroke, StrokeCap.Round)
-
-        // Inner vertical barcode bars
-        val barTop = h * 0.24f
-        val barBottom = h * 0.50f
-        val barXs = floatArrayOf(0.32f, 0.44f, 0.56f, 0.68f)
-        for (i in barXs.indices) {
-            val x = w * barXs[i]
-            val barStroke = if (i == 1 || i == 3) stroke * 1.05f else stroke * 0.85f
-            drawLine(tint, Offset(x, barTop), Offset(x, barBottom), barStroke, StrokeCap.Round)
-        }
-
-        // Crisp "IMEI" label tucked directly under scanner bracket
-        textPaint.color = tint.toArgb()
-        textPaint.textSize = (h * 0.28f).coerceAtLeast(7.5f)
-        drawIntoCanvas { canvas ->
-            canvas.nativeCanvas.drawText("IMEI", w * 0.5f, h * 0.94f, textPaint)
-        }
-    }
-}
-
-/**
  * Top shell header featuring:
  * - Rounded-square app logo + `"Glass Finder"` (`19.sp` bold) + active mode subtitle
- * - Scanner-frame IMEI Check button BEFORE the `⋮` overflow menu button (`Settings` + `AI Photo Shop Tools`)
- * - Rounded mode switcher pills (`Glass`, `Spare Parts`, `Covers`), smoothly hidden when IMEI Check is active
+ * - Top-right `⋮` overflow menu button (`Settings` + `AI Photo Shop Tools`)
+ * - Rounded mode switcher pills (`Glass`, `Spare Parts`, `Covers`)
  */
 @Composable
 fun AppModeHeader(
@@ -208,19 +142,16 @@ fun AppModeHeader(
     onTitleClick: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenPhotoTools: () -> Unit,
-    isImeiActive: Boolean = false,
-    onOpenImeiCheck: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = NeoTheme.colors
-    val uiConfig = NeoTheme.uiConfig
     val haptic = LocalHapticFeedback.current
     var menuExpanded by remember { mutableStateOf(false) }
 
     val logoStart = lerp(colors.accent, Color(0xFF1D4ED8), 0.30f)
     val logoEnd = lerp(colors.accent, Color(0xFF60A5FA), 0.16f)
     val headerBg = if (colors.isDark && !colors.isAmoled) Color.Transparent else colors.background
-    val subtitleText = if (isImeiActive) "IMEI check" else activeSection.headerSubtitle
+    val subtitleText = activeSection.headerSubtitle
 
     AnimatedVisibility(
         visible = visible,
@@ -312,50 +243,6 @@ fun AppModeHeader(
                                 ),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
-                    // IMEI Check scanner-frame icon button BEFORE the 3-dot overflow menu
-                    IconButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onOpenImeiCheck()
-                        },
-                        modifier = Modifier
-                            .semantics { selected = isImeiActive }
-                            .testTag("app_mode_imei_button")
-                    ) {
-                        val imeiTileBg = when {
-                            isImeiActive -> colors.accent.copy(alpha = if (colors.isDark) 0.26f else 0.16f)
-                            colors.isDark -> Color(0xFF19243B)
-                            else -> Color(0xFFE3ECFD)
-                        }
-                        val imeiTileBorder = if (isImeiActive) {
-                            colors.accent.copy(alpha = 0.85f)
-                        } else if (colors.isDark) {
-                            colors.border
-                        } else {
-                            Color.Transparent
-                        }
-                        val imeiTint = if (colors.isDark) Color(0xFF3B82F6) else colors.accent
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(imeiTileBg)
-                                .then(
-                                    if (imeiTileBorder != Color.Transparent) {
-                                        Modifier.border(1.dp, imeiTileBorder, RoundedCornerShape(12.dp))
-                                    } else {
-                                        Modifier
-                                    }
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            ImeiScannerIcon(
-                                tint = imeiTint,
-                                modifier = Modifier.size(27.dp)
                             )
                         }
                     }
@@ -467,32 +354,26 @@ fun AppModeHeader(
                     }
                 }
 
-                // Rounded Mode Pills: Glass | Spare Parts | Covers (hidden when IMEI Check is active)
-                AnimatedVisibility(
-                    visible = !isImeiActive,
-                    enter = fadeIn(tween(180)) + expandVertically(tween(180)),
-                    exit = fadeOut(tween(140)) + shrinkVertically(tween(160))
+                // Rounded Mode Pills: Glass | Spare Parts | Covers
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 18.dp, end = 18.dp, top = 2.dp, bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 18.dp, end = 18.dp, top = 2.dp, bottom = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        AppSection.entries.forEach { section ->
-                            RoundedModePillTab(
-                                section = section,
-                                selected = section == activeSection,
-                                onClick = {
-                                    if (section != activeSection) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onSelectSection(section)
-                                    }
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
+                    AppSection.entries.forEach { section ->
+                        RoundedModePillTab(
+                            section = section,
+                            selected = section == activeSection,
+                            onClick = {
+                                if (section != activeSection) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelectSection(section)
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                 }
             }

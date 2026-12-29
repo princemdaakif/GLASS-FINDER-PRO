@@ -1,5 +1,6 @@
 package com.glassfinderpro.aakif
 
+import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
@@ -28,11 +29,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SignalCellularAlt
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Storage
@@ -54,9 +58,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -65,6 +71,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
+import com.glassfinderpro.aakif.ui.NeoIconButton
 import com.glassfinderpro.aakif.ui.NeoTopHeader
 import com.glassfinderpro.aakif.ui.rememberNeoShimmerProgress
 import com.glassfinderpro.aakif.ui.theme.AccentEmerald
@@ -85,6 +92,9 @@ fun DealDetailsScreen(
     onBuyClick: (ResolvedBuyTarget) -> Unit,
     onFindTemperedGlassClick: (String) -> Unit,
     onBackClick: () -> Unit,
+    onFindSparePartsClick: ((String) -> Unit)? = null,
+    onFindCoverClick: ((String) -> Unit)? = null,
+    onShareDealClick: ((String) -> Unit)? = null,
     bottomSafePaddingOverride: Dp? = null,
     modifier: Modifier = Modifier
 ) {
@@ -92,6 +102,7 @@ fun DealDetailsScreen(
     val uiConfig = NeoTheme.uiConfig
     val view = LocalView.current
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val fadeMs = if (uiConfig.animationsDisabled) 1 else 200
     val navBottom = bottomSafePaddingOverride
         ?: WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -130,11 +141,38 @@ fun DealDetailsScreen(
             .fillMaxSize()
             .testTag("deal_details_screen")
     ) {
+        val shareText = remember(deal, details, resolvedBuyTarget) {
+            DealDetailsRepository.formatShareDealText(deal, details, resolvedBuyTarget)
+        }
         NeoTopHeader(
             title = if (deal.discountPercent > 0) "Deal details" else "Phone details",
             subtitle = effectiveStore.ifBlank { null },
             onBackClick = onBackClick,
-            backButtonTestTag = "deal_details_back"
+            backButtonTestTag = "deal_details_back",
+            trailingContent = {
+                NeoIconButton(
+                    icon = Icons.Default.Share,
+                    contentDescription = "Share deal",
+                    onClick = {
+                        if (onShareDealClick != null) {
+                            onShareDealClick(shareText)
+                        } else {
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, shareText)
+                            }
+                            runCatching {
+                                context.startActivity(Intent.createChooser(sendIntent, "Share $effectiveModelName"))
+                            }.onFailure {
+                                clipboard.setText(AnnotatedString(shareText))
+                            }
+                        }
+                    },
+                    size = 40.dp,
+                    iconSize = 18.dp,
+                    modifier = Modifier.testTag("deal_details_share_button")
+                )
+            }
         )
 
         Box(
@@ -177,7 +215,7 @@ fun DealDetailsScreen(
                                 border = BorderStroke(0.8.dp, colors.border.copy(alpha = 0.7f)),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(196.dp)
+                                    .height(180.dp)
                                     .testTag("deal_details_hero_photo")
                             ) {
                                 if (imageRequest != null) {
@@ -478,42 +516,87 @@ fun DealDetailsScreen(
                         }
                     }
 
-                    Surface(
-                        onClick = {
-                            performConfiguredHaptic(view, uiConfig.hapticStrength)
-                            onFindTemperedGlassClick(effectiveModelName)
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        color = colors.secondaryCard,
-                        border = BorderStroke(1.dp, colors.border),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(44.dp)
-                            .testTag("deal_details_find_glass_button")
-                    ) {
+                    if (onFindSparePartsClick != null || onFindCoverClick != null) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Layers,
-                                contentDescription = null,
-                                tint = colors.accent,
-                                modifier = Modifier.size(16.dp)
+                            DealQuickLookupButton(
+                                label = "Glass",
+                                icon = Icons.Default.Layers,
+                                onClick = {
+                                    performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                    onFindTemperedGlassClick(effectiveModelName)
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("deal_details_find_glass_button")
                             )
-                            Text(
-                                text = "Find tempered glass",
-                                style = NeoTextStyles.Body.copy(
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            if (onFindSparePartsClick != null) {
+                                DealQuickLookupButton(
+                                    label = "Parts",
+                                    icon = Icons.Default.Build,
+                                    onClick = {
+                                        performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                        onFindSparePartsClick(effectiveModelName)
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("deal_details_find_parts_button")
+                                )
+                            }
+                            if (onFindCoverClick != null) {
+                                DealQuickLookupButton(
+                                    label = "Covers",
+                                    icon = Icons.Default.PhoneAndroid,
+                                    onClick = {
+                                        performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                        onFindCoverClick(effectiveModelName)
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("deal_details_find_covers_button")
+                                )
+                            }
+                        }
+                    } else {
+                        Surface(
+                            onClick = {
+                                performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                onFindTemperedGlassClick(effectiveModelName)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.secondaryCard,
+                            border = BorderStroke(1.dp, colors.border),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("deal_details_find_glass_button")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Layers,
+                                    contentDescription = null,
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Find tempered glass",
+                                    style = NeoTextStyles.Body.copy(
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
@@ -690,5 +773,47 @@ private fun iconForCategory(category: DealSpecCategory): ImageVector {
         DealSpecCategory.NETWORK -> Icons.Default.SignalCellularAlt
         DealSpecCategory.BODY -> Icons.Default.Straighten
         DealSpecCategory.LAUNCH_DATE -> Icons.Default.Event
+    }
+}
+
+@Composable
+private fun DealQuickLookupButton(
+    label: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = NeoTheme.colors
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = colors.secondaryCard,
+        border = BorderStroke(1.dp, colors.border),
+        modifier = modifier.height(48.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = colors.accent,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = label,
+                style = NeoTextStyles.Body.copy(
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }

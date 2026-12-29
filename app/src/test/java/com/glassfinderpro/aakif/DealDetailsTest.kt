@@ -350,4 +350,128 @@ class DealDetailsTest {
             assertEquals("Moto G45 5G", glassSearchModel)
         }
     }
+
+    @Test
+    fun formatShareDealText_formatsPlainTextWithSpecsAndHttpsLinkOnly() {
+        val deal = BestDealPhone(
+            modelName = "Vivo T5",
+            priceDisplay = "₹18,999",
+            discountPercent = 15,
+            storeName = "Flipkart",
+            beebomDealUrl = "https://gadgets.beebom.com/mobile/vivo-t5"
+        )
+        val details = BeebomDealDetails(
+            dealUrl = deal.beebomDealUrl,
+            modelName = "Vivo T5",
+            priceDisplay = "₹18,999",
+            storeName = "Flipkart",
+            buyUrl = "https://www.flipkart.com/vivo-t5/p/itm999",
+            buyStoreName = "Flipkart",
+            sections = listOf(
+                DealSpecSection(DealSpecCategory.BATTERY, listOf(DealSpecRow("Capacity", "5500 mAh"))),
+                DealSpecSection(DealSpecCategory.DISPLAY, listOf(DealSpecRow("Size", "6.67-inch AMOLED"))),
+                DealSpecSection(DealSpecCategory.PERFORMANCE, listOf(DealSpecRow("Chipset", "Snapdragon 7s Gen 3")))
+            )
+        )
+        val target = DealDetailsRepository.resolveBuyTarget(deal, details)
+        val text = DealDetailsRepository.formatShareDealText(deal, details, target)
+
+        assertTrue(text.contains("Vivo T5"))
+        assertTrue(text.contains("₹18,999 • 15% off • on Flipkart"))
+        assertTrue(text.indexOf("- Display:") < text.indexOf("- Performance:"))
+        assertTrue(text.indexOf("- Performance:") < text.indexOf("- Battery:"))
+        assertTrue(text.endsWith("https://www.flipkart.com/vivo-t5/p/itm999"))
+        assertFalse("Should not contain bold markdown", text.contains("*"))
+
+        val nonDiscountDeal = deal.copy(discountPercent = 0)
+        val insecureTarget = target.copy(url = "http://insecure.example.com")
+        val plainText = DealDetailsRepository.formatShareDealText(nonDiscountDeal, details.copy(buyUrl = null), insecureTarget)
+        assertFalse(plainText.contains("% off"))
+        assertFalse(plainText.contains("http://insecure.example.com"))
+    }
+
+    @Test
+    fun dealDetailsUi_partsCoversAndShareActionsWorkAcrossViewports() {
+        val sampleDeal = BestDealPhone(
+            modelName = "Vivo T5x",
+            priceDisplay = "₹14,999",
+            discountPercent = 12,
+            storeName = "Amazon",
+            beebomDealUrl = "https://gadgets.beebom.com/mobile/vivo-t5x"
+        )
+        val details = BeebomDealDetails(
+            dealUrl = sampleDeal.beebomDealUrl,
+            modelName = sampleDeal.modelName,
+            priceDisplay = sampleDeal.priceDisplay,
+            storeName = sampleDeal.storeName,
+            buyUrl = "https://www.amazon.in/dp/B0TEST123",
+            buyStoreName = "Amazon",
+            sections = listOf(
+                DealSpecSection(DealSpecCategory.DISPLAY, listOf(DealSpecRow("Size", "6.72-inch LCD 120Hz")))
+            ),
+            fetchedAtMs = 1_797_150_000_000L
+        )
+
+        var glassModel: String? = null
+        var partsModel: String? = null
+        var coversModel: String? = null
+        var sharedText: String? = null
+        var themeState by mutableStateOf(AppThemeMode.PURE_LIGHT.key)
+        var sizeState by mutableStateOf(Triple(320, 640, 48))
+
+        composeRule.setContent {
+            val (w, h, navBottom) = sizeState
+            MyApplicationTheme(themeMode = themeState) {
+                Box(modifier = Modifier.size(w.dp, h.dp)) {
+                    DealDetailsScreen(
+                        deal = sampleDeal,
+                        dealsFetchedAtMs = 1_797_150_000_000L,
+                        details = details,
+                        isLoading = false,
+                        errorMessage = null,
+                        onRetryClick = {},
+                        onBuyClick = {},
+                        onFindTemperedGlassClick = { glassModel = it },
+                        onFindSparePartsClick = { partsModel = it },
+                        onFindCoverClick = { coversModel = it },
+                        onShareDealClick = { sharedText = it },
+                        onBackClick = {},
+                        bottomSafePaddingOverride = navBottom.dp
+                    )
+                }
+            }
+        }
+
+        for ((theme, vp) in listOf(
+            AppThemeMode.PURE_LIGHT.key to Triple(320, 640, 48),
+            AppThemeMode.PRO_DARK.key to Triple(412, 915, 48)
+        )) {
+            themeState = theme
+            sizeState = vp
+            composeRule.waitForIdle()
+
+            val safeBottom = (vp.second - vp.third).dp
+            val buyBounds = composeRule.onNodeWithTag("deal_details_buy_button").assertIsDisplayed().getUnclippedBoundsInRoot()
+            val glassBounds = composeRule.onNodeWithTag("deal_details_find_glass_button").assertIsDisplayed().getUnclippedBoundsInRoot()
+            val partsBounds = composeRule.onNodeWithTag("deal_details_find_parts_button").assertIsDisplayed().getUnclippedBoundsInRoot()
+            val coversBounds = composeRule.onNodeWithTag("deal_details_find_covers_button").assertIsDisplayed().getUnclippedBoundsInRoot()
+
+            assertTrue(buyBounds.bottom <= glassBounds.top + 1.dp)
+            assertTrue(glassBounds.right <= partsBounds.left + 1.dp)
+            assertTrue(partsBounds.right <= coversBounds.left + 1.dp)
+            assertTrue(coversBounds.bottom <= safeBottom + 1.dp)
+        }
+
+        composeRule.onNodeWithTag("deal_details_share_button").assertIsDisplayed().performClick()
+        assertNotNull(sharedText)
+        assertTrue(sharedText!!.contains("Vivo T5x"))
+        assertTrue(sharedText!!.contains("https://www.amazon.in/dp/B0TEST123"))
+
+        composeRule.onNodeWithTag("deal_details_find_glass_button").performClick()
+        assertEquals("Vivo T5x", glassModel)
+        composeRule.onNodeWithTag("deal_details_find_parts_button").performClick()
+        assertEquals("Vivo T5x", partsModel)
+        composeRule.onNodeWithTag("deal_details_find_covers_button").performClick()
+        assertEquals("Vivo T5x", coversModel)
+    }
 }

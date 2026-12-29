@@ -26,6 +26,18 @@ android {
     jniLibs {
       useLegacyPackaging = true
     }
+    resources {
+      excludes += setOf(
+        "META-INF/*.kotlin_module",
+        "META-INF/AL2.0",
+        "META-INF/LGPL2.1",
+        "META-INF/LICENSE*",
+        "META-INF/NOTICE*",
+        "DebugProbesKt.bin",
+        "kotlin-tooling-metadata.json",
+        "/*.properties"
+      )
+    }
   }
 
   signingConfigs {
@@ -85,13 +97,13 @@ dependencies {
   // implementation(libs.accompanist.permissions)
   implementation(libs.androidx.activity.compose)
   implementation(libs.androidx.browser)
-  implementation(libs.androidx.camera.camera2)
-  implementation(libs.androidx.camera.core)
-  implementation(libs.androidx.camera.lifecycle)
-  implementation(libs.androidx.camera.view)
-  implementation("com.google.mlkit:barcode-scanning:17.3.0")
-  implementation("com.google.mlkit:text-recognition:16.0.1")
-  // Removed heavy bundled ML Kit models to shrink APK size; ONNX Runtime handles cutout & Android FaceDetector handles auto-align.
+  // CameraX & ML Kit removed along with IMEI scanner to reduce APK size (~15 MB saved)
+  // implementation(libs.androidx.camera.camera2)
+  // implementation(libs.androidx.camera.core)
+  // implementation(libs.androidx.camera.lifecycle)
+  // implementation(libs.androidx.camera.view)
+  // implementation("com.google.mlkit:barcode-scanning:17.3.0")
+  // implementation("com.google.mlkit:text-recognition:16.0.1")
   // implementation("com.google.mlkit:segmentation-selfie:16.0.0-beta6")
   // implementation("com.google.mlkit:face-detection:16.1.7")
   // implementation("androidx.biometric:biometric:1.2.0-alpha05")
@@ -116,7 +128,8 @@ dependencies {
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   // implementation(libs.logging.interceptor)
-  implementation(libs.moshi.kotlin)
+  // Replaced Moshi (+ kotlin-reflect) with built-in org.json to reduce APK size (~2.6 MB saved)
+  // implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
   implementation(libs.onnxruntime.android)
   implementation(libs.androidx.profileinstaller)

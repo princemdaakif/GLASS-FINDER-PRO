@@ -229,13 +229,9 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
     /** Combined in-memory model catalog for Voice Search hypothesis resolution. */
     val indexedModels = CopyOnWriteArraySet<String>()
 
-    /** Room-backed recent searches (up to 25 unique entries, newest first). */
-    val recentSearches: StateFlow<List<RecentSearch>> = searchDao.getRecentSearches()
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = emptyList()
-        )
+    /** Search history saving is disabled across all sections. */
+    val recentSearches: StateFlow<List<RecentSearch>> =
+        MutableStateFlow<List<RecentSearch>>(emptyList()).asStateFlow()
 
     private val _uiState = MutableStateFlow(UnifiedSearchUiState())
     val uiState: StateFlow<UnifiedSearchUiState> = _uiState.asStateFlow()
@@ -420,17 +416,8 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    private fun saveSearchHistoryAsync(cleanModelName: String) {
-        val clean = cleanModelName.trim()
-        if (clean.isEmpty()) return
-        viewModelScope.launch(Dispatchers.IO + safeHandler) {
-            searchDao.insertSearch(
-                RecentSearch(
-                    query = clean,
-                    timestamp = System.currentTimeMillis()
-                )
-            )
-        }
+    private fun saveSearchHistoryAsync(@Suppress("UNUSED_PARAMETER") cleanModelName: String) {
+        // History saving is disabled across all sections.
     }
 
     fun getVoiceSearchCatalogSnapshot(): Set<String> {

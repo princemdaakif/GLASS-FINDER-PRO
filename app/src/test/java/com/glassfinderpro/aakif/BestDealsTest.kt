@@ -449,11 +449,8 @@ class BestDealsTest {
     }
 
     @Test
-    fun imeiValidation_andModelCodeMapper_resolveAccurately() = runBlocking {
+    fun modelCodeMapper_resolvesCodesAndOcrAccurately() = runBlocking {
         ModelCodeMapper.ensureLoaded(context)
-
-        assertTrue("Valid 15-digit IMEI must pass", isValidImei("490154203237518"))
-        assertFalse("Invalid checksum IMEI must fail", isValidImei("490154203237519"))
 
         val samsungCode = ModelCodeMapper.resolve(context, "SM-A556E")
         assertNotNull(samsungCode)

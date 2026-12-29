@@ -2,6 +2,7 @@ package com.glassfinderpro.aakif
 
 import android.Manifest
 import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
@@ -120,7 +121,6 @@ class MainActivity : ComponentActivity() {
             // Zero-flash synchronous initial theme/accent snapshot, kept synced with DataStore
             val initialUiConfig = remember { themePreferences.getInitialUiConfig() }
             val appUiConfig by themePreferences.appUiConfigFlow.collectAsStateWithLifecycle(initialValue = initialUiConfig)
-            val noSearchHistory by themePreferences.noSearchHistory.collectAsState(initial = false)
 
             // Live 90Hz/120Hz High Refresh Rate switching
             LaunchedEffect(appUiConfig.highRefreshRate) {
@@ -152,17 +152,13 @@ class MainActivity : ComponentActivity() {
             val shareMethod by themePreferences.shareMethod.collectAsState(initial = "whatsapp")
             val shareAllSeparator by themePreferences.shareAllSeparator.collectAsState(initial = "blank")
 
-            // Scanner preferences (used by manual IMEI lookup)
-            val autoSearchAfterScan by themePreferences.autoSearchAfterScan.collectAsState(initial = false)
-            val saveScanHistory by themePreferences.saveScanHistory.collectAsState(initial = true)
-
             // Offline & App lock preferences
             val showOfflineIndicator by themePreferences.showOfflineIndicator.collectAsState(initial = true)
             val appLockEnabled by themePreferences.appLockEnabled.collectAsState(initial = false)
             val appLockPin by themePreferences.appLockPin.collectAsState(initial = "")
             val voiceSearchEnabled by themePreferences.voiceSearchEnabled.collectAsState(initial = true)
 
-            val recentSearches by unifiedSearchViewModel.recentSearches.collectAsStateWithLifecycle()
+            val recentSearches = emptyList<RecentSearch>()
             val pinnedItems by pinnedStorage.pinnedItems.collectAsStateWithLifecycle(initialValue = emptyList())
             val pinnedIds by pinnedStorage.pinnedIds.collectAsStateWithLifecycle(initialValue = emptySet())
             val unifiedUiState by unifiedSearchViewModel.uiState.collectAsStateWithLifecycle()
@@ -251,6 +247,9 @@ class MainActivity : ComponentActivity() {
                         try {
                             AppUpdateManager.cleanupOldApksAsync(appCtx)
                         } catch (_: Throwable) {}
+                        try {
+                            java.io.File(appCtx.filesDir, "imei_screenshots").deleteRecursively()
+                        } catch (_: Throwable) {}
                     }
                 }
 
@@ -287,7 +286,6 @@ class MainActivity : ComponentActivity() {
                 var activeFeedViewAll by remember { mutableStateOf<HomeFeedViewAll?>(null) }
                 var activeSection by remember { mutableStateOf(AppSection.GLASS_FINDER) }
                 var visitedSections by remember { mutableStateOf(setOf(AppSection.GLASS_FINDER)) }
-                var showImeiCheck by remember { mutableStateOf(false) }
                 var showPhotoTools by remember { mutableStateOf(false) }
                 var sparePartsInitialQuery by remember { mutableStateOf<String?>(null) }
                 var sparePartsInitialPart by remember { mutableStateOf(SparePartType.DISPLAY) }
@@ -301,7 +299,6 @@ class MainActivity : ComponentActivity() {
                 var searchInputText by remember { mutableStateOf("") }
 
                 val selectSection: (AppSection) -> Unit = { section ->
-                    showImeiCheck = false
                     activeSection = section
                     visitedSections = visitedSections + section
                 }
@@ -311,7 +308,6 @@ class MainActivity : ComponentActivity() {
                     showSettings = false
                     settingsInitialPage = SettingsPage.HOME
                     activeFeedViewAll = null
-                    showImeiCheck = false
                     showPhotoTools = true
                 }
 
@@ -457,12 +453,6 @@ class MainActivity : ComponentActivity() {
                     BestPhonesByPriceRepository.getInstance(applicationContext).clearStatusWarning()
                 }
 
-                // Manual IMEI Lookup States
-                var showManualImeiDialog by remember { mutableStateOf(false) }
-                var isImeiLoading by remember { mutableStateOf(false) }
-                var loadingImeiNumber by remember { mutableStateOf("") }
-                var phonecheckResult by remember { mutableStateOf<PhonecheckResult?>(null) }
-
                 val activePhoneUpdatesTab by unifiedSearchViewModel.activePhoneUpdatesTab.collectAsStateWithLifecycle()
                 val latestLaunchesSnapshot by unifiedSearchViewModel.latestLaunchesSnapshot.collectAsStateWithLifecycle()
                 val isLatestLaunchesRefreshing by unifiedSearchViewModel.isLatestLaunchesRefreshing.collectAsStateWithLifecycle()
@@ -549,7 +539,7 @@ class MainActivity : ComponentActivity() {
                     unifiedSearchViewModel.searchAll(
                         query = properName,
                         bypassCache = bypassCache,
-                        saveHistory = !noSearchHistory,
+                        saveHistory = false,
                         fromLatestLaunches = fromLatestLaunches
                     )
                 }
@@ -562,36 +552,8 @@ class MainActivity : ComponentActivity() {
                     searchInputText = q
                     unifiedSearchViewModel.selectAutocompletePhone(
                         item = item,
-                        saveHistory = !noSearchHistory
+                        saveHistory = false
                     )
-                }
-
-                fun handleValidImei(imei: String) {
-                    showManualImeiDialog = false
-                    isImeiLoading = true
-                    loadingImeiNumber = imei
-
-                    scope.launch {
-                        val result = fetchPhonecheckReport(imei)
-                        isImeiLoading = false
-
-                        if (saveScanHistory) {
-                            themePreferences.addScanHistoryRecord(
-                                ScanHistoryRecord(
-                                    imei = imei,
-                                    make = result.make,
-                                    model = result.model,
-                                    timestamp = System.currentTimeMillis()
-                                )
-                            )
-                        }
-
-                        if (autoSearchAfterScan && !result.model.isNullOrBlank()) {
-                            executeUnifiedSearch(result.model)
-                        } else {
-                            phonecheckResult = result
-                        }
-                    }
                 }
 
                 var didYouMeanSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -694,20 +656,10 @@ class MainActivity : ComponentActivity() {
                                         activeSection = activeSection,
                                         visible = showAppModeHeader,
                                         applyStatusBarPadding = !showOfflineBanner,
-                                        isImeiActive = showImeiCheck,
                                         onSelectSection = selectSection,
-                                        onOpenImeiCheck = {
-                                            selectedDealForDetails = null
-                                            activeFeedViewAll = null
-                                            showSettings = false
-                                            showPhotoTools = false
-                                            activeTool = null
-                                            showImeiCheck = !showImeiCheck
-                                        },
                                         onTitleClick = {
                                             selectedDealForDetails = null
                                             activeFeedViewAll = null
-                                            showImeiCheck = false
                                             if (activeSection != AppSection.GLASS_FINDER) {
                                                 selectSection(AppSection.GLASS_FINDER)
                                             } else {
@@ -778,7 +730,7 @@ class MainActivity : ComponentActivity() {
                                         .fillMaxSize()
                                         .then(
                                             if (activeTool == null && !showSettings && !showPhotoTools && activeFeedViewAll == null && selectedDealForDetails == null) {
-                                                if (!showImeiCheck && activeSection == AppSection.GLASS_FINDER) {
+                                                if (activeSection == AppSection.GLASS_FINDER) {
                                                     Modifier
                                                         .padding(top = innerPadding.calculateTopPadding())
                                                         .imePadding()
@@ -872,14 +824,8 @@ class MainActivity : ComponentActivity() {
                                                         scope.launch { snackbarHostState.showSnackbar(msg) }
                                                     },
                                                     onBackClick = closeToolOrReturnToHub,
-                                                    glassRecentSearches = recentSearches,
-                                                    pinnedGlassItems = pinnedItems,
-                                                    onDeleteGlassRecentSearch = { query ->
-                                                        unifiedSearchViewModel.deleteRecentSearch(query)
-                                                    },
-                                                    onRemovePinnedGlass = { id ->
-                                                        scope.launch { pinnedStorage.removePin(id) }
-                                                    }
+                                                    glassRecentSearches = emptyList(),
+                                                    pinnedGlassItems = emptyList()
                                                 )
                                             }
                                             AppToolId.PASSPORT_PHOTO_STUDIO -> {
@@ -983,8 +929,7 @@ class MainActivity : ComponentActivity() {
                                             scope.launch { snackbarHostState.showSnackbar(msg) }
                                         },
                                         initialPage = settingsInitialPage,
-                                        lastSearchedModel = recentSearches.firstOrNull()?.query
-                                            ?: searchInputText.trim(),
+                                        lastSearchedModel = searchInputText.trim(),
                                         onUpdateFound = { release ->
                                             pendingUpdateRelease = release
                                         },
@@ -1018,6 +963,32 @@ class MainActivity : ComponentActivity() {
                                             selectedDealForDetails = null
                                             activeFeedViewAll = null
                                             executeUnifiedSearch(modelName)
+                                        },
+                                        onFindSparePartsClick = { modelName ->
+                                            selectedDealForDetails = null
+                                            activeFeedViewAll = null
+                                            openSparePart(modelName, SparePartType.DISPLAY)
+                                        },
+                                        onFindCoverClick = { modelName ->
+                                            selectedDealForDetails = null
+                                            activeFeedViewAll = null
+                                            openCoverLookup(modelName, SparePartType.BACK_COVER)
+                                        },
+                                        onShareDealClick = { shareText ->
+                                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(Intent.EXTRA_TEXT, shareText)
+                                            }
+                                            runCatching {
+                                                context.startActivity(Intent.createChooser(sendIntent, "Share ${deal.modelName}"))
+                                            }.onFailure {
+                                                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                                                    as? android.content.ClipboardManager
+                                                cm?.setPrimaryClip(
+                                                    android.content.ClipData.newPlainText(deal.modelName, shareText)
+                                                )
+                                                scope.launch { snackbarHostState.showSnackbar("Copied deal details to clipboard") }
+                                            }
                                         },
                                         onBackClick = {
                                             selectedDealForDetails = null
@@ -1059,25 +1030,6 @@ class MainActivity : ComponentActivity() {
                                         },
                                         onBackClick = { activeFeedViewAll = null }
                                     )
-                                } else if (showImeiCheck) {
-                                    ImeiCheckScreen(
-                                        isOnline = isOnline,
-                                        showSnackbar = { msg ->
-                                            scope.launch { snackbarHostState.showSnackbar(msg) }
-                                        },
-                                        onSearchModelInGlass = { modelName ->
-                                            showImeiCheck = false
-                                            selectSection(AppSection.GLASS_FINDER)
-                                            executeUnifiedSearch(modelName)
-                                        },
-                                        onSearchModelInParts = { modelName ->
-                                            openSparePart(modelName, SparePartType.DISPLAY)
-                                        },
-                                        onSearchModelInCovers = { modelName ->
-                                            openCoverLookup(modelName, SparePartType.BACK_COVER)
-                                        },
-                                        onBack = { showImeiCheck = false }
-                                    )
                                 } else if (activeSection != AppSection.GLASS_FINDER) {
                                     androidx.activity.compose.BackHandler {
                                         selectSection(AppSection.GLASS_FINDER)
@@ -1106,14 +1058,8 @@ class MainActivity : ComponentActivity() {
                                                         initialQuery = sparePartsInitialQuery,
                                                         initialPart = sparePartsInitialPart,
                                                         initialLookupNonce = sparePartsLookupNonce,
-                                                        glassRecentSearches = recentSearches,
-                                                        pinnedGlassItems = pinnedItems,
-                                                        onDeleteGlassRecentSearch = { query ->
-                                                            unifiedSearchViewModel.deleteRecentSearch(query)
-                                                        },
-                                                        onRemovePinnedGlass = { id ->
-                                                            scope.launch { pinnedStorage.removePin(id) }
-                                                        },
+                                                        glassRecentSearches = emptyList(),
+                                                        pinnedGlassItems = emptyList(),
                                                         onFindTemperedGlass = { modelName ->
                                                             selectSection(AppSection.GLASS_FINDER)
                                                             executeUnifiedSearch(modelName)
@@ -1138,14 +1084,8 @@ class MainActivity : ComponentActivity() {
                                                         initialQuery = coversInitialQuery,
                                                         initialPart = coversInitialPart,
                                                         initialLookupNonce = coversLookupNonce,
-                                                        glassRecentSearches = recentSearches,
-                                                        pinnedGlassItems = pinnedItems,
-                                                        onDeleteGlassRecentSearch = { query ->
-                                                            unifiedSearchViewModel.deleteRecentSearch(query)
-                                                        },
-                                                        onRemovePinnedGlass = { id ->
-                                                            scope.launch { pinnedStorage.removePin(id) }
-                                                        },
+                                                        glassRecentSearches = emptyList(),
+                                                        pinnedGlassItems = emptyList(),
                                                         onFindTemperedGlass = { modelName ->
                                                             selectSection(AppSection.GLASS_FINDER)
                                                             executeUnifiedSearch(modelName)
@@ -1490,32 +1430,6 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             }
-                        }
-
-                        if (showManualImeiDialog) {
-                            ManualImeiInputDialog(
-                                onDismiss = { showManualImeiDialog = false },
-                                onSubmitImei = { manualImei ->
-                                    handleValidImei(manualImei)
-                                }
-                            )
-                        }
-
-                        if (isImeiLoading) {
-                            ImeiLoadingDialog(imei = loadingImeiNumber)
-                        }
-
-                        phonecheckResult?.let { result ->
-                            ImeiResultPopupSheet(
-                                result = result,
-                                onSearchModel = { chosenModel ->
-                                    phonecheckResult = null
-                                    executeUnifiedSearch(chosenModel)
-                                },
-                                onDismiss = {
-                                    phonecheckResult = null
-                                }
-                            )
                         }
 
                         if (showFirstTimeTipsDialog) {

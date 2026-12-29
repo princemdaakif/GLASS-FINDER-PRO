@@ -60,6 +60,21 @@ class DisplayComboViewModel : ViewModel() {
 
     val cachedDeviceSpecs = java.util.concurrent.ConcurrentHashMap<String, DeviceSpecEntity>()
     val cachedMissingSpecKeys: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    private val sessionComboCache = java.util.concurrent.ConcurrentHashMap<String, DisplayComboResult>()
+
+    fun getSessionCachedResult(modelKey: String, partType: SparePartType): DisplayComboResult? {
+        val key = DisplayComboEngine.buildPartCacheKey(modelKey, partType)
+        return sessionComboCache[key]
+    }
+
+    fun putSessionCachedResult(result: DisplayComboResult) {
+        if (result.compatibleModels.isEmpty() && result.partCodes.isEmpty()) return
+        if (sessionComboCache.size >= 40) {
+            sessionComboCache.clear()
+        }
+        val key = DisplayComboEngine.buildPartCacheKey(result.displayModel, result.sparePart)
+        sessionComboCache[key] = result
+    }
 
     private var pooledWebView: WebView? = null
     private var interactiveChecker: () -> Boolean = { false }
@@ -172,6 +187,7 @@ class DisplayComboViewModel : ViewModel() {
         }
         cachedDeviceSpecs.clear()
         cachedMissingSpecKeys.clear()
+        sessionComboCache.clear()
     }
 }
 

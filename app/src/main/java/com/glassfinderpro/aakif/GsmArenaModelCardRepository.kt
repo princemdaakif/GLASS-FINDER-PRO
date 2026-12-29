@@ -22,9 +22,8 @@ import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
-import com.squareup.moshi.Moshi
-import com.squareup.moshi.Types
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import org.json.JSONArray
+import org.json.JSONObject
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import java.io.File
@@ -1018,18 +1017,28 @@ class GsmArenaModelCardRepository private constructor(context: Context) {
             )
         }
 
-        private val specSectionsAdapter by lazy {
-            val moshi = Moshi.Builder()
-                .add(KotlinJsonAdapterFactory())
-                .build()
-            val listType = Types.newParameterizedType(List::class.java, GsmArenaSpecSection::class.java)
-            moshi.adapter<List<GsmArenaSpecSection>>(listType)
-        }
-
         internal fun serializeSpecSections(sections: List<GsmArenaSpecSection>): String {
             if (sections.isEmpty()) return "[]"
             return try {
-                specSectionsAdapter.toJson(sections) ?: "[]"
+                val arr = JSONArray()
+                for (section in sections) {
+                    val rowsArr = JSONArray()
+                    for (row in section.rows) {
+                        rowsArr.put(
+                            JSONObject().apply {
+                                put("name", row.name)
+                                put("value", row.value)
+                            }
+                        )
+                    }
+                    arr.put(
+                        JSONObject().apply {
+                            put("category", section.category)
+                            put("rows", rowsArr)
+                        }
+                    )
+                }
+                arr.toString()
             } catch (_: Throwable) {
                 "[]"
             }
@@ -1038,9 +1047,26 @@ class GsmArenaModelCardRepository private constructor(context: Context) {
         internal fun deserializeSpecSections(rawJson: String?): List<GsmArenaSpecSection> {
             if (rawJson.isNullOrBlank() || rawJson == "[]") return emptyList()
             return try {
-                specSectionsAdapter.fromJson(rawJson)
-                    ?.filter { it.rows.isNotEmpty() }
-                    .orEmpty()
+                val arr = JSONArray(rawJson)
+                val sections = ArrayList<GsmArenaSpecSection>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val sectionObj = arr.optJSONObject(i) ?: continue
+                    val category = sectionObj.optString("category", "")
+                    val rowsArr = sectionObj.optJSONArray("rows") ?: continue
+                    val rows = ArrayList<GsmArenaSpecRow>(rowsArr.length())
+                    for (j in 0 until rowsArr.length()) {
+                        val rowObj = rowsArr.optJSONObject(j) ?: continue
+                        val name = rowObj.optString("name", "")
+                        val value = rowObj.optString("value", "")
+                        if (name.isNotBlank() || value.isNotBlank()) {
+                            rows.add(GsmArenaSpecRow(name = name, value = value))
+                        }
+                    }
+                    if (rows.isNotEmpty()) {
+                        sections.add(GsmArenaSpecSection(category = category, rows = rows))
+                    }
+                }
+                sections
             } catch (_: Throwable) {
                 emptyList()
             }

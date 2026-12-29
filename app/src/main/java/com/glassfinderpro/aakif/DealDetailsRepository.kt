@@ -459,6 +459,69 @@ class DealDetailsRepository internal constructor(
             )
         }
 
+        /**
+         * Formats clean, plain shareable text for a phone deal (model, price, discount, store,
+         * key highlight specs, and HTTPS store link). Uses no Markdown markers so it reads cleanly
+         * in WhatsApp, SMS, and notes apps.
+         */
+        fun formatShareDealText(
+            deal: BestDealPhone,
+            details: BeebomDealDetails?,
+            buyTarget: ResolvedBuyTarget? = null
+        ): String {
+            val model = (details?.modelName?.ifBlank { deal.modelName } ?: deal.modelName).trim()
+            val price = (details?.priceDisplay?.ifBlank { deal.priceDisplay } ?: deal.priceDisplay).trim()
+            val store = (buyTarget?.storeName?.ifBlank { null }
+                ?: details?.storeName?.ifBlank { null }
+                ?: deal.storeName).trim()
+
+            return buildString {
+                if (model.isNotEmpty()) append(model)
+
+                val summaryParts = buildList {
+                    if (price.isNotEmpty()) add(price)
+                    if (deal.discountPercent > 0) add("${deal.discountPercent}% off")
+                    if (store.isNotEmpty()) add("on $store")
+                }
+                if (summaryParts.isNotEmpty()) {
+                    if (isNotEmpty()) appendLine()
+                    append(summaryParts.joinToString(" • "))
+                }
+
+                val highlightCategories = listOf(
+                    DealSpecCategory.DISPLAY,
+                    DealSpecCategory.PERFORMANCE,
+                    DealSpecCategory.CAMERA,
+                    DealSpecCategory.BATTERY,
+                    DealSpecCategory.RAM_STORAGE
+                )
+                val highlightLines = details?.sections.orEmpty()
+                    .filter { it.category in highlightCategories && it.rows.isNotEmpty() }
+                    .sortedBy { highlightCategories.indexOf(it.category) }
+                    .mapNotNull { section ->
+                        val firstRow = section.rows.firstOrNull { it.value.isNotBlank() } ?: return@mapNotNull null
+                        "- ${section.title}: ${firstRow.value.trim()}"
+                    }
+
+                if (highlightLines.isNotEmpty()) {
+                    appendLine()
+                    appendLine()
+                    highlightLines.forEachIndexed { idx, line ->
+                        append(line)
+                        if (idx < highlightLines.lastIndex) appendLine()
+                    }
+                }
+
+                val link = buyTarget?.url?.trim()?.takeIf { it.startsWith("https://") }
+                    ?: details?.buyUrl?.trim()?.takeIf { it.startsWith("https://") }
+                if (link != null) {
+                    appendLine()
+                    appendLine()
+                    append(link)
+                }
+            }.trim()
+        }
+
         internal fun fetchLiveHtml(context: Context?, targetUrl: String): HtmlFetchOutcome {
             val client = if (context != null) {
                 NetworkHelper.sharedClient(context).newBuilder()

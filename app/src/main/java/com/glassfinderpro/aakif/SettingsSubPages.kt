@@ -1124,7 +1124,6 @@ fun PrivacyAndSecuritySettingsPage(
     val coroutineScope = rememberCoroutineScope()
     val colors = NeoTheme.colors
 
-    val noSearchHistoryEnabled by themePreferences.noSearchHistory.collectAsState(initial = false)
     val appLockEnabled by themePreferences.appLockEnabled.collectAsState(initial = false)
     val appLockPin by themePreferences.appLockPin.collectAsState(initial = "")
 
@@ -1145,13 +1144,13 @@ fun PrivacyAndSecuritySettingsPage(
         ) {
             ModernSwitchRow(
                 title = "No Search History",
-                subtitle = "Do not save search queries on device",
+                subtitle = "History saving is disabled across all sections",
                 icon = Icons.Default.HistoryToggleOff,
-                checked = noSearchHistoryEnabled,
-                onCheckedChange = { enabled ->
+                checked = true,
+                onCheckedChange = { _ ->
                     coroutineScope.launch {
-                        themePreferences.setNoSearchHistory(enabled)
-                        showSnackbar(if (enabled) "Search history paused" else "Search history enabled")
+                        themePreferences.setNoSearchHistory(true)
+                        showSnackbar("History saving is disabled across all sections")
                     }
                 }
             )
@@ -1250,7 +1249,7 @@ fun PrivacyAndSecuritySettingsPage(
             NeoDivider()
             Spacer(modifier = Modifier.height(12.dp))
             Text(
-                text = "Glass Finder queries independent third-party servers (Meibo, NE-Minute, Phonecheck IMEI lookup, and optional Google Lens search) solely to retrieve tempered glass compatibility and phone model details. This app is not affiliated with or endorsed by those services, and does not transmit or store personal identity information on external servers.",
+                text = "Glass Finder queries independent third-party servers (Meibo, NE-Minute, and GSMArena specs) solely to retrieve tempered glass compatibility and phone model details. This app is not affiliated with or endorsed by those services, and does not transmit or store personal identity information on external servers.",
                 style = NeoTextStyles.Body,
                 color = colors.textSecondary
             )
@@ -1316,7 +1315,7 @@ fun PrivacyAndSecuritySettingsPage(
     if (showPrivacyDialog) {
         SettingsInfoDialog(
             title = "Privacy Policy",
-            content = "1. Data Collection: Glass Finder operates strictly offline and local-first. We do not sell or collect personal identity data.\n\n2. Camera Usage: Camera access is used exclusively in real-time to scan IMEI barcodes and device labels. No camera photos are stored on cloud servers.\n\n3. Local Storage: Preferences and search history remain on your device and can be cleared at any time.",
+            content = "1. Data Collection: Glass Finder operates strictly offline and local-first. We do not sell or collect personal identity data.\n\n2. Camera Usage: Camera access is used only when you choose to take a photo in AI Photo Shop Tools. All image processing stays on your device.\n\n3. History & Local Storage: Search history saving is disabled across all sections. App preferences stay on your device and can be cleared at any time.",
             onDismiss = { showPrivacyDialog = false }
         )
     }
@@ -1571,7 +1570,7 @@ fun HelpAndSupportSettingsPage(
         ) {
             ModernSettingsLinkRow(
                 title = "FAQ / How to Use",
-                subtitle = "Step-by-step guide on searching, IMEI scanning & sharing",
+                subtitle = "Step-by-step guide on searching, voice lookup & sharing",
                 icon = Icons.AutoMirrored.Filled.MenuBook,
                 onClick = {
                     GitHubLinksHelper.openInBrowserTab(
@@ -1996,10 +1995,6 @@ fun FaqGuideDialog(onDismiss: () -> Unit) {
             FaqItem(
                 q = "How do I search compatible tempered glasses?",
                 a = "Type the phone model name (e.g. 'V70Elite' or 'X300') in the search bar. Both Meibo and NE-Minute catalogs search simultaneously."
-            )
-            FaqItem(
-                q = "How does the IMEI Camera Scanner work?",
-                a = "Tap the camera icon in the top header. Align the box barcode or 15-digit IMEI number in the frame. The app validates via Luhn check and queries Phonecheck."
             )
             FaqItem(
                 q = "How do I copy or share compatibility?",

@@ -486,16 +486,9 @@ fun DisplayComboScreen(
     val db = remember { AppDatabase.getDatabase(context) }
     val repository = remember { DisplayComboRepository(db.displayComboDao()) }
     val gsmRepo = remember { GsmArenaRepository.getInstance(context) }
-    val pinnedStorage = remember { PinnedGlassStorage(context.applicationContext) }
-    val allHistoryEntities by repository.observeRecent(500).collectAsStateWithLifecycle(initialValue = emptyList())
-    val fallbackGlassRecents by remember(glassRecentSearches == null) {
-        if (glassRecentSearches == null) db.searchDao().getRecentSearches() else flowOf(emptyList())
-    }.collectAsStateWithLifecycle(initialValue = emptyList())
-    val fallbackPinnedGlass by remember(pinnedGlassItems == null) {
-        if (pinnedGlassItems == null) pinnedStorage.pinnedItems else flowOf(emptyList())
-    }.collectAsStateWithLifecycle(initialValue = emptyList())
-    val effectiveGlassRecents = glassRecentSearches ?: fallbackGlassRecents
-    val effectivePinnedGlass = pinnedGlassItems ?: fallbackPinnedGlass
+    val allHistoryEntities = remember { emptyList<DisplayComboEntity>() }
+    val effectiveGlassRecents = glassRecentSearches ?: emptyList()
+    val effectivePinnedGlass = pinnedGlassItems ?: emptyList()
     val savedHistoryEntities = remember(allHistoryEntities, partGroup) {
         allHistoryEntities.filter { entity ->
             val sp = SparePartType.fromStoredKey(entity.partType)
@@ -1036,26 +1029,11 @@ fun DisplayComboScreen(
 
         val hasRealModels = finalResult.compatibleModels.isNotEmpty()
         val hasPartCodes = finalResult.partCodes.isNotEmpty()
-        if (hasRealModels) {
-            scope.launch(sweepExceptionHandler) {
-                try {
-                    withContext(Dispatchers.IO) {
-                        val existing = repository.getCachedForPart(model, targetPart)
-                        val shouldSave = when {
-                            isPartialStop && existing != null && existing.compatibleModels.size > finalResult.compatibleModels.size -> false
-                            else -> true
-                        }
-                        if (shouldSave) {
-                            repository.savePartResult(finalResult)
-                        }
-                    }
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Throwable) {
-                    // Protect post-sweep Room persistence from crashing UI
-                }
+        if (hasRealModels || hasPartCodes) {
+            comboVm.putSessionCachedResult(finalResult)
+            if (hasRealModels) {
+                runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
             }
-            runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
         }
 
         val toastMsg = customToast ?: when {
@@ -1827,19 +1805,10 @@ fun DisplayComboScreen(
                 ?: normalized
 
             if (!forceLive) {
-                val cached = try {
-                    withContext(Dispatchers.IO) {
-                        repository.getCachedForPart(normalized, partOverride)
-                            ?: repository.getRecentSnapshot(350).let { snapshot ->
-                                OfflinePartsEngine.findBestCachedEntity(candidateAliases, partOverride, snapshot)
-                                    ?.let { DisplayComboEngine.entityToResult(it, fromCache = true) }
-                            }
+                val cached = comboVm.getSessionCachedResult(normalized, partOverride)
+                    ?: candidateAliases.firstNotNullOfOrNull { alias ->
+                        comboVm.getSessionCachedResult(alias, partOverride)
                     }
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Throwable) {
-                    null
-                }
                 if (!isActive || isDisposed.get()) return@launch
                 if (cached != null) {
                     stopActiveLookup()
@@ -1862,49 +1831,11 @@ fun DisplayComboScreen(
                     return@launch
                 }
 
-                // Offline reverse-twin graph lookup from verified shop history
-                val reverseTwinHit = try {
-                    withContext(Dispatchers.IO) {
-                        val snapshot = repository.getRecentSnapshot(350)
-                        val specTargets = (candidateAliases + snapshot.flatMap { entity ->
-                            DisplayComboEngine.entityToResult(entity, fromCache = true).compatibleModels.map { it.name } + entity.displayModel
-                        }).distinct()
-                        val localSpecs = gsmRepo.getLocalSpecsBatch(specTargets)
-                        OfflinePartsEngine.buildReverseTwinOfflineResult(
-                            queryModel = lookupModel,
-                            candidateAliases = candidateAliases,
-                            targetPart = partOverride,
-                            savedEntities = snapshot,
-                            deviceSpecs = localSpecs
-                        )
-                    }
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Throwable) {
-                    null
-                }
-                if (!isActive || isDisposed.get()) return@launch
-
                 val online = runCatching { NetworkMonitor.isValidatedInternetAvailable(context) }.getOrDefault(false)
                 if (!online) {
                     stopActiveLookup()
-                    if (reverseTwinHit != null) {
-                        activeResult = reverseTwinHit
-                        activeSources = emptyList()
-                        activeLookupUrl = reverseTwinHit.sourceUrl.ifBlank {
-                            DisplayComboEngine.buildPartAiModeUrl(lookupModel, partOverride)
-                        }
-                        runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
-                        showSnackbar("Offline verified match (${reverseTwinHit.compatibleModels.size} models)")
-                    } else {
-                        errorBanner = "You are offline and $lookupModel has no saved ${partOverride.label.lowercase(Locale.US)} lookup yet."
-                    }
+                    errorBanner = "You are offline and $lookupModel has no active session ${partOverride.label.lowercase(Locale.US)} lookup."
                     return@launch
-                }
-
-                if (reverseTwinHit != null) {
-                    activeResult = reverseTwinHit
-                    activeSources = emptyList()
                 }
             }
 
@@ -2824,11 +2755,7 @@ fun DisplayComboScreen(
                             }
                             is UnifiedHistoryEntry.GlassPin -> {
                                 val id = entry.item.id
-                                if (onRemovePinnedGlass != null) {
-                                    onRemovePinnedGlass(id)
-                                } else {
-                                    scope.launch { pinnedStorage.removePin(id) }
-                                }
+                                onRemovePinnedGlass?.invoke(id)
                                 showSnackbar("Removed ${entry.title}")
                             }
                         }

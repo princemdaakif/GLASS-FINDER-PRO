@@ -16,10 +16,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MeiboCategoryEntity::class,
         NeMinuteCatalogEntity::class,
         CatalogSyncMetaEntity::class,
-        DisplayComboEntity::class,
-        ImeiCheckEntity::class
+        DisplayComboEntity::class
     ],
-    version = 16,
+    version = 17,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -28,7 +27,6 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun gsmArenaModelCardDao(): GsmArenaModelCardDao
     abstract fun catalogDao(): CatalogDao
     abstract fun displayComboDao(): DisplayComboDao
-    abstract fun imeiCheckDao(): ImeiCheckDao
 
     companion object {
         @Volatile
@@ -361,6 +359,14 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_16_17 = object : Migration(16, 17) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP TABLE IF EXISTS `imei_check_history`")
+                db.execSQL("DELETE FROM `recent_searches`")
+                db.execSQL("DELETE FROM `display_combo_cache`")
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -383,7 +389,8 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_12_13,
                         MIGRATION_13_14,
                         MIGRATION_14_15,
-                        MIGRATION_15_16
+                        MIGRATION_15_16,
+                        MIGRATION_16_17
                     )
                     // Note: in Room 2.7.0, fallbackToDestructiveMigration(dropAllTables = true)
                     // covers BOTH upgrades and downgrades; calling fallbackToDestructiveMigrationOnDowngrade
