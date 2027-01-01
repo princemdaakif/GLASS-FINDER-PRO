@@ -109,6 +109,7 @@ internal fun PhoneUpdatesHomeCard(
     isLaunchesLoading: Boolean,
     onLaunchClick: (String) -> Unit,
     onRetryLaunches: () -> Unit,
+    onLaunchPhoneClick: ((LatestLaunchPhone) -> Unit)? = null,
     deals: List<BestDealPhone>,
     dealsFetchedAtMs: Long,
     isDealsLoading: Boolean,
@@ -324,7 +325,11 @@ internal fun PhoneUpdatesHomeCard(
                                                     uiConfig.hapticStrength,
                                                     isPrimaryAction = true
                                                 )
-                                                onLaunchClick(phone.modelName)
+                                                if (onLaunchPhoneClick != null) {
+                                                    onLaunchPhoneClick(phone)
+                                                } else {
+                                                    onLaunchClick(phone.modelName)
+                                                }
                                             },
                                             modifier = Modifier.fillMaxWidth()
                                         )
@@ -1352,6 +1357,7 @@ fun LatestLaunchesViewAllScreen(
     onLoadMoreClick: () -> Unit = {},
     onPhoneClick: (String) -> Unit,
     onBackClick: () -> Unit,
+    onLaunchPhoneClick: ((LatestLaunchPhone) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = NeoTheme.colors
@@ -1471,7 +1477,11 @@ fun LatestLaunchesViewAllScreen(
                                     cardTagPrefix = "view_all_latest_launch",
                                     onClick = {
                                         performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
-                                        onPhoneClick(phone.modelName)
+                                        if (onLaunchPhoneClick != null) {
+                                            onLaunchPhoneClick(phone)
+                                        } else {
+                                            onPhoneClick(phone.modelName)
+                                        }
                                     },
                                     modifier = Modifier.weight(1f)
                                 )

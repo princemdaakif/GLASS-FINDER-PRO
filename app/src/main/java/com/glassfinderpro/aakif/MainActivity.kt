@@ -467,11 +467,42 @@ class MainActivity : ComponentActivity() {
                 val isSelectedPriceBracketLoading = selectedPriceBracket in loadingPriceBrackets
 
                 var selectedDealForDetails by remember { mutableStateOf<BestDealPhone?>(null) }
+                var selectedDetailsIsLaunch by remember { mutableStateOf(false) }
+                var selectedDetailsLaunchDate by remember { mutableStateOf("") }
+                var selectedDetailsLaunchEpochDay by remember { mutableLongStateOf(Long.MIN_VALUE) }
                 var activeDealDetails by remember { mutableStateOf<BeebomDealDetails?>(null) }
                 var isDealDetailsLoading by remember { mutableStateOf(false) }
                 var dealDetailsError by remember { mutableStateOf<String?>(null) }
                 var dealDetailsReloadNonce by remember { mutableIntStateOf(0) }
                 val context = LocalContext.current
+
+                fun openLaunchDetails(phone: LatestLaunchPhone) {
+                    dealDetailsReloadNonce = 0
+                    selectedDetailsIsLaunch = true
+                    selectedDetailsLaunchDate = phone.launchDateDisplay
+                    selectedDetailsLaunchEpochDay = phone.launchDateEpochDay
+                    selectedDealForDetails = phone.toDealPhone()
+                }
+
+                fun openDealDetails(deal: BestDealPhone) {
+                    dealDetailsReloadNonce = 0
+                    selectedDetailsIsLaunch = false
+                    selectedDetailsLaunchDate = ""
+                    selectedDetailsLaunchEpochDay = Long.MIN_VALUE
+                    selectedDealForDetails = deal
+                }
+
+                // When launches finish refreshing and fill in a previously blank beebomUrl, upgrade the open launch sheet automatically
+                LaunchedEffect(latestLaunchesSnapshot.phones, selectedDetailsIsLaunch, selectedDealForDetails?.modelName) {
+                    val current = selectedDealForDetails ?: return@LaunchedEffect
+                    if (!selectedDetailsIsLaunch || current.beebomDealUrl.isNotBlank()) return@LaunchedEffect
+                    val refreshed = latestLaunchesSnapshot.phones.firstOrNull {
+                        it.modelName.equals(current.modelName, ignoreCase = true) && it.beebomUrl.isNotBlank()
+                    } ?: return@LaunchedEffect
+                    selectedDetailsLaunchDate = refreshed.launchDateDisplay
+                    selectedDetailsLaunchEpochDay = refreshed.launchDateEpochDay
+                    selectedDealForDetails = refreshed.toDealPhone()
+                }
 
                 LaunchedEffect(selectedDealForDetails, dealDetailsReloadNonce) {
                     val deal = selectedDealForDetails
@@ -479,6 +510,22 @@ class MainActivity : ComponentActivity() {
                         activeDealDetails = null
                         isDealDetailsLoading = false
                         dealDetailsError = null
+                        return@LaunchedEffect
+                    }
+                    if (deal.beebomDealUrl.isBlank()) {
+                        activeDealDetails = null
+                        isDealDetailsLoading = false
+                        dealDetailsError = if (selectedDetailsIsLaunch) {
+                            "Refreshing launch specs from Beebom… Tap Retry if this takes a moment."
+                        } else {
+                            "Unable to load phone details."
+                        }
+                        if (selectedDetailsIsLaunch) {
+                            unifiedSearchViewModel.selectPhoneUpdatesTab(
+                                PhoneUpdatesTab.LAUNCHES,
+                                forceRefresh = dealDetailsReloadNonce > 0
+                            )
+                        }
                         return@LaunchedEffect
                     }
                     val cached = unifiedSearchViewModel.getCachedDealDetails(deal)
@@ -506,7 +553,8 @@ class MainActivity : ComponentActivity() {
                             dealDetailsError = null
                         }
                         is DealDetailsFetchResult.Blocked -> {
-                            val msg = "Beebom blocked deal details (HTTP ${result.httpStatus})."
+                            val label = if (selectedDetailsIsLaunch) "launch details" else "deal details"
+                            val msg = "Beebom blocked $label (HTTP ${result.httpStatus})."
                             if (activeDealDetails == null) {
                                 dealDetailsError = msg
                             } else {
@@ -515,7 +563,8 @@ class MainActivity : ComponentActivity() {
                         }
                         is DealDetailsFetchResult.Failed -> {
                             if (activeDealDetails == null) {
-                                dealDetailsError = result.reason.ifBlank { "Unable to load deal details." }
+                                val fallback = if (selectedDetailsIsLaunch) "Unable to load launch details." else "Unable to load deal details."
+                                dealDetailsError = result.reason.ifBlank { fallback }
                             }
                         }
                     }
@@ -524,23 +573,31 @@ class MainActivity : ComponentActivity() {
                 fun executeUnifiedSearch(
                     query: String,
                     bypassCache: Boolean = false,
-                    fromLatestLaunches: Boolean = false
+                    fromLatestLaunches: Boolean = false,
+                    initialDeviceSpec: DeviceSpecEntity? = null,
+                    expectedLaunchYear: Int? = null
                 ) {
                     val q = query.trim()
                     selectedDealForDetails = null
+                    selectedDetailsIsLaunch = false
+                    selectedDetailsLaunchDate = ""
+                    selectedDetailsLaunchEpochDay = Long.MIN_VALUE
                     activeFeedViewAll = null
                     unifiedSearchViewModel.dismissAutocomplete()
                     focusManager.clearFocus()
                     keyboardController?.hide()
                     if (q.isEmpty()) return
 
-                    val properName = ExactModelMatcher.formatProperDisplayName(q)
+                    val properName = initialDeviceSpec?.model?.takeIf { it.isNotBlank() }
+                        ?: ExactModelMatcher.formatProperDisplayName(q)
                     searchInputText = properName
                     unifiedSearchViewModel.searchAll(
                         query = properName,
                         bypassCache = bypassCache,
                         saveHistory = false,
-                        fromLatestLaunches = fromLatestLaunches
+                        initialDeviceSpec = initialDeviceSpec,
+                        fromLatestLaunches = fromLatestLaunches,
+                        expectedLaunchYear = expectedLaunchYear
                     )
                 }
 
@@ -941,10 +998,16 @@ class MainActivity : ComponentActivity() {
                                     )
                                 } else if (!unifiedUiState.showResultsLayout && selectedDealForDetails != null) {
                                     val deal = selectedDealForDetails!!
-                                    val detailsFallbackTimestamp = if (deal.discountPercent > 0) {
-                                        bestDealsSnapshot.fetchedAtMs
-                                    } else {
-                                        activePriceSnapshot.fetchedAtMs
+                                    val isLaunchView = selectedDetailsIsLaunch
+                                    val launchDateLabel = selectedDetailsLaunchDate
+                                    val launchYear = remember(launchDateLabel, selectedDetailsLaunchEpochDay) {
+                                        Regex("""\b(201\d|202\d)\b""").find(launchDateLabel)
+                                            ?.groupValues?.getOrNull(1)?.toIntOrNull()
+                                    }
+                                    val detailsFallbackTimestamp = when {
+                                        isLaunchView -> latestLaunchesSnapshot.fetchedAtMs
+                                        deal.discountPercent > 0 -> bestDealsSnapshot.fetchedAtMs
+                                        else -> activePriceSnapshot.fetchedAtMs
                                     }
                                     DealDetailsScreen(
                                         deal = deal,
@@ -952,6 +1015,8 @@ class MainActivity : ComponentActivity() {
                                         details = activeDealDetails,
                                         isLoading = isDealDetailsLoading,
                                         errorMessage = dealDetailsError,
+                                        isLaunchDetail = isLaunchView,
+                                        launchDateLabel = launchDateLabel,
                                         onRetryClick = { dealDetailsReloadNonce++ },
                                         onBuyClick = { target ->
                                             val outcome = StoreAppOpener.openStoreBuyTarget(context, target)
@@ -960,17 +1025,71 @@ class MainActivity : ComponentActivity() {
                                             }
                                         },
                                         onFindTemperedGlassClick = { modelName ->
+                                            val seededPhoto = (activeDealDetails?.imageUrl?.ifBlank { deal.imageUrl } ?: deal.imageUrl)
+                                                .trim()
+                                                .takeIf { GsmArenaRepository.isTrustedDeviceImageUrl(it) }
+                                                .orEmpty()
+                                            val parsedName = ExactModelMatcher.formatProperDisplayName(modelName)
+                                            val displayRows = activeDealDetails?.sections
+                                                ?.firstOrNull { it.category == DealSpecCategory.DISPLAY }
+                                                ?.rows
+                                                .orEmpty()
+                                            val sizeRowText = displayRows.firstOrNull {
+                                                it.label.contains("size", ignoreCase = true)
+                                            }?.value.orEmpty()
+                                            val parsedInches = Regex("""(\d\.\d{1,2})\s*(?:inch|inches|")""", RegexOption.IGNORE_CASE)
+                                                .find(sizeRowText)
+                                                ?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: 0.0
+                                            val resolutionText = displayRows.firstOrNull {
+                                                it.label.contains("resolution", ignoreCase = true)
+                                            }?.value
+                                            val refreshText = displayRows.firstOrNull {
+                                                it.label.contains("refresh", ignoreCase = true)
+                                            }?.value
+                                            val panelTypeText = displayRows.firstOrNull {
+                                                it.label.equals("type", ignoreCase = true) || it.label.contains("display type", ignoreCase = true)
+                                            }?.value
+                                            val launchSpec = if (isLaunchView) {
+                                                DeviceSpecEntity(
+                                                    modelKey = SmartQueryEngine.normalizeModelKeyForMatch(parsedName),
+                                                    model = parsedName,
+                                                    brand = GsmArenaRepository.extractBrandFromModel(parsedName),
+                                                    displayInches = parsedInches,
+                                                    displayPanel = panelTypeText,
+                                                    resolution = resolutionText,
+                                                    refreshRate = refreshText,
+                                                    imageUrl = seededPhoto,
+                                                    launchDate = launchDateLabel.takeIf { it.isNotBlank() },
+                                                    verifiedInches = parsedInches.takeIf { it > 4.0 }?.toFloat()
+                                                )
+                                            } else {
+                                                null
+                                            }
                                             selectedDealForDetails = null
+                                            selectedDetailsIsLaunch = false
+                                            selectedDetailsLaunchDate = ""
+                                            selectedDetailsLaunchEpochDay = Long.MIN_VALUE
                                             activeFeedViewAll = null
-                                            executeUnifiedSearch(modelName)
+                                            executeUnifiedSearch(
+                                                query = parsedName,
+                                                fromLatestLaunches = isLaunchView,
+                                                initialDeviceSpec = launchSpec,
+                                                expectedLaunchYear = if (isLaunchView) launchYear else null
+                                            )
                                         },
                                         onFindSparePartsClick = { modelName ->
                                             selectedDealForDetails = null
+                                            selectedDetailsIsLaunch = false
+                                            selectedDetailsLaunchDate = ""
+                                            selectedDetailsLaunchEpochDay = Long.MIN_VALUE
                                             activeFeedViewAll = null
                                             openSparePart(modelName, SparePartType.DISPLAY)
                                         },
                                         onFindCoverClick = { modelName ->
                                             selectedDealForDetails = null
+                                            selectedDetailsIsLaunch = false
+                                            selectedDetailsLaunchDate = ""
+                                            selectedDetailsLaunchEpochDay = Long.MIN_VALUE
                                             activeFeedViewAll = null
                                             openCoverLookup(modelName, SparePartType.BACK_COVER)
                                         },
@@ -987,11 +1106,15 @@ class MainActivity : ComponentActivity() {
                                                 cm?.setPrimaryClip(
                                                     android.content.ClipData.newPlainText(deal.modelName, shareText)
                                                 )
-                                                scope.launch { snackbarHostState.showSnackbar("Copied deal details to clipboard") }
+                                                val copiedLabel = if (isLaunchView) "Copied phone details to clipboard" else "Copied deal details to clipboard"
+                                                scope.launch { snackbarHostState.showSnackbar(copiedLabel) }
                                             }
                                         },
                                         onBackClick = {
                                             selectedDealForDetails = null
+                                            selectedDetailsIsLaunch = false
+                                            selectedDetailsLaunchDate = ""
+                                            selectedDetailsLaunchEpochDay = Long.MIN_VALUE
                                             dealDetailsReloadNonce = 0
                                         }
                                     )
@@ -1004,8 +1127,17 @@ class MainActivity : ComponentActivity() {
                                             unifiedSearchViewModel.loadMoreLatestLaunches()
                                         },
                                         onPhoneClick = { modelName ->
-                                            activeFeedViewAll = null
-                                            executeUnifiedSearch(modelName, fromLatestLaunches = true)
+                                            val matched = latestLaunchesSnapshot.phones.firstOrNull {
+                                                it.modelName.equals(modelName, ignoreCase = true)
+                                            }
+                                            if (matched != null) {
+                                                openLaunchDetails(matched)
+                                            } else {
+                                                executeUnifiedSearch(modelName, fromLatestLaunches = true)
+                                            }
+                                        },
+                                        onLaunchPhoneClick = { phone ->
+                                            openLaunchDetails(phone)
                                         },
                                         onBackClick = { activeFeedViewAll = null }
                                     )
@@ -1014,8 +1146,7 @@ class MainActivity : ComponentActivity() {
                                         deals = bestDealsSnapshot.deals,
                                         fetchedAtMs = bestDealsSnapshot.fetchedAtMs,
                                         onDealClick = { deal ->
-                                            dealDetailsReloadNonce = 0
-                                            selectedDealForDetails = deal
+                                            openDealDetails(deal)
                                         },
                                         onBackClick = { activeFeedViewAll = null }
                                     )
@@ -1025,8 +1156,7 @@ class MainActivity : ComponentActivity() {
                                         phones = activePriceSnapshot.phones,
                                         fetchedAtMs = activePriceSnapshot.fetchedAtMs,
                                         onPhoneClick = { phone ->
-                                            dealDetailsReloadNonce = 0
-                                            selectedDealForDetails = phone.toDealPhone()
+                                            openDealDetails(phone.toDealPhone())
                                         },
                                         onBackClick = { activeFeedViewAll = null }
                                     )
@@ -1176,7 +1306,17 @@ class MainActivity : ComponentActivity() {
                                         latestLaunches = latestLaunchesSnapshot.phones,
                                         isLatestLaunchesLoading = isLatestLaunchesRefreshing,
                                         onLatestLaunchClick = { modelName ->
-                                            executeUnifiedSearch(modelName, fromLatestLaunches = true)
+                                            val matched = latestLaunchesSnapshot.phones.firstOrNull {
+                                                it.modelName.equals(modelName, ignoreCase = true)
+                                            }
+                                            if (matched != null) {
+                                                openLaunchDetails(matched)
+                                            } else {
+                                                executeUnifiedSearch(modelName, fromLatestLaunches = true)
+                                            }
+                                        },
+                                        onLatestLaunchPhoneClick = { phone ->
+                                            openLaunchDetails(phone)
                                         },
                                         onRetryLatestLaunches = {
                                             unifiedSearchViewModel.selectPhoneUpdatesTab(
@@ -1191,8 +1331,7 @@ class MainActivity : ComponentActivity() {
                                         bestDealsFetchedAtMs = bestDealsSnapshot.fetchedAtMs,
                                         isBestDealsLoading = isBestDealsRefreshing,
                                         onBestDealClick = { deal ->
-                                            dealDetailsReloadNonce = 0
-                                            selectedDealForDetails = deal
+                                            openDealDetails(deal)
                                         },
                                         onRetryBestDeals = {
                                             unifiedSearchViewModel.selectPhoneUpdatesTab(
@@ -1211,8 +1350,7 @@ class MainActivity : ComponentActivity() {
                                             unifiedSearchViewModel.selectPriceBracket(bracket)
                                         },
                                         onBestPricePhoneClick = { phone ->
-                                            dealDetailsReloadNonce = 0
-                                            selectedDealForDetails = phone.toDealPhone()
+                                            openDealDetails(phone.toDealPhone())
                                         },
                                         onRetryBestPhonesByPrice = {
                                             unifiedSearchViewModel.refreshSelectedPriceBracketIfStale(force = true)
@@ -1366,7 +1504,14 @@ class MainActivity : ComponentActivity() {
                                                 executeUnifiedSearch(query)
                                             },
                                             onLatestLaunchClick = { modelName ->
-                                                executeUnifiedSearch(modelName, fromLatestLaunches = true)
+                                                val matched = latestLaunchesSnapshot.phones.firstOrNull {
+                                                    it.modelName.equals(modelName, ignoreCase = true)
+                                                }
+                                                if (matched != null) {
+                                                    openLaunchDetails(matched)
+                                                } else {
+                                                    executeUnifiedSearch(modelName, fromLatestLaunches = true)
+                                                }
                                             },
                                             onRefreshAll = {
                                                 val q = searchInputText.trim()
@@ -1424,6 +1569,24 @@ class MainActivity : ComponentActivity() {
                                             onFindCover = { modelName ->
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 openCoverLookup(modelName, SparePartType.BACK_COVER)
+                                            },
+                                            onStartGlassAiFallback = {
+                                                unifiedSearchViewModel.startGlassAiFallback(forceRefresh = true)
+                                            },
+                                            onStopGlassAiFallback = {
+                                                unifiedSearchViewModel.stopGlassAiFallback()
+                                            },
+                                            onOpenGlassCaptcha = {
+                                                unifiedSearchViewModel.openGlassCaptchaSheet()
+                                            },
+                                            onDismissGlassCaptcha = {
+                                                unifiedSearchViewModel.dismissGlassCaptchaSheet()
+                                            },
+                                            onContinueGlassCaptcha = {
+                                                unifiedSearchViewModel.continueAfterGlassCaptcha()
+                                            },
+                                            onSkipGlassCaptcha = {
+                                                unifiedSearchViewModel.skipGlassCaptchaAndFinish()
                                             }
                                         )
                                     }

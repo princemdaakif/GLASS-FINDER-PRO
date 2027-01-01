@@ -421,7 +421,7 @@ private fun partsTextStyle(
     fontFeatureSettings = if (tabular) "tnum" else null
 )
 
-private suspend fun evaluateJsSuspended(webView: WebView, script: String): String? =
+internal suspend fun evaluateJsSuspended(webView: WebView, script: String): String? =
     withContext(Dispatchers.Main.immediate) {
         if (AiModeWebViewPool.isPoolDestroyed()) return@withContext null
         withTimeoutOrNull(900L) {
@@ -4683,7 +4683,7 @@ private fun MasterCompatibilityCard(
 }
 
 @Composable
-private fun CaptchaVerificationSheet(
+internal fun CaptchaVerificationSheet(
     laneIndex: Int,
     bannerText: String,
     extractedCount: Int,

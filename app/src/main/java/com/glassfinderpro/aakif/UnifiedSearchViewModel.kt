@@ -60,7 +60,9 @@ data class UnifiedSearchUiState(
     val neMinuteItems: List<NEMinuteItem> = emptyList(),
     val neMinuteResolution: SearchResolutionInfo? = null,
     val isNEMinuteLoading: Boolean = false,
-    val neMinuteError: String? = null
+    val neMinuteError: String? = null,
+    // Automatic 6-prompt Google AI Mode fallback when local catalogs have no shared models
+    val glassFallback: GlassAiFallbackState = GlassAiFallbackState()
 ) {
     val isAnyLoading: Boolean
         get() = aiState is AiResponseUiState.Loading ||
@@ -250,9 +252,16 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
     private var gsmArenaCardJob: Job? = null
     private var deviceSpecJob: Job? = null
     private var photoTimeoutJob: Job? = null
+    private var glassFallbackJob: Job? = null
 
     @Volatile
     private var photoTimedOutForQuery: String? = null
+
+    @Volatile
+    private var activeRequireExplicitNetworkMatch: Boolean = false
+
+    @Volatile
+    private var activeExpectedLaunchYear: Int? = null
 
     internal var photoLoadingTimeoutMs: Long = 10_000L
 
@@ -285,7 +294,11 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                 val current = _uiState.value
                 val q = current.activeQuery.trim()
                 if (current.hasSearched && q.isNotEmpty()) {
-                    val outcome = index.search(rawQuery = q, meiboCategoryId = "")
+                    val outcome = index.search(
+                        rawQuery = q,
+                        meiboCategoryId = "",
+                        requireExplicitNetworkMatch = activeRequireExplicitNetworkMatch
+                    )
                     val mergedGroups = GlassGroupMerger.mergeGroups(
                         query = q,
                         meiboProducts = outcome.meiboProducts,
@@ -297,6 +310,10 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                         outcome = outcome,
                         existingHeroSpec = current.activeDeviceSpec
                     )
+                    val hasRealSharedModels = mergedGroups.any { it.models.isNotEmpty() }
+                    if (hasRealSharedModels && current.glassFallback.isRunning) {
+                        stopGlassAiFallbackInternal(clearState = true)
+                    }
                     _uiState.update { latest ->
                         if (!latest.activeQuery.equals(q, ignoreCase = true)) return@update latest
                         latest.copy(
@@ -309,8 +326,20 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                             neMinuteItems = outcome.neMinuteItems,
                             neMinuteResolution = SearchResolutionInfo(q, q, null),
                             isNEMinuteLoading = false,
-                            neMinuteError = null
+                            neMinuteError = null,
+                            glassFallback = if (hasRealSharedModels) GlassAiFallbackState() else latest.glassFallback
                         )
+                    }
+                    val fb = _uiState.value.glassFallback
+                    if (!hasRealSharedModels &&
+                        !index.isEmpty &&
+                        !fb.isRunning &&
+                        !fb.hasCompleted &&
+                        !fb.isPausedBlocked &&
+                        !fb.fromSessionCache &&
+                        !fb.statusText.startsWith("Stopped")
+                    ) {
+                        startGlassAiFallback(query = q)
                     }
                 }
             }
@@ -546,25 +575,51 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
     }
 
     private fun buildLocalCatalogSuggestions(typedQuery: String, limit: Int): List<AutocompletePhoneItem> {
+        val out = LinkedHashMap<String, AutocompletePhoneItem>(limit * 2)
+
+        // Include newly launched phones first so updated models (e.g. Nothing Phone (4c)) always appear
+        // even before Meibo/NE-Minute catalogs or GSMArena autocomplete catch up.
+        val latestPhones = latestLaunchesRepository.snapshot.value.phones
+        for (phone in latestPhones) {
+            val cleanName = ExactModelMatcher.formatProperDisplayName(phone.modelName).trim()
+            if (cleanName.isEmpty()) continue
+            val brand = GsmArenaRepository.extractBrandFromModel(cleanName)
+            if (!GlassGroupMerger.matchesTypedQuery(cleanName, brand, typedQuery)) continue
+            val key = SmartQueryEngine.normalizeModelKeyForMatch(cleanName).ifBlank {
+                ExactModelMatcher.toCompactSearchKey(cleanName)
+            }
+            if (key.isEmpty()) continue
+            val trustedPhoto = phone.imageUrl.takeIf { GsmArenaRepository.isTrustedDeviceImageUrl(it) }.orEmpty()
+            out.putIfAbsent(
+                key,
+                AutocompletePhoneItem(
+                    modelKey = key,
+                    model = cleanName,
+                    brand = brand,
+                    imageUrl = trustedPhoto,
+                    isCached = true
+                )
+            )
+        }
+
+        // Scan ALL clean catalog labels (no early unsorted break) so rankAutocompleteItems picks the best hits.
         val labels = catalogIndexRepository.getCurrentIndex().allCleanLabels
-        if (labels.isEmpty()) return emptyList()
-        val out = ArrayList<AutocompletePhoneItem>(limit)
         for (label in labels) {
             val brand = GsmArenaRepository.extractBrandFromModel(label)
-            if (GlassGroupMerger.matchesTypedQuery(label, brand, typedQuery)) {
-                out.add(
-                    AutocompletePhoneItem(
-                        modelKey = SmartQueryEngine.normalizeModelKeyForMatch(label),
-                        model = label,
-                        brand = brand,
-                        imageUrl = "",
-                        isCached = true
-                    )
-                )
-                if (out.size >= limit * 2) break
+            if (!GlassGroupMerger.matchesTypedQuery(label, brand, typedQuery)) continue
+            val key = SmartQueryEngine.normalizeModelKeyForMatch(label).ifBlank {
+                ExactModelMatcher.toCompactSearchKey(label)
             }
+            if (key.isEmpty() || out.containsKey(key)) continue
+            out[key] = AutocompletePhoneItem(
+                modelKey = key,
+                model = label,
+                brand = brand,
+                imageUrl = "",
+                isCached = true
+            )
         }
-        return out
+        return out.values.toList()
     }
 
     private fun mergeAndFilterSuggestions(
@@ -651,13 +706,35 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
             verifiedWidthMm = item.widthMm.takeIf { it > 0.0 }?.toFloat()
         )
 
+        val matchedLaunch = latestLaunchesRepository.snapshot.value.phones.firstOrNull {
+            ExactModelMatcher.toCompactSearchKey(it.modelName) == ExactModelMatcher.toCompactSearchKey(model)
+        }
+        val launchYear = matchedLaunch?.let { lp ->
+            Regex("""\b(20\d{2})\b""").find(lp.launchDateDisplay)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?: lp.launchDateEpochDay.takeIf { it != Long.MIN_VALUE && it > 0L }?.let { epochDay ->
+                    val cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"))
+                    cal.timeInMillis = epochDay * 86_400_000L
+                    cal.get(java.util.Calendar.YEAR)
+                }
+        }
+        val specWithLaunchPhoto = if (immediateSpec.imageUrl.isBlank() &&
+            matchedLaunch != null &&
+            GsmArenaRepository.isTrustedDeviceImageUrl(matchedLaunch.imageUrl)
+        ) {
+            immediateSpec.copy(imageUrl = matchedLaunch.imageUrl)
+        } else {
+            immediateSpec
+        }
+
         searchAll(
             query = model,
             bypassCache = false,
             preferredGsmArenaUrl = item.gsmArenaUrl.ifBlank { null },
             preferenceOverride = preferenceOverride,
             saveHistory = saveHistory,
-            initialDeviceSpec = immediateSpec
+            initialDeviceSpec = specWithLaunchPhoto,
+            fromLatestLaunches = matchedLaunch != null,
+            expectedLaunchYear = launchYear
         )
     }
 
@@ -672,7 +749,8 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         preferenceOverride: AiModelPreference? = null,
         saveHistory: Boolean = true,
         initialDeviceSpec: DeviceSpecEntity? = null,
-        fromLatestLaunches: Boolean = false
+        fromLatestLaunches: Boolean = false,
+        expectedLaunchYear: Int? = null
     ) {
         val rawInput = query.trim()
         dismissAutocomplete()
@@ -719,16 +797,39 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         gsmArenaCardJob?.cancel()
         deviceSpecJob?.cancel()
         photoTimeoutJob?.cancel()
+        stopGlassAiFallbackInternal(clearState = false)
         photoTimedOutForQuery = null
 
         // Fast-path: if pre-normalized local index is already in memory and not bypassing cache,
         // compute O(1) match list immediately on Dispatchers.Default and defer GSMArena until after!
         val preloadedIndex = catalogIndexRepository.getCurrentIndex()
         val hasWarmIndex = !preloadedIndex.isEmpty && !bypassCache
-        val isLatestLaunchQuery = fromLatestLaunches ||
-            latestLaunchesRepository.snapshot.value.phones.any {
-                ExactModelMatcher.isExactMatch(it.modelName, q)
-            }
+        val matchedLatestLaunch = latestLaunchesRepository.snapshot.value.phones.firstOrNull {
+            ExactModelMatcher.toCompactSearchKey(it.modelName) == ExactModelMatcher.toCompactSearchKey(q)
+        }
+        val resolvedLaunchYear = expectedLaunchYear ?: matchedLatestLaunch?.let { lp ->
+            Regex("""\b(20\d{2})\b""").find(lp.launchDateDisplay)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?: lp.launchDateEpochDay.takeIf { it != Long.MIN_VALUE && it > 0L }?.let { epochDay ->
+                    val cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"))
+                    cal.timeInMillis = epochDay * 86_400_000L
+                    cal.get(java.util.Calendar.YEAR)
+                }
+        }
+        val isLatestLaunchQuery = fromLatestLaunches || matchedLatestLaunch != null
+        val requireExplicitNetworkMatch = (isLatestLaunchQuery || resolvedLaunchYear != null) &&
+            (parsedQueryKey.network == ExactModelMatcher.NetworkGen.G5 ||
+                parsedQueryKey.network == ExactModelMatcher.NetworkGen.G4)
+        activeRequireExplicitNetworkMatch = requireExplicitNetworkMatch
+        activeExpectedLaunchYear = resolvedLaunchYear
+
+        val effectiveImmediateSpec = if (immediateTopSpec.imageUrl.isBlank() &&
+            matchedLatestLaunch != null &&
+            GsmArenaRepository.isTrustedDeviceImageUrl(matchedLatestLaunch.imageUrl)
+        ) {
+            immediateTopSpec.copy(imageUrl = matchedLatestLaunch.imageUrl)
+        } else {
+            immediateTopSpec
+        }
 
         val hasInitialDetails = initialDeviceSpec != null &&
             (initialDeviceSpec.displayInches > 4.0 || !initialDeviceSpec.processor.isNullOrBlank())
@@ -738,11 +839,11 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                 activeQuery = q,
                 hasSearched = true,
                 isLatestLaunchSearch = isLatestLaunchQuery,
-                activeDeviceSpec = immediateTopSpec,
+                activeDeviceSpec = effectiveImmediateSpec,
                 isSpecDetailsLoading = !hasInitialDetails,
                 gsmArenaCardState = immediateModelCard.copy(
-                    photoUri = immediateTopSpec.imageUrl.takeIf { u -> GsmArenaRepository.isTrustedDeviceImageUrl(u) },
-                    isLoading = immediateTopSpec.imageUrl.isBlank()
+                    photoUri = effectiveImmediateSpec.imageUrl.takeIf { u -> GsmArenaRepository.isTrustedDeviceImageUrl(u) },
+                    isLoading = effectiveImmediateSpec.imageUrl.isBlank()
                 ),
                 aiModelPreference = pref,
                 mergedGlassGroups = if (hasWarmIndex) it.mergedGlassGroups else emptyList(),
@@ -758,7 +859,8 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                 isMeiboLoading = !hasWarmIndex,
                 meiboError = null,
                 isNEMinuteLoading = !hasWarmIndex,
-                neMinuteError = null
+                neMinuteError = null,
+                glassFallback = GlassAiFallbackState()
             )
         }
 
@@ -767,7 +869,8 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                 catalogIndexRepository.searchLocalInstantOrFetch(
                     query = q,
                     meiboCategoryId = "",
-                    forceRefresh = bypassCache
+                    forceRefresh = bypassCache,
+                    requireExplicitNetworkMatch = requireExplicitNetworkMatch
                 )
             } catch (ce: CancellationException) {
                 throw ce
@@ -831,12 +934,20 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                 query = q,
                 preferredDetailUrl = preferredGsmArenaUrl,
                 bypassCache = bypassCache,
-                resolvedBrandHint = resolvedBrandHint
+                resolvedBrandHint = resolvedBrandHint,
+                expectedLaunchYear = resolvedLaunchYear
             )
             launchGsmArenaCardLookup(
                 activeQuery = q,
-                fetchQuery = fetchQuery
+                fetchQuery = fetchQuery,
+                expectedLaunchYear = resolvedLaunchYear
             )
+
+            // Automatically run the 6-prompt Google Glass Check when catalogs have NO shared models
+            // (both 0 groups and single-model cards showing "No other shared models").
+            if (GlassAiFallbackEngine.shouldTriggerFallback(mergedGroups)) {
+                startGlassAiFallback(query = q, forceRefresh = bypassCache)
+            }
         }
     }
 
@@ -868,7 +979,8 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         query: String,
         preferredDetailUrl: String?,
         bypassCache: Boolean,
-        resolvedBrandHint: String?
+        resolvedBrandHint: String?,
+        expectedLaunchYear: Int? = null
     ) {
         deviceSpecJob?.cancel()
         deviceSpecJob = viewModelScope.launch(Dispatchers.IO + safeHandler) {
@@ -884,6 +996,15 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                     forceRefresh = bypassCache,
                     resolvedBrandHint = resolvedBrandHint
                 ) ?: return@launch
+
+                if (!GsmArenaModelCardRepository.isCompatibleLaunchYear(
+                        expectedLaunchYear = expectedLaunchYear,
+                        candidateLaunchDate = resolvedSpec.launchDate,
+                        candidateName = resolvedSpec.model
+                    )
+                ) {
+                    return@launch
+                }
 
                 // Only update the top device photo & specs card; never merge twin/alias models
                 // into compatibility search results.
@@ -953,7 +1074,11 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    private fun launchGsmArenaCardLookup(activeQuery: String, fetchQuery: String = activeQuery) {
+    private fun launchGsmArenaCardLookup(
+        activeQuery: String,
+        fetchQuery: String = activeQuery,
+        expectedLaunchYear: Int? = null
+    ) {
         gsmArenaCardJob?.cancel()
         startPhotoLoadingTimeout(activeQuery)
         gsmArenaCardJob = viewModelScope.launch(Dispatchers.IO + safeHandler) {
@@ -963,7 +1088,31 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                     val activeSpec = state.activeDeviceSpec
                     val fallbackPhoto = activeSpec?.imageUrl
                         ?.takeIf { GsmArenaRepository.isTrustedDeviceImageUrl(it) }
-                    val mergedPhoto = cardState.photoUri?.takeIf { it.isNotBlank() } ?: fallbackPhoto
+                    val cardMatchesGeneration = cardState.specs == null ||
+                        GsmArenaModelCardRepository.isCompatibleLaunchYear(
+                            expectedLaunchYear = expectedLaunchYear,
+                            candidateLaunchDate = cardState.specs.launchDate,
+                            candidateName = cardState.displayModelName
+                        )
+                    if (!cardMatchesGeneration) {
+                        val safePhoto = fallbackPhoto
+                        if (safePhoto != null) {
+                            photoTimeoutJob?.cancel()
+                        }
+                        return@update state.copy(
+                            gsmArenaCardState = state.gsmArenaCardState.copy(
+                                photoUri = safePhoto,
+                                isLoading = false,
+                                showViewOnGsmArenaButton = safePhoto == null
+                            )
+                        )
+                    }
+                    val mergedPhoto = if (expectedLaunchYear != null && !fallbackPhoto.isNullOrBlank()) {
+                        // Prefer verified Beebom launch photo over ambiguous GSMArena card match
+                        fallbackPhoto
+                    } else {
+                        cardState.photoUri?.takeIf { it.isNotBlank() } ?: fallbackPhoto
+                    }
                     if (mergedPhoto != null) {
                         photoTimeoutJob?.cancel()
                     }
@@ -975,7 +1124,7 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                         deviceSpecJob?.isActive == true
                     val mergedCard = cardState.copy(
                         query = activeQuery,
-                        displayModelName = if (hasGsmSpecs) {
+                        displayModelName = if (hasGsmSpecs && expectedLaunchYear == null) {
                             cardState.displayModelName
                         } else {
                             activeSpec?.model?.takeIf { it.isNotBlank() } ?: cardState.displayModelName
@@ -1039,7 +1188,8 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
                 val outcome = catalogIndexRepository.searchLocalInstantOrFetch(
                     query = q,
                     meiboCategoryId = nextId,
-                    forceRefresh = false
+                    forceRefresh = false,
+                    requireExplicitNetworkMatch = activeRequireExplicitNetworkMatch
                 )
                 _uiState.update { state ->
                     if (!state.activeQuery.equals(q, ignoreCase = true)) return@update state
@@ -1119,6 +1269,193 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    fun startGlassAiFallback(
+        query: String = _uiState.value.activeQuery,
+        forceRefresh: Boolean = false,
+        resumeFromIndex: Int = 0,
+        reuseCurrentPageFirst: Boolean = false
+    ) {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isEmpty()) return
+
+        if (!forceRefresh && resumeFromIndex == 0) {
+            GlassAiFallbackEngine.getCachedSession(cleanQuery)?.let { cached ->
+                _uiState.update { state ->
+                    if (!state.activeQuery.equals(cleanQuery, ignoreCase = true)) return@update state
+                    state.copy(
+                        glassFallback = GlassAiFallbackState(
+                            query = cleanQuery,
+                            isRunning = false,
+                            hasCompleted = true,
+                            fromSessionCache = true,
+                            totalSteps = cached.roundSpecs.size.coerceAtLeast(GlassAiFallbackEngine.TOTAL_PROMPTS),
+                            completedSteps = cached.completedSteps,
+                            roundSpecs = cached.roundSpecs,
+                            stepStatuses = cached.stepStatuses,
+                            stepGains = cached.stepGains,
+                            progress = 1f,
+                            models = cached.models,
+                            sources = cached.sources,
+                            statusText = "Session cache • ${cached.models.size} match${if (cached.models.size == 1) "" else "es"}"
+                        )
+                    )
+                }
+                return
+            }
+        }
+
+        if (!NetworkMonitor.isValidatedInternetAvailable(appContext)) {
+            _uiState.update { state ->
+                if (!state.activeQuery.equals(cleanQuery, ignoreCase = true)) return@update state
+                state.copy(
+                    glassFallback = state.glassFallback.copy(
+                        query = cleanQuery,
+                        isRunning = false,
+                        isOfflineBlocked = true,
+                        statusText = "Offline — connect to run Google Glass Check"
+                    )
+                )
+            }
+            return
+        }
+
+        val currentFallback = if (resumeFromIndex > 0) {
+            _uiState.value.glassFallback
+        } else {
+            GlassAiFallbackState(query = cleanQuery)
+        }
+        val specHint = GlassAiFallbackEngine.buildGlassSpecHint(
+            spec = _uiState.value.selectedDeviceSpec,
+            launchYear = activeExpectedLaunchYear
+        )
+
+        glassFallbackJob?.cancel()
+        glassFallbackJob = viewModelScope.launch(Dispatchers.Default + safeHandler) {
+            GlassAiFallbackEngine.runFallbackSweep(
+                context = appContext,
+                query = cleanQuery,
+                specHint = specHint,
+                initialState = currentFallback,
+                startFromIndex = resumeFromIndex,
+                reuseCurrentPageFirst = reuseCurrentPageFirst,
+                onStateUpdate = { updated ->
+                    _uiState.update { state ->
+                        if (!state.activeQuery.equals(cleanQuery, ignoreCase = true)) return@update state
+                        state.copy(glassFallback = updated)
+                    }
+                },
+                onCancelledExternal = {
+                    glassFallbackJob?.cancel()
+                    _uiState.update { state ->
+                        if (!state.glassFallback.isRunning && !state.glassFallback.showCaptchaSheet) state
+                        else state.copy(
+                            glassFallback = state.glassFallback.copy(
+                                isRunning = false,
+                                showCaptchaSheet = false,
+                                statusText = if (state.glassFallback.models.isNotEmpty()) {
+                                    "Paused • ${state.glassFallback.models.size} found"
+                                } else {
+                                    "Paused"
+                                }
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun stopGlassAiFallback() {
+        stopGlassAiFallbackInternal(clearState = false)
+        _uiState.update { state ->
+            val fb = state.glassFallback
+            if (!fb.isRunning && !fb.showCaptchaSheet) return@update state
+            state.copy(
+                glassFallback = fb.copy(
+                    isRunning = false,
+                    showCaptchaSheet = false,
+                    isPausedBlocked = false,
+                    hasCompleted = fb.models.isNotEmpty(),
+                    statusText = if (fb.models.isNotEmpty()) {
+                        "Stopped • ${fb.models.size} match${if (fb.models.size == 1) "" else "es"}"
+                    } else {
+                        "Stopped • Tap Retry to check again"
+                    }
+                )
+            )
+        }
+    }
+
+    private fun stopGlassAiFallbackInternal(clearState: Boolean) {
+        glassFallbackJob?.cancel()
+        glassFallbackJob = null
+        if (AiModeWebViewPool.isOwnedBy(GlassAiFallbackEngine.OWNER_TAG)) {
+            runCatching { AiModeWebViewPool.returnLaneToRootHost(0) }
+            runCatching { AiModeWebViewPool.releaseSweep(GlassAiFallbackEngine.OWNER_TAG) }
+            runCatching { AiModeWebViewPool.stopAll() }
+        }
+        if (clearState) {
+            _uiState.update { it.copy(glassFallback = GlassAiFallbackState()) }
+        }
+    }
+
+    fun openGlassCaptchaSheet() {
+        _uiState.update { state ->
+            if (!state.glassFallback.isPausedBlocked) state
+            else state.copy(glassFallback = state.glassFallback.copy(showCaptchaSheet = true))
+        }
+    }
+
+    fun dismissGlassCaptchaSheet() {
+        runCatching { AiModeWebViewPool.returnLaneToRootHost(_uiState.value.glassFallback.activeLaneIndex) }
+        _uiState.update { state ->
+            state.copy(glassFallback = state.glassFallback.copy(showCaptchaSheet = false))
+        }
+    }
+
+    fun continueAfterGlassCaptcha() {
+        val fb = _uiState.value.glassFallback
+        if (fb.query.isBlank()) return
+        AiModeWebViewPool.markCaptchaSolved()
+        runCatching { AiModeWebViewPool.returnLaneToRootHost(fb.activeLaneIndex) }
+        _uiState.update { state ->
+            state.copy(glassFallback = state.glassFallback.copy(showCaptchaSheet = false, isPausedBlocked = false))
+        }
+        startGlassAiFallback(
+            query = fb.query,
+            forceRefresh = true,
+            resumeFromIndex = fb.pausedAtIndex.coerceIn(0, (fb.totalSteps - 1).coerceAtLeast(0)),
+            reuseCurrentPageFirst = true
+        )
+    }
+
+    fun skipGlassCaptchaAndFinish() {
+        val fb = _uiState.value.glassFallback
+        runCatching { AiModeWebViewPool.returnLaneToRootHost(fb.activeLaneIndex) }
+        runCatching { AiModeWebViewPool.releaseSweep(GlassAiFallbackEngine.OWNER_TAG) }
+        _uiState.update { state ->
+            state.copy(
+                glassFallback = state.glassFallback.copy(
+                    isRunning = false,
+                    isPausedBlocked = false,
+                    showCaptchaSheet = false,
+                    hasCompleted = true,
+                    progress = 1f,
+                    statusText = if (fb.models.isNotEmpty()) {
+                        "Shown • ${fb.models.size} match${if (fb.models.size == 1) "" else "es"}"
+                    } else {
+                        "Skipped verification • Tap Retry anytime"
+                    }
+                )
+            )
+        }
+    }
+
+    override fun onCleared() {
+        stopGlassAiFallbackInternal(clearState = false)
+        super.onCleared()
+    }
+
     fun resetAll() {
         searchMasterJob?.cancel()
         meiboJob?.cancel()
@@ -1127,7 +1464,10 @@ class UnifiedSearchViewModel(application: Application) : AndroidViewModel(applic
         gsmArenaCardJob?.cancel()
         deviceSpecJob?.cancel()
         photoTimeoutJob?.cancel()
+        stopGlassAiFallbackInternal(clearState = true)
         photoTimedOutForQuery = null
+        activeRequireExplicitNetworkMatch = false
+        activeExpectedLaunchYear = null
         val current = _uiState.value
         _uiState.value = UnifiedSearchUiState(
             meiboCategories = current.meiboCategories,

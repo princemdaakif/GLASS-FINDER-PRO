@@ -32,8 +32,20 @@ data class LatestLaunchPhone(
     val modelName: String,
     val launchDateDisplay: String,
     val launchDateEpochDay: Long,
-    val imageUrl: String = ""
-)
+    val imageUrl: String = "",
+    val beebomUrl: String = ""
+) {
+    fun toDealPhone(): BestDealPhone {
+        return BestDealPhone(
+            modelName = modelName,
+            priceDisplay = "",
+            discountPercent = 0,
+            storeName = "",
+            imageUrl = imageUrl,
+            beebomDealUrl = beebomUrl
+        )
+    }
+}
 
 @Immutable
 data class LatestLaunchMonthGroup(
@@ -42,7 +54,7 @@ data class LatestLaunchMonthGroup(
     val phones: List<LatestLaunchPhone>
 )
 
-internal const val LATEST_LAUNCHES_SCHEMA_VERSION = 2
+internal const val LATEST_LAUNCHES_SCHEMA_VERSION = 3
 
 @Immutable
 data class LatestLaunchesSnapshot(
@@ -375,6 +387,7 @@ class LatestLaunchesRepository internal constructor(
                         put("launchDateDisplay", phone.launchDateDisplay)
                         put("launchDateEpochDay", phone.launchDateEpochDay)
                         put("imageUrl", phone.imageUrl)
+                        put("beebomUrl", phone.beebomUrl)
                     }
                 )
             }
@@ -407,13 +420,15 @@ class LatestLaunchesRepository internal constructor(
                 val dateDisp = obj.optString("launchDateDisplay", "").trim()
                 val epochDay = obj.optLong("launchDateEpochDay", Long.MIN_VALUE)
                 val imgUrl = obj.optString("imageUrl", "").trim()
+                val beebomUrl = obj.optString("beebomUrl", "").trim()
                 if (name.isNotEmpty() && dateDisp.isNotEmpty() && epochDay != Long.MIN_VALUE) {
                     phones.add(
                         LatestLaunchPhone(
                             modelName = name,
                             launchDateDisplay = dateDisp,
                             launchDateEpochDay = epochDay,
-                            imageUrl = imgUrl
+                            imageUrl = imgUrl,
+                            beebomUrl = beebomUrl
                         )
                     )
                 }
@@ -467,6 +482,7 @@ class LatestLaunchesRepository internal constructor(
         val launchDateDisplay: String,
         val launchDateEpochDay: Long,
         val imageUrl: String,
+        val beebomUrl: String = "",
         val originalIndex: Int
     )
 
@@ -782,6 +798,19 @@ class LatestLaunchesRepository internal constructor(
             }
         }
 
+        internal fun buildBeebomLaunchPageUrl(rawSlug: String): String {
+            val cleaned = rawSlug.trim()
+            if (cleaned.isBlank() || cleaned == "#") return ""
+            if (cleaned.contains("/tablet", ignoreCase = true)) return ""
+            return when {
+                cleaned.startsWith("https://", ignoreCase = true) -> cleaned
+                cleaned.startsWith("http://", ignoreCase = true) -> "https://" + cleaned.substring(7)
+                cleaned.startsWith("/mobile/", ignoreCase = true) -> "https://gadgets.beebom.com$cleaned"
+                cleaned.startsWith("/") -> "https://gadgets.beebom.com$cleaned"
+                else -> "https://gadgets.beebom.com/mobile/$cleaned"
+            }
+        }
+
         private data class RawBeebomEntry(
             val name: String,
             val slug: String,
@@ -974,6 +1003,7 @@ class LatestLaunchesRepository internal constructor(
                         launchDateEpochDay = earliestEpoch,
                         launchDateDisplay = earliestDisplay,
                         imageUrl = existing.imageUrl.ifBlank { candidate.imageUrl },
+                        beebomUrl = existing.beebomUrl.ifBlank { candidate.beebomUrl },
                         originalIndex = minOf(existing.originalIndex, candidate.originalIndex)
                     )
                 }
@@ -991,7 +1021,8 @@ class LatestLaunchesRepository internal constructor(
                         modelName = it.cleanName,
                         launchDateDisplay = it.launchDateDisplay,
                         launchDateEpochDay = it.launchDateEpochDay,
-                        imageUrl = it.imageUrl
+                        imageUrl = it.imageUrl,
+                        beebomUrl = it.beebomUrl
                     )
                 }
         }
@@ -1013,9 +1044,15 @@ class LatestLaunchesRepository internal constructor(
             }
 
             val imageByKey = HashMap<String, String>()
+            val urlByKey = HashMap<String, String>()
             for (e in domEntries + astroEntries) {
+                val entryKey = canonicalModelKey(stripVariantSuffixes(e.name))
                 if (e.imageUrl.isNotBlank()) {
-                    imageByKey.putIfAbsent(canonicalModelKey(stripVariantSuffixes(e.name)), e.imageUrl)
+                    imageByKey.putIfAbsent(entryKey, e.imageUrl)
+                }
+                val normUrl = buildBeebomLaunchPageUrl(e.slug)
+                if (normUrl.isNotBlank()) {
+                    urlByKey.putIfAbsent(entryKey, normUrl)
                 }
             }
 
@@ -1065,6 +1102,7 @@ class LatestLaunchesRepository internal constructor(
                 if (modelKey.isEmpty()) continue
 
                 val resolvedImg = entry.imageUrl.ifBlank { imageByKey[modelKey].orEmpty() }
+                val resolvedUrl = buildBeebomLaunchPageUrl(entry.slug).ifBlank { urlByKey[modelKey].orEmpty() }
 
                 val candidate = LaunchCandidate(
                     cleanName = cleanName,
@@ -1072,6 +1110,7 @@ class LatestLaunchesRepository internal constructor(
                     launchDateDisplay = displayDate,
                     launchDateEpochDay = epochDay,
                     imageUrl = resolvedImg,
+                    beebomUrl = resolvedUrl,
                     originalIndex = pageBaseOffset + entry.index
                 )
 

@@ -467,21 +467,24 @@ class DealDetailsRepository internal constructor(
         fun formatShareDealText(
             deal: BestDealPhone,
             details: BeebomDealDetails?,
-            buyTarget: ResolvedBuyTarget? = null
+            buyTarget: ResolvedBuyTarget? = null,
+            launchDateLabel: String = ""
         ): String {
             val model = (details?.modelName?.ifBlank { deal.modelName } ?: deal.modelName).trim()
             val price = (details?.priceDisplay?.ifBlank { deal.priceDisplay } ?: deal.priceDisplay).trim()
             val store = (buyTarget?.storeName?.ifBlank { null }
                 ?: details?.storeName?.ifBlank { null }
                 ?: deal.storeName).trim()
+            val cleanLaunch = launchDateLabel.trim()
 
             return buildString {
                 if (model.isNotEmpty()) append(model)
 
                 val summaryParts = buildList {
+                    if (cleanLaunch.isNotEmpty()) add("Launched $cleanLaunch")
                     if (price.isNotEmpty()) add(price)
                     if (deal.discountPercent > 0) add("${deal.discountPercent}% off")
-                    if (store.isNotEmpty()) add("on $store")
+                    if (store.isNotEmpty() && (deal.discountPercent > 0 || price.isNotEmpty())) add("on $store")
                 }
                 if (summaryParts.isNotEmpty()) {
                     if (isNotEmpty()) appendLine()

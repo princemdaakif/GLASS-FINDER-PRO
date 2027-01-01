@@ -837,22 +837,60 @@ class GsmArenaModelCardRepository private constructor(context: Context) {
         internal fun extractResultNamesFromSearchDoc(doc: Document): List<String> =
             extractMakerLinksFromSearchDoc(doc).map { it.second }
 
+        private val RELEASE_YEAR_REGEX = Regex("""\b(201\d|202\d)\b""")
+        private val GSM_URL_ID_REGEX = Regex("""-(\d{3,6})\.php""", RegexOption.IGNORE_CASE)
+        private val EXPLICIT_5G_REGEX = Regex("""(?i)\b5g\b""")
+        private val EXPLICIT_4G_REGEX = Regex("""(?i)\b4g\b""")
+
         /**
-         * Reads results from `div.makers ul li a` and returns ONLY the result whose name
-         * exactly matches [userQuery] (ignoring case, spaces, brand prefix, and 4G/5G).
-         * Never falls back to the first result.
+         * Guards against showing an older-generation phone's photo/specs (e.g. 2021 Vivo Y32)
+         * when looking up a newly launched phone sharing the base name (e.g. 2026 Vivo Y32 5G).
+         */
+        internal fun isCompatibleLaunchYear(
+            expectedLaunchYear: Int?,
+            candidateLaunchDate: String?,
+            candidateName: String = ""
+        ): Boolean {
+            if (expectedLaunchYear == null || expectedLaunchYear < 2018) return true
+            val candidateYear = candidateLaunchDate?.let { RELEASE_YEAR_REGEX.find(it)?.groupValues?.getOrNull(1)?.toIntOrNull() }
+                ?: RELEASE_YEAR_REGEX.find(candidateName)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?: return true
+            return candidateYear >= expectedLaunchYear - 1
+        }
+
+        /**
+         * Reads results from `div.makers ul li a` and returns the best exact match for [userQuery]:
+         * strongly prefers matching explicit 5G/4G generation (so `Vivo Y32 5G` beats `vivo Y32`)
+         * and newest GSMArena release ID among ties. Never falls back to a non-matching result.
          */
         internal fun selectExactLinkFromSearchDoc(
             userQuery: String,
             doc: Document
         ): Pair<String, String>? {
             val entries = extractMakerLinksFromSearchDoc(doc)
-            for ((url, name) in entries) {
-                if (isExactModelMatch(userQuery, name)) {
-                    return url to name
+            val exact = entries.filter { (_, name) -> isExactModelMatch(userQuery, name) }
+            if (exact.isEmpty()) return null
+            if (exact.size == 1) return exact[0]
+
+            val queryHas5G = EXPLICIT_5G_REGEX.containsMatchIn(userQuery)
+            val queryHas4G = EXPLICIT_4G_REGEX.containsMatchIn(userQuery)
+
+            return exact.sortedWith(
+                compareByDescending<Pair<String, String>> { (_, name) ->
+                    when {
+                        queryHas5G && EXPLICIT_5G_REGEX.containsMatchIn(name) -> 2
+                        queryHas4G && EXPLICIT_4G_REGEX.containsMatchIn(name) -> 2
+                        queryHas5G && EXPLICIT_4G_REGEX.containsMatchIn(name) -> -1
+                        queryHas4G && EXPLICIT_5G_REGEX.containsMatchIn(name) -> -1
+                        !queryHas5G && !queryHas4G &&
+                            !EXPLICIT_5G_REGEX.containsMatchIn(name) &&
+                            !EXPLICIT_4G_REGEX.containsMatchIn(name) -> 1
+                        else -> 0
+                    }
+                }.thenByDescending { (url, _) ->
+                    GSM_URL_ID_REGEX.find(url)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
                 }
-            }
-            return null
+            ).firstOrNull()
         }
 
         /**

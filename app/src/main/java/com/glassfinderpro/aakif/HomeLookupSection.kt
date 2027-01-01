@@ -124,6 +124,7 @@ fun HomeLookupSearchScreen(
     latestLaunches: List<LatestLaunchPhone> = emptyList(),
     isLatestLaunchesLoading: Boolean = false,
     onLatestLaunchClick: (String) -> Unit = {},
+    onLatestLaunchPhoneClick: ((LatestLaunchPhone) -> Unit)? = null,
     onRetryLatestLaunches: () -> Unit = {},
     onViewAllLatestLaunches: () -> Unit = {},
     bestDeals: List<BestDealPhone> = emptyList(),
@@ -617,6 +618,12 @@ fun HomeLookupSearchScreen(
                         onLaunchClick = { modelName ->
                             focusManager.clearFocus()
                             onLatestLaunchClick(modelName)
+                        },
+                        onLaunchPhoneClick = onLatestLaunchPhoneClick?.let { callback ->
+                            { phone ->
+                                focusManager.clearFocus()
+                                callback(phone)
+                            }
                         },
                         onRetryLaunches = {
                             focusManager.clearFocus()

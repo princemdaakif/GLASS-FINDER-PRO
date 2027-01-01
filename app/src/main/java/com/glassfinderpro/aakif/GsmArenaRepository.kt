@@ -3630,6 +3630,7 @@ class GsmArenaRepository private constructor(context: Context) {
             return when {
                 host == "smartprix.com" || host.endsWith(".smartprix.com") -> SMARTPRIX_USER_AGENT
                 host == "devicespecifications.com" || host.endsWith(".devicespecifications.com") -> SMARTPRIX_USER_AGENT
+                host == "beebom.com" || host.endsWith(".beebom.com") -> BestDealsRepository.MOBILE_USER_AGENT
                 else -> GSM_USER_AGENT
             }
         }
@@ -3640,7 +3641,7 @@ class GsmArenaRepository private constructor(context: Context) {
             val parsed = raw.toHttpUrlOrNull() ?: return false
             val host = parsed.host.lowercase(Locale.ROOT)
             val path = parsed.encodedPath.lowercase(Locale.ROOT)
-            if (path.endsWith(".svg") || path.contains("favicon") || path.contains("/logo")) return false
+            if (path.endsWith(".svg") || path.contains("favicon") || path.contains("/logo") || path.contains("/stores/")) return false
             return when {
                 host == "fdn2.gsmarena.com" || host == "fdn.gsmarena.com" -> true
                 host == "smartprix.com" || host.endsWith(".smartprix.com") -> true
@@ -3648,6 +3649,7 @@ class GsmArenaRepository private constructor(context: Context) {
                     path.contains("/images/model/")
                 host == "91-img.com" || host.endsWith(".91-img.com") -> true
                 host == "gadgets360cdn.com" || host.endsWith(".gadgets360cdn.com") -> true
+                host == "beebom.com" || host.endsWith(".beebom.com") -> true
                 host == "upload.wikimedia.org" -> !path.endsWith(".svg")
                 else -> false
             }

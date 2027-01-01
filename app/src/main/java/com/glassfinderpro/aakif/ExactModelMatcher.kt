@@ -305,7 +305,8 @@ object ExactModelMatcher {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return ""
         val translated = translateChineseBrands(trimmed)
-        val noBrackets = stripBracketText(translated)
+        val seriesPreserved = unwrapModelSeriesParens(translated)
+        val noBrackets = stripBracketText(seriesPreserved)
         var compact = toCompactToken(noBrackets)
         if (compact.isEmpty()) return ""
 
@@ -356,16 +357,39 @@ object ExactModelMatcher {
      * - `"vivot5"` -> `"Vivo T5"`
      * - `"samsunga54"`, `"Samsung A54"`, `"Samsung Galaxy A54"` -> `"Samsung A54"`
      */
+    private val MODEL_SERIES_PAREN_REGEX = Regex("""\(\s*([0-9][0-9a-zA-Z]{0,2}|[a-zA-Z][0-9]{1,2})\s*\)\s*$""")
+    private val NON_MODEL_SERIES_PAREN_WORDS = setOf(
+        "4g", "5g", "in", "pk", "cn", "eu", "us", "uk", "gb", "tb", "mb", "ram", "rom"
+    )
+
+    private fun unwrapModelSeriesParens(raw: String): String {
+        val match = MODEL_SERIES_PAREN_REGEX.find(raw) ?: return raw
+        val token = match.groupValues[1].trim()
+        if (token.lowercase(Locale.ROOT) in NON_MODEL_SERIES_PAREN_WORDS) return raw
+        return raw.replaceRange(match.range, " $token")
+    }
+
     fun formatProperDisplayName(rawQuery: String): String {
         val trimmed = rawQuery.trim()
         if (trimmed.isEmpty()) return ""
         val parsed = parseKey(trimmed)
         if (!parsed.isValid) return trimmed
-        return formatModelDisplay(
+        val baseDisplay = formatModelDisplay(
             key = parsed,
             include5GTag = parsed.network == NetworkGen.G5,
             expandUnspacedWords = true
         )
+        val seriesMatch = MODEL_SERIES_PAREN_REGEX.find(trimmed)
+        if (seriesMatch != null) {
+            val token = seriesMatch.groupValues[1].trim()
+            val lower = token.lowercase(Locale.ROOT)
+            if (lower !in NON_MODEL_SERIES_PAREN_WORDS &&
+                !baseDisplay.lowercase(Locale.ROOT).contains("($lower)")
+            ) {
+                return "$baseDisplay ($token)"
+            }
+        }
+        return baseDisplay
     }
 
     private fun isOpenBracket(c: Char): Boolean =
@@ -766,7 +790,8 @@ object ExactModelMatcher {
     fun isExactMatch(
         candidate: ModelKey,
         query: ModelKey,
-        modelHasBoth4GAnd5G: Boolean = false
+        modelHasBoth4GAnd5G: Boolean = false,
+        requireExplicitNetworkMatch: Boolean = false
     ): Boolean {
         if (!candidate.isValid || !query.isValid) return false
         if (candidate.compactModel != query.compactModel) return false
@@ -796,13 +821,13 @@ object ExactModelMatcher {
             NetworkGen.G4 -> when (candidate.network) {
                 NetworkGen.G4 -> true
                 NetworkGen.G5 -> false
-                NetworkGen.UNSPECIFIED -> !dual || defaultNet == NetworkGen.G4
+                NetworkGen.UNSPECIFIED -> !requireExplicitNetworkMatch && (!dual || defaultNet == NetworkGen.G4)
                 NetworkGen.BOTH_4G_5G -> true
             }
             NetworkGen.G5 -> when (candidate.network) {
                 NetworkGen.G5 -> true
                 NetworkGen.G4 -> false
-                NetworkGen.UNSPECIFIED -> !dual || defaultNet == NetworkGen.G5
+                NetworkGen.UNSPECIFIED -> !requireExplicitNetworkMatch && (!dual || defaultNet == NetworkGen.G5)
                 NetworkGen.BOTH_4G_5G -> true
             }
             NetworkGen.UNSPECIFIED -> true

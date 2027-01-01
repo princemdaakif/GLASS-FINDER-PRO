@@ -95,6 +95,8 @@ fun DealDetailsScreen(
     onFindSparePartsClick: ((String) -> Unit)? = null,
     onFindCoverClick: ((String) -> Unit)? = null,
     onShareDealClick: ((String) -> Unit)? = null,
+    isLaunchDetail: Boolean = false,
+    launchDateLabel: String = "",
     bottomSafePaddingOverride: Dp? = null,
     modifier: Modifier = Modifier
 ) {
@@ -141,18 +143,31 @@ fun DealDetailsScreen(
             .fillMaxSize()
             .testTag("deal_details_screen")
     ) {
-        val shareText = remember(deal, details, resolvedBuyTarget) {
-            DealDetailsRepository.formatShareDealText(deal, details, resolvedBuyTarget)
+        val shareText = remember(deal, details, resolvedBuyTarget, launchDateLabel) {
+            DealDetailsRepository.formatShareDealText(
+                deal = deal,
+                details = details,
+                buyTarget = resolvedBuyTarget,
+                launchDateLabel = launchDateLabel
+            )
+        }
+        val headerTitle = when {
+            isLaunchDetail -> "Launch details"
+            deal.discountPercent > 0 -> "Deal details"
+            else -> "Phone details"
+        }
+        val headerSubtitle = effectiveStore.ifBlank {
+            if (isLaunchDetail && launchDateLabel.isNotBlank()) "Launched $launchDateLabel" else null
         }
         NeoTopHeader(
-            title = if (deal.discountPercent > 0) "Deal details" else "Phone details",
-            subtitle = effectiveStore.ifBlank { null },
+            title = headerTitle,
+            subtitle = headerSubtitle,
             onBackClick = onBackClick,
             backButtonTestTag = "deal_details_back",
             trailingContent = {
                 NeoIconButton(
                     icon = Icons.Default.Share,
-                    contentDescription = "Share deal",
+                    contentDescription = if (isLaunchDetail) "Share phone" else "Share deal",
                     onClick = {
                         if (onShareDealClick != null) {
                             onShareDealClick(shareText)
@@ -279,63 +294,99 @@ fun DealDetailsScreen(
                                 modifier = Modifier.testTag("deal_details_model_name")
                             )
 
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = effectivePrice,
-                                    style = NeoTextStyles.CardTitle.copy(
-                                        fontSize = 20.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    ),
-                                    color = colors.textPrimary,
-                                    modifier = Modifier
-                                        .align(Alignment.CenterVertically)
-                                        .testTag("deal_details_price")
-                                )
-
-                                if (deal.discountPercent > 0) {
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = AccentEmerald.copy(alpha = 0.18f),
-                                        border = BorderStroke(0.8.dp, AccentEmerald.copy(alpha = 0.45f)),
-                                        modifier = Modifier.testTag("deal_details_discount")
-                                    ) {
+                            val hasPrice = effectivePrice.isNotBlank()
+                            val hasLaunchBadge = isLaunchDetail && launchDateLabel.isNotBlank()
+                            if (hasPrice || deal.discountPercent > 0 || effectiveStore.isNotBlank() || hasLaunchBadge) {
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    if (hasPrice) {
                                         Text(
-                                            text = "${deal.discountPercent}% off",
-                                            style = NeoTextStyles.MonoSmall.copy(
-                                                fontSize = 11.5.sp,
-                                                fontWeight = FontWeight.Bold
+                                            text = effectivePrice,
+                                            style = NeoTextStyles.CardTitle.copy(
+                                                fontSize = 20.sp,
+                                                fontWeight = FontWeight.ExtraBold
                                             ),
-                                            color = AccentEmerald,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            color = colors.textPrimary,
+                                            modifier = Modifier
+                                                .align(Alignment.CenterVertically)
+                                                .testTag("deal_details_price")
                                         )
                                     }
-                                }
 
-                                if (effectiveStore.isNotBlank()) {
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = colors.secondaryCard,
-                                        border = BorderStroke(0.8.dp, colors.border),
-                                        modifier = Modifier.testTag("deal_details_store")
-                                    ) {
-                                        Text(
-                                            text = effectiveStore,
-                                            style = NeoTextStyles.MonoSmall.copy(
-                                                fontSize = 11.5.sp,
-                                                fontWeight = FontWeight.SemiBold
-                                            ),
-                                            color = colors.textSecondary,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                        )
+                                    if (hasLaunchBadge) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = colors.accentContainer,
+                                            border = BorderStroke(0.8.dp, colors.accent.copy(alpha = 0.45f)),
+                                            modifier = Modifier.testTag("deal_details_launch_date")
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Event,
+                                                    contentDescription = null,
+                                                    tint = colors.accent,
+                                                    modifier = Modifier.size(13.dp)
+                                                )
+                                                Text(
+                                                    text = "Launched $launchDateLabel",
+                                                    style = NeoTextStyles.MonoSmall.copy(
+                                                        fontSize = 11.5.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    ),
+                                                    color = colors.onAccentContainer
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    if (deal.discountPercent > 0) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = AccentEmerald.copy(alpha = 0.18f),
+                                            border = BorderStroke(0.8.dp, AccentEmerald.copy(alpha = 0.45f)),
+                                            modifier = Modifier.testTag("deal_details_discount")
+                                        ) {
+                                            Text(
+                                                text = "${deal.discountPercent}% off",
+                                                style = NeoTextStyles.MonoSmall.copy(
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                ),
+                                                color = AccentEmerald,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+
+                                    if (effectiveStore.isNotBlank()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = colors.secondaryCard,
+                                            border = BorderStroke(0.8.dp, colors.border),
+                                            modifier = Modifier.testTag("deal_details_store")
+                                        ) {
+                                            Text(
+                                                text = effectiveStore,
+                                                style = NeoTextStyles.MonoSmall.copy(
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                ),
+                                                color = colors.textSecondary,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
 
-                            if (priceAsOfText.isNotBlank()) {
+                            if (priceAsOfText.isNotBlank() && (!isLaunchDetail || hasPrice)) {
                                 Text(
                                     text = priceAsOfText,
                                     style = NeoTextStyles.MonoSmall.copy(

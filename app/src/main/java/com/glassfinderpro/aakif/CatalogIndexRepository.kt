@@ -98,7 +98,11 @@ internal class CatalogSearchIndex private constructor(
      * parsed keys is an exact match for the searched model key (respecting 4G vs 5G separation
      * whenever both versions exist). Logs the exact raw catalog text that matched each group.
      */
-    fun search(rawQuery: String, meiboCategoryId: String = ""): CatalogSearchOutcome {
+    fun search(
+        rawQuery: String,
+        meiboCategoryId: String = "",
+        requireExplicitNetworkMatch: Boolean = false
+    ): CatalogSearchOutcome {
         val startNs = System.nanoTime()
         val trimmed = rawQuery.trim()
         if (trimmed.isEmpty()) {
@@ -139,7 +143,12 @@ internal class CatalogSearchIndex private constructor(
         val matchedMeiboMolds = ArrayList<IndexedMeiboMold>()
         for (mold in meiboByModelKey[queryKey.compactModel].orEmpty()) {
             val matchingEntries = mold.entries.filter {
-                ExactModelMatcher.isExactMatch(it.key, queryKey, modelHasBoth4GAnd5G = isDual)
+                ExactModelMatcher.isExactMatch(
+                    candidate = it.key,
+                    query = queryKey,
+                    modelHasBoth4GAnd5G = isDual,
+                    requireExplicitNetworkMatch = requireExplicitNetworkMatch
+                )
             }
             if (matchingEntries.isEmpty()) continue
             val rawMatchedText = matchingEntries.joinToString(", ") { "\"${it.rawText}\"" }
@@ -161,7 +170,12 @@ internal class CatalogSearchIndex private constructor(
         val matchedNeMinuteMolds = ArrayList<IndexedNeMinuteMold>()
         for (mold in neMinuteByModelKey[queryKey.compactModel].orEmpty()) {
             val matchingEntries = mold.entries.filter {
-                ExactModelMatcher.isExactMatch(it.key, queryKey, modelHasBoth4GAnd5G = isDual)
+                ExactModelMatcher.isExactMatch(
+                    candidate = it.key,
+                    query = queryKey,
+                    modelHasBoth4GAnd5G = isDual,
+                    requireExplicitNetworkMatch = requireExplicitNetworkMatch
+                )
             }
             if (matchingEntries.isEmpty()) continue
             val rawMatchedText = matchingEntries.joinToString(", ") { "\"${it.rawText}\"" }
@@ -758,26 +772,39 @@ class CatalogIndexRepository internal constructor(
     internal suspend fun searchLocalInstantOrFetch(
         query: String,
         meiboCategoryId: String = "",
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        requireExplicitNetworkMatch: Boolean = false
     ): CatalogSearchOutcome {
         val index = ensureLocalIndexLoaded()
         if (forceRefresh) {
             val refreshed = refreshBothCatalogsInParallel(force = true)
             if (!refreshed.isEmpty) {
                 return withContext(Dispatchers.Default) {
-                    refreshed.search(rawQuery = query, meiboCategoryId = meiboCategoryId)
+                    refreshed.search(
+                        rawQuery = query,
+                        meiboCategoryId = meiboCategoryId,
+                        requireExplicitNetworkMatch = requireExplicitNetworkMatch
+                    )
                 }
             }
         } else if (index.isEmpty) {
             val initial = downloadInitialCatalogsIfEmpty()
             if (!initial.isEmpty) {
                 return withContext(Dispatchers.Default) {
-                    initial.search(rawQuery = query, meiboCategoryId = meiboCategoryId)
+                    initial.search(
+                        rawQuery = query,
+                        meiboCategoryId = meiboCategoryId,
+                        requireExplicitNetworkMatch = requireExplicitNetworkMatch
+                    )
                 }
             }
         }
         return withContext(Dispatchers.Default) {
-            currentIndex.search(rawQuery = query, meiboCategoryId = meiboCategoryId)
+            currentIndex.search(
+                rawQuery = query,
+                meiboCategoryId = meiboCategoryId,
+                requireExplicitNetworkMatch = requireExplicitNetworkMatch
+            )
         }
     }
 

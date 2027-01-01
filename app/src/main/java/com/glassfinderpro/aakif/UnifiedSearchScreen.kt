@@ -168,7 +168,13 @@ fun UnifiedSearchScreen(
     modifier: Modifier = Modifier,
     onCheckDisplayCombo: ((String) -> Unit)? = null,
     onFindSpareParts: ((String) -> Unit)? = null,
-    onFindCover: ((String) -> Unit)? = null
+    onFindCover: ((String) -> Unit)? = null,
+    onStartGlassAiFallback: () -> Unit = {},
+    onStopGlassAiFallback: () -> Unit = {},
+    onOpenGlassCaptcha: () -> Unit = {},
+    onDismissGlassCaptcha: () -> Unit = {},
+    onContinueGlassCaptcha: () -> Unit = {},
+    onSkipGlassCaptcha: () -> Unit = {}
 ) {
     val colors = NeoTheme.colors
     val uiConfig = NeoTheme.uiConfig
@@ -325,7 +331,7 @@ fun UnifiedSearchScreen(
                             }
                         }
 
-                        mergedGroups.isEmpty() -> {
+                        mergedGroups.isEmpty() && !uiState.glassFallback.isVisible -> {
                             item(key = "results_empty_card", contentType = "empty_card") {
                                 val isLatestLaunch = uiState.isLatestLaunchSearch ||
                                     latestLaunches.any { it.modelName.equals(uiState.activeQuery, ignoreCase = true) }
@@ -343,6 +349,10 @@ fun UnifiedSearchScreen(
                                         .testTag(if (isLatestLaunch) "no_glass_data_yet_card" else "no_glass_found_card")
                                 )
                             }
+                        }
+
+                        mergedGroups.isEmpty() -> {
+                            // GlassAiFallbackCard is rendered directly below as the primary lookup view.
                         }
 
                         else -> {
@@ -395,6 +405,72 @@ fun UnifiedSearchScreen(
                             }
                         }
                     }
+
+                    val showGoogleGlassFallback = !uiState.isAnyLoading &&
+                        GlassAiFallbackEngine.shouldTriggerFallback(mergedGroups) &&
+                        !hasNetworkError
+                    if (showGoogleGlassFallback || uiState.glassFallback.isVisible) {
+                        item(key = "glass_ai_fallback_card", contentType = "glass_ai_fallback") {
+                            GlassAiFallbackCard(
+                                state = uiState.glassFallback,
+                                query = uiState.activeQuery,
+                                cardRadius = cardRadius,
+                                animationsDisabled = uiConfig.animationsDisabled,
+                                onModelClick = { modelName ->
+                                    performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                    onSearchQuery(modelName)
+                                },
+                                onStop = {
+                                    performConfiguredHaptic(view, uiConfig.hapticStrength)
+                                    onStopGlassAiFallback()
+                                },
+                                onRetry = {
+                                    performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
+                                    onStartGlassAiFallback()
+                                },
+                                onOpenVerify = {
+                                    performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
+                                    onOpenGlassCaptcha()
+                                },
+                                onCopy = {
+                                    onCopyText(
+                                        GlassAiFallbackEngine.formatCopyText(
+                                            query = uiState.activeQuery,
+                                            models = uiState.glassFallback.models
+                                        )
+                                    )
+                                },
+                                onWhatsApp = {
+                                    performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
+                                    shareToWhatsApp(
+                                        context,
+                                        GlassAiFallbackEngine.formatShareText(
+                                            query = uiState.activeQuery,
+                                            models = uiState.glassFallback.models
+                                        )
+                                    )
+                                },
+                                onShare = {
+                                    performConfiguredHaptic(view, uiConfig.hapticStrength, isPrimaryAction = true)
+                                    val text = GlassAiFallbackEngine.formatShareText(
+                                        query = uiState.activeQuery,
+                                        models = uiState.glassFallback.models
+                                    )
+                                    try {
+                                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_TEXT, text)
+                                        }
+                                        context.startActivity(Intent.createChooser(sendIntent, "Share compatible glass models"))
+                                    } catch (_: Throwable) {
+                                        clipboardManager.setText(AnnotatedString(text))
+                                        showSnackbar("Copied list to clipboard")
+                                    }
+                                },
+                                modifier = Modifier.padding(bottom = 12.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -427,6 +503,21 @@ fun UnifiedSearchScreen(
             title = title,
             subtitle = subtitle,
             onDismiss = { lightboxTarget = null }
+        )
+    }
+
+    if (uiState.glassFallback.showCaptchaSheet) {
+        CaptchaVerificationSheet(
+            laneIndex = uiState.glassFallback.activeLaneIndex,
+            bannerText = if (uiState.glassFallback.blockReason == "consent") {
+                "Accept consent below to continue Google Glass Check."
+            } else {
+                "Verify below — remaining steps resume automatically once done."
+            },
+            extractedCount = uiState.glassFallback.models.size,
+            onContinue = onContinueGlassCaptcha,
+            onSkipAndShow = onSkipGlassCaptcha,
+            onDismiss = onDismissGlassCaptcha
         )
     }
 }
